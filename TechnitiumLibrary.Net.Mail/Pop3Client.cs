@@ -151,14 +151,13 @@ namespace TechnitiumLibrary.Net.Mail
                     stream = sock.GetStream();
 
                 reader = new StreamReader(stream, Encoding.Latin1, false, 1);
-                writer = new StreamWriter(stream, Encoding.ASCII, 1);
+                writer = new StreamWriter(stream, Encoding.Latin1, 1);
                 writer.AutoFlush = true;
 
                 string response = reader.ReadLine();
                 if (response == null)
                     throw new Pop3Exception("No response from server.");
-                if (IsPop3Error(response))
-                    throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+                EnsurePop3Ok(response);
 
                 int i = response.IndexOf('<');
                 int j = response.LastIndexOf('>');
@@ -167,14 +166,13 @@ namespace TechnitiumLibrary.Net.Mail
                 if (_preferSecureAuth && secureAuthAvailable)
                 {
                     string timestamp = response.Substring(i, j - i + 1);
-                    string digest = Convert.ToHexString(MD5.HashData(Encoding.ASCII.GetBytes(timestamp + _password))).ToLowerInvariant();
+                    string digest = Convert.ToHexString(MD5.HashData(Encoding.Latin1.GetBytes(timestamp + _password))).ToLowerInvariant();
 
                     writer.WriteLine("APOP " + _username + " " + digest);
                     response = reader.ReadLine();
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
-                    if (IsPop3Error(response))
-                        throw new Pop3InvalidUsernamePasswordException("Server returned: " + Pop3ErrorText(response));
+                    EnsurePop3Ok(response, true);
                 }
                 else
                 {
@@ -182,15 +180,13 @@ namespace TechnitiumLibrary.Net.Mail
                     response = reader.ReadLine();
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
-                    if (IsPop3Error(response))
-                        throw new Pop3InvalidUsernamePasswordException("Server returned: " + Pop3ErrorText(response));
+                    EnsurePop3Ok(response, true);
 
                     writer.WriteLine("PASS " + _password);
                     response = reader.ReadLine();
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
-                    if (IsPop3Error(response))
-                        throw new Pop3InvalidUsernamePasswordException("Server returned: " + Pop3ErrorText(response));
+                    EnsurePop3Ok(response, true);
                 }
 
                 _sock = sock;
@@ -244,8 +240,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
         }
 
         public Pop3Stats STAT()
@@ -254,8 +249,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
 
             string[] tmp = response.Substring(4).Split(new char[] { ' ' });
 
@@ -268,8 +262,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
 
             List<Pop3MessageInfo> info = new List<Pop3MessageInfo>();
 
@@ -295,8 +288,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
 
             using (MemoryStream mS = new MemoryStream())
             {
@@ -327,8 +319,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
 
             using (MemoryStream mS = new MemoryStream())
             {
@@ -359,8 +350,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
         }
 
         public void NOOP()
@@ -369,8 +359,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
         }
 
         public void RSET()
@@ -379,8 +368,7 @@ namespace TechnitiumLibrary.Net.Mail
             string response = _sR.ReadLine();
             if (response == null)
                 throw new Pop3Exception("No response from server.");
-            if (IsPop3Error(response))
-                throw new Pop3Exception("Server returned: " + Pop3ErrorText(response));
+            EnsurePop3Ok(response);
         }
 
         static bool HasPop3LineBreak(string value)
@@ -388,9 +376,32 @@ namespace TechnitiumLibrary.Net.Mail
             return (value != null) && (value.IndexOfAny(new char[] { '\r', '\n' }) >= 0);
         }
 
-        static bool IsPop3Error(string response)
+        internal static bool IsPop3Ok(string response)
         {
-            return response.StartsWith("-ERR", StringComparison.Ordinal) && ((response.Length == 4) || (response[4] == ' '));
+            return (response != null) && response.StartsWith("+OK", StringComparison.Ordinal) && ((response.Length == 3) || (response[3] == ' '));
+        }
+
+        internal static bool IsPop3Error(string response)
+        {
+            return (response != null) && response.StartsWith("-ERR", StringComparison.Ordinal) && ((response.Length == 4) || (response[4] == ' '));
+        }
+
+        static void EnsurePop3Ok(string response, bool invalidCredentials = false)
+        {
+            if (IsPop3Ok(response))
+                return;
+
+            string message;
+
+            if (IsPop3Error(response))
+                message = "Server returned: " + Pop3ErrorText(response);
+            else
+                message = "Server returned an unexpected response.";
+
+            if (invalidCredentials)
+                throw new Pop3InvalidUsernamePasswordException(message);
+
+            throw new Pop3Exception(message);
         }
 
         static string Pop3ErrorText(string response)
