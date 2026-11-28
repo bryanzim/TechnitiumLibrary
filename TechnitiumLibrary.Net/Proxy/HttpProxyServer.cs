@@ -136,6 +136,22 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        #region static
+
+        internal static void SanitizeForwardHeaders(WebHeaderCollection headers)
+        {
+            if (!string.IsNullOrEmpty(headers[HttpRequestHeader.TransferEncoding]))
+                headers.Remove(HttpRequestHeader.ContentLength);
+
+            foreach (string header in headers.AllKeys)
+            {
+                if (header.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase))
+                    headers.Remove(header);
+            }
+        }
+
+        #endregion
+
         #region properties
 
         public IPEndPoint LocalEndPoint
@@ -435,11 +451,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             #region relay client request to server
 
-                            foreach (string header in httpRequest.Headers.AllKeys)
-                            {
-                                if (header.StartsWith("Proxy-", StringComparison.OrdinalIgnoreCase))
-                                    httpRequest.Headers.Remove(header);
-                            }
+                            SanitizeForwardHeaders(httpRequest.Headers);
 
                             await remoteStream.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.HttpMethod + " " + requestPathAndQuery + " " + httpRequest.Protocol + "\r\n"));
                             await remoteStream.WriteAsync(httpRequest.Headers.ToByteArray());
