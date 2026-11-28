@@ -143,7 +143,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(portBuffer, 2, request, 96, 2);
             }
 
-            byte[] buffer = new byte[1024];
+            byte[] buffer = new byte[GetAnnounceResponseBufferSize(_clientID.NumWant)];
             int bytesReceived;
 
             if (_proxy == null)
@@ -195,6 +195,27 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 message = "Tracker returned an error.";
 
             throw new TrackerClientException(message);
+        }
+
+        internal const int MaxAnnounceResponseBytes = 64 * 1024;
+
+        internal static int GetAnnounceResponseBufferSize(int numWant)
+        {
+            const int headerBytes = 20;
+            const int peerBytes = 6;
+            const int minimumBytes = 1024;
+
+            if (numWant < 0)
+                numWant = 0;
+
+            long size = headerBytes + ((long)peerBytes * numWant);
+            if (size < minimumBytes)
+                size = minimumBytes;
+
+            if (size > MaxAnnounceResponseBytes)
+                return MaxAnnounceResponseBytes;
+
+            return (int)size;
         }
 
         internal static void ParseAnnouncePeers(byte[] response, int responseLength, List<IPEndPoint> peers)

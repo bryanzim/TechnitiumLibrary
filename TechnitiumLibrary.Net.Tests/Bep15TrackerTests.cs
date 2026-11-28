@@ -252,6 +252,18 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(15, minInterval);
         }
 
+        [Fact]
+        public void AnnounceBufferCoversNumWantAndStaysBounded()
+        {
+            Assert.Equal(1024, UdpTrackerClient.GetAnnounceResponseBufferSize(0));
+            Assert.Equal(1024, UdpTrackerClient.GetAnnounceResponseBufferSize(-1));
+            Assert.Equal(1024, UdpTrackerClient.GetAnnounceResponseBufferSize(50));
+            Assert.Equal(20 + (6 * 200), UdpTrackerClient.GetAnnounceResponseBufferSize(200));
+            Assert.True(UdpTrackerClient.GetAnnounceResponseBufferSize(200) >= 20 + (6 * 200));
+            Assert.Equal(UdpTrackerClient.MaxAnnounceResponseBytes, UdpTrackerClient.GetAnnounceResponseBufferSize(100000));
+            Assert.Equal(UdpTrackerClient.MaxAnnounceResponseBytes, UdpTrackerClient.GetAnnounceResponseBufferSize(int.MaxValue));
+        }
+
         static byte[] AnnounceResponse(params (string ip, int port)[] peers)
         {
             byte[] body = CompactIPv4(peers);
