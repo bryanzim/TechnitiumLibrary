@@ -263,6 +263,10 @@ namespace TechnitiumLibrary.Net.Dns
         {
             get
             {
+                //RFC 9156 §3 step (3): when the minimized name equals QNAME, use the original QTYPE
+                if ((_minimizedName is not null) && DnsDatagram.EqualsIgnoreCaseAscii(_minimizedName, _name))
+                    return _type;
+
                 switch (_type)
                 {
                     case DnsResourceRecordType.DS:
