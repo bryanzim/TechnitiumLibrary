@@ -140,8 +140,27 @@ namespace TechnitiumLibrary.Net.Proxy
 
         internal static void SanitizeForwardHeaders(WebHeaderCollection headers)
         {
+            string connection = headers[HttpRequestHeader.Connection];
+
             if (!string.IsNullOrEmpty(headers[HttpRequestHeader.TransferEncoding]))
                 headers.Remove(HttpRequestHeader.ContentLength);
+
+            headers.Remove(HttpRequestHeader.Connection);
+            headers.Remove(HttpRequestHeader.KeepAlive);
+            headers.Remove("Proxy-Connection");
+            headers.Remove(HttpRequestHeader.Te);
+            headers.Remove(HttpRequestHeader.Trailer);
+            headers.Remove(HttpRequestHeader.Upgrade);
+
+            if (!string.IsNullOrEmpty(connection))
+            {
+                foreach (string option in connection.Split(','))
+                {
+                    string name = option.Trim();
+                    if (name.Length > 0)
+                        headers.Remove(name);
+                }
+            }
 
             foreach (string header in headers.AllKeys)
             {
