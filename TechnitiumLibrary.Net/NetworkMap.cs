@@ -204,42 +204,39 @@ namespace TechnitiumLibrary.Net
             if (address.AddressFamily != _addressFamily)
                 throw new ArgumentException("The address family must be '" + _addressFamily.ToString() + "'.", nameof(address));
 
-            if (!_sorted)
+            lock (_ipLookupList)
             {
-                lock (_ipLookupList)
+                if (!_sorted)
                 {
-                    if (!_sorted)
-                    {
-                        _ipLookupList.Sort();
-                        _sorted = true;
-                    }
+                    _ipLookupList.Sort();
+                    _sorted = true;
                 }
+
+                IpEntry findEntry = new IpEntry(address);
+
+                IpEntry floorEntry = GetFloorEntry(findEntry);
+                IpEntry ceilingEntry = GetCeilingEntry(findEntry);
+
+                if ((floorEntry == null) || (ceilingEntry == null))
+                {
+                    value = default;
+                    return false;
+                }
+
+                if (floorEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
+                    value = floorEntry.Value;
+                else if (ceilingEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
+                    value = ceilingEntry.Value;
+                else if (floorEntry.IsRangeStartFor(ceilingEntry))
+                    value = floorEntry.Value;
+                else
+                {
+                    value = default;
+                    return false;
+                }
+
+                return true;
             }
-
-            IpEntry findEntry = new IpEntry(address);
-
-            IpEntry floorEntry = GetFloorEntry(findEntry);
-            IpEntry ceilingEntry = GetCeilingEntry(findEntry);
-
-            if ((floorEntry == null) || (ceilingEntry == null))
-            {
-                value = default;
-                return false;
-            }
-
-            if (floorEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
-                value = floorEntry.Value;
-            else if (ceilingEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
-                value = ceilingEntry.Value;
-            else if (floorEntry.IsRangeStartFor(ceilingEntry))
-                value = floorEntry.Value;
-            else
-            {
-                value = default;
-                return false;
-            }
-
-            return true;
         }
 
         #endregion
