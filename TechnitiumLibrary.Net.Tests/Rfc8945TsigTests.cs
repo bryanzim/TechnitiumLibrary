@@ -81,6 +81,54 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(errorResponse.DnssecOk);
             Assert.Equal(DnsResourceRecordType.OPT, errorResponse.Additional[0].Type);
             Assert.Equal(DnsResourceRecordType.TSIG, errorResponse.Additional[errorResponse.Additional.Count - 1].Type);
+            AssertServerTimeSigned(errorResponse);
+        }
+
+        [Fact]
+        public void BadSigErrorResponseUsesServerTimeSigned()
+        {
+            TsigKey key = Key();
+            byte[] wire = DnsWire.Write(Query().SignRequest(key, 300));
+            wire[wire.Length - 7] ^= 0xFF;
+
+            Assert.False(DnsWire.Read(wire).VerifySignedRequest(Keys(key), out _, out DnsDatagram errorResponse));
+            Assert.Equal(DnsTsigError.BADSIG, errorResponse.TsigError);
+            AssertServerTimeSigned(errorResponse);
+        }
+
+        [Fact]
+        public void BadTimeErrorResponseUsesServerTimeSignedAndOtherData()
+        {
+            TsigKey key = Key();
+            DnsDatagram request = Query();
+            ulong oldTime = (ulong)(DateTime.UtcNow.AddHours(-2) - DateTime.UnixEpoch).TotalSeconds;
+            MethodInfo method = typeof(DnsDatagram).GetMethod("ComputeTsigRequestMac", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            byte[] mac = Assert.IsType<byte[]>(method.Invoke(request, [key.KeyName, key.AlgorithmName, oldTime, (ushort)300, DnsTsigError.NoError, Array.Empty<byte>(), key.SharedSecret, 0]));
+            DnsDatagram signed = DnsWire.RoundTrip(new DnsDatagram(request.Identifier, false, request.OPCODE, false, false, request.RecursionDesired, false, false, false, DnsResponseCode.NoError, request.Question, null, null, [
+                new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, new DnsTSIGRecordData(key.AlgorithmName, oldTime, 300, mac, request.Identifier, DnsTsigError.NoError, Array.Empty<byte>()))
+            ]));
+
+            Assert.False(signed.VerifySignedRequest(Keys(key), out _, out DnsDatagram errorResponse));
+            Assert.Equal(DnsTsigError.BADTIME, errorResponse.TsigError);
+            Assert.True(errorResponse.IsSigned);
+            AssertServerTimeSigned(errorResponse);
+
+            DnsTSIGRecordData tsig = (DnsTSIGRecordData)errorResponse.Additional[errorResponse.Additional.Count - 1].RDATA;
+            Assert.Equal(6, tsig.OtherData.Length);
+            Assert.Equal(tsig.TimeSigned, ReadUInt48(tsig.OtherData));
+        }
+
+        static void AssertServerTimeSigned(DnsDatagram errorResponse)
+        {
+            DnsTSIGRecordData tsig = (DnsTSIGRecordData)errorResponse.Additional[errorResponse.Additional.Count - 1].RDATA;
+            ulong now = (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+            Assert.InRange(tsig.TimeSigned, now - 5, now + 5);
+        }
+
+        static ulong ReadUInt48(byte[] data)
+        {
+            return ((ulong)data[0] << 40) | ((ulong)data[1] << 32) | ((ulong)data[2] << 24) | ((ulong)data[3] << 16) | ((ulong)data[4] << 8) | data[5];
         }
 
         [Fact]

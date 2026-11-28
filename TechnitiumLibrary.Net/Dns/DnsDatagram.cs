@@ -1680,7 +1680,8 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(tsig.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADKEY, Array.Empty<byte>());
+                ulong serverTime = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(tsig.AlgorithmName, serverTime, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADKEY, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(tsigRecord.Name, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
                 errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
@@ -1706,7 +1707,8 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(key.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADSIG, Array.Empty<byte>());
+                ulong serverTime = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(key.AlgorithmName, serverTime, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADSIG, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
                 errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
@@ -1791,15 +1793,16 @@ namespace TechnitiumLibrary.Net.Dns
             ulong timeSigned;
             byte[] otherData;
 
+            //RFC 8945 §5.2.3 / §5.3: Time Signed is the server's current time for all TSIG replies
+            timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+
             switch (error)
             {
                 case DnsTsigError.BADTIME:
-                    timeSigned = requestTsig.TimeSigned;
-                    otherData = ConvertToUInt48NetworkOrder(Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds));
+                    otherData = ConvertToUInt48NetworkOrder(timeSigned);
                     break;
 
                 default:
-                    timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
                     otherData = Array.Empty<byte>();
                     break;
             }
