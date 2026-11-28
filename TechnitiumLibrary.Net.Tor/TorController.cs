@@ -122,6 +122,42 @@ namespace TechnitiumLibrary.Net.Tor
             throw new TorControllerException("Unable to hash password.");
         }
 
+        internal static void ValidateTorToken(string value, string paramName, bool required)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                if (!required)
+                    return;
+
+                if (value == null)
+                    throw new ArgumentNullException(paramName);
+
+                throw new ArgumentException("Value cannot be empty.", paramName);
+            }
+
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if ((c == ' ') || (c == '"') || char.IsControl(c))
+                    throw new ArgumentException("Value contains a space, quote, or control character.", paramName);
+            }
+        }
+
+        void ValidateProxyArguments()
+        {
+            if (_proxyType == TorProxyType.None)
+                return;
+
+            if (_proxyHost != null)
+                ValidateTorToken(_proxyHost, nameof(ProxyHost), true);
+
+            if ((_proxyCredential != null) && (_proxyType != TorProxyType.Socks4))
+            {
+                ValidateTorToken(_proxyCredential.UserName, "UserName", true);
+                ValidateTorToken(_proxyCredential.Password, "Password", true);
+            }
+        }
+
         #endregion
 
         #region public
@@ -132,6 +168,8 @@ namespace TechnitiumLibrary.Net.Tor
             {
                 if (IsRunning)
                     return;
+
+                ValidateProxyArguments();
 
                 string password;
 
@@ -345,6 +383,9 @@ namespace TechnitiumLibrary.Net.Tor
         {
             lock (_lock)
             {
+                ValidateTorToken(clientBasicAuthUser, nameof(clientBasicAuthUser), false);
+                ValidateTorToken(clientBasicAuthCookie, nameof(clientBasicAuthCookie), false);
+
                 _sW.WriteLine("ADD_ONION NEW:BEST" + (clientBasicAuthUser == null ? "" : " Flags=BasicAuth") + " Port=" + virtualPort + (localHiddenEP == null ? "" : "," + localHiddenEP.ToString()) + (clientBasicAuthUser == null ? "" : " ClientAuth=" + clientBasicAuthUser + (clientBasicAuthCookie == null ? "" : ":" + clientBasicAuthCookie)));
                 return new TorHiddenServiceInfo(_sR);
             }
@@ -354,6 +395,10 @@ namespace TechnitiumLibrary.Net.Tor
         {
             lock (_lock)
             {
+                ValidateTorToken(privateKey, nameof(privateKey), true);
+                ValidateTorToken(clientBasicAuthUser, nameof(clientBasicAuthUser), false);
+                ValidateTorToken(clientBasicAuthCookie, nameof(clientBasicAuthCookie), false);
+
                 _sW.WriteLine("ADD_ONION " + privateKey + (clientBasicAuthUser == null ? "" : " Flags=BasicAuth") + " Port=" + virtualPort + (localHiddenEP == null ? "" : "," + localHiddenEP.ToString()) + (clientBasicAuthUser == null ? "" : " ClientAuth=" + clientBasicAuthUser + (clientBasicAuthCookie == null ? "" : ":" + clientBasicAuthCookie)));
                 return new TorHiddenServiceInfo(_sR);
             }
@@ -363,6 +408,8 @@ namespace TechnitiumLibrary.Net.Tor
         {
             lock (_lock)
             {
+                ValidateTorToken(serviceId, nameof(serviceId), true);
+
                 _sW.WriteLine("DEL_ONION " + serviceId);
                 string response = ReadReply();
                 if (!response.StartsWith("250 "))
