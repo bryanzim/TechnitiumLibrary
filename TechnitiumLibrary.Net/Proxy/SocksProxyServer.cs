@@ -250,6 +250,39 @@ namespace TechnitiumLibrary.Net.Proxy
             return (exception is SocketException) || (exception is NotImplementedException);
         }
 
+        internal static bool IsUnspecifiedAddress(IPAddress address)
+        {
+            return (address != null) && (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any));
+        }
+
+        internal static IPEndPoint ReachableUdpAssociateEndPoint(EndPoint clientFacingEndPoint, EndPoint boundEndPoint)
+        {
+            IPEndPoint bound = boundEndPoint as IPEndPoint;
+            if (bound == null)
+                return new IPEndPoint(IPAddress.Loopback, 0);
+
+            if (!IsUnspecifiedAddress(bound.Address))
+                return bound;
+
+            IPEndPoint facing = clientFacingEndPoint as IPEndPoint;
+            if ((facing != null) && !IsUnspecifiedAddress(facing.Address) && (facing.AddressFamily == bound.AddressFamily))
+                return new IPEndPoint(facing.Address, bound.Port);
+
+            IPAddress fallback = bound.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
+            return new IPEndPoint(fallback, bound.Port);
+        }
+
+        internal static EndPoint ReplaceUnreachableBindEndPoint(EndPoint bindEndPoint, EndPoint tcpRemoteEndPoint)
+        {
+            IPEndPoint bind = bindEndPoint as IPEndPoint;
+            IPEndPoint remote = tcpRemoteEndPoint as IPEndPoint;
+
+            if ((bind == null) || (remote == null) || !IsUnspecifiedAddress(bind.Address) || (bind.AddressFamily != remote.AddressFamily))
+                return bindEndPoint;
+
+            return new IPEndPoint(remote.Address, bind.Port);
+        }
+
         #endregion
 
         #region properties
@@ -534,7 +567,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                         _udpRelaySocket.Bind(localEP);
 
                                         reply = SocksProxyReplyCode.Succeeded;
-                                        bindEP = _udpRelaySocket.LocalEndPoint as IPEndPoint;
+                                        bindEP = ReachableUdpAssociateEndPoint(_localSocket.LocalEndPoint, _udpRelaySocket.LocalEndPoint);
                                         break;
 
                                     default:

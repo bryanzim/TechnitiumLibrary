@@ -285,6 +285,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 await AuthenticateAsync(stream, cancellationToken);
                 EndPoint relayEP = await RequestAsync(stream, new SocksProxyRequest(SocksProxyRequestCommand.UdpAssociate, udpSocket.LocalEndPoint), cancellationToken);
+                relayEP = SocksProxyServer.ReplaceUnreachableBindEndPoint(relayEP, socket.RemoteEndPoint);
 
                 return new SocksProxyUdpAssociateHandler(socket, udpSocket, relayEP);
             }
