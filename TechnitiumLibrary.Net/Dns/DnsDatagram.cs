@@ -326,16 +326,23 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 //get unsigned datagram for TSIG verification
                 DnsResourceRecord tsigRecord = datagram._additional[datagram._additional.Count - 1];
-                byte[] buffer = new byte[tsigRecord.DatagramOffset];
+                if (tsigRecord.RDATA is DnsTSIGRecordData tsig)
+                {
+                    byte[] buffer = new byte[tsigRecord.DatagramOffset];
 
-                s.Position = 0;
-                s.ReadExactly(buffer, 0, buffer.Length);
-                s.Position = datagram._size;
+                    s.Position = 0;
+                    s.ReadExactly(buffer, 0, buffer.Length);
+                    s.Position = datagram._size;
 
-                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(10, 2), Convert.ToUInt16(ARCOUNT - 1)); //originalARCOUNT
-                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(0, 2), (tsigRecord.RDATA as DnsTSIGRecordData).OriginalID); //originalID
+                    BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(10, 2), Convert.ToUInt16(ARCOUNT - 1)); //originalARCOUNT
+                    BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(0, 2), tsig.OriginalID); //originalID
 
-                datagram._parsedDatagramUnsigned = buffer;
+                    datagram._parsedDatagramUnsigned = buffer;
+                }
+                else if (datagram._parsingException is null)
+                {
+                    datagram._parsingException = new DnsClientException("TSIG record RDATA is missing or invalid.");
+                }
             }
 
             return datagram;

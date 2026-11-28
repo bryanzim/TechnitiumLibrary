@@ -22,6 +22,7 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using System;
 using System.Security.Cryptography;
+using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
 
 namespace TechnitiumLibrary.Net.Dns.Dnssec
@@ -62,10 +63,18 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             switch (_algorithm)
             {
                 case DnssecAlgorithm.ED25519:
+                    //RFC 8080: Ed25519 public key is exactly 32 octets.
+                    if ((rawPublicKey is null) || (rawPublicKey.Length != 32))
+                        throw new DnsClientException("DNSSEC Ed25519 public key must be exactly 32 octets.");
+
                     _ed25519PublicKey = new Ed25519PublicKeyParameters(rawPublicKey);
                     break;
 
                 case DnssecAlgorithm.ED448:
+                    //RFC 8080: Ed448 public key is exactly 57 octets.
+                    if ((rawPublicKey is null) || (rawPublicKey.Length != 57))
+                        throw new DnsClientException("DNSSEC Ed448 public key must be exactly 57 octets.");
+
                     _ed448PublicKey = new Ed448PublicKeyParameters(rawPublicKey);
                     break;
 

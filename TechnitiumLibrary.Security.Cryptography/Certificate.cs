@@ -359,17 +359,14 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000)
         {
+            bool revoked = false;
+            RevocationCertificate revokeCert = null;
+
             if (_revocationUri != null)
             {
-                bool revoked = false;
-                RevocationCertificate revokeCert = null;
-
                 try
                 {
                     revoked = RevocationCertificate.IsRevoked(this, out revokeCert, proxy, timeout);
-
-                    if (_issuerSignature.SigningCertificate != null)
-                        _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout);
                 }
                 catch (InvalidCertificateException)
                 {
@@ -379,10 +376,14 @@ namespace TechnitiumLibrary.Security.Cryptography
                 {
                     throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
                 }
-
-                if (revoked)
-                    throw new InvalidCertificateException("Certificate serial number '" + _serialNumber + "' issued to '" + _issuedTo.Name + "' has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
             }
+
+            //Always walk the issuer chain even when this certificate has no revocation URI.
+            if ((_issuerSignature is not null) && (_issuerSignature.SigningCertificate is not null))
+                _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout);
+
+            if (revoked)
+                throw new InvalidCertificateException("Certificate serial number '" + _serialNumber + "' issued to '" + _issuedTo.Name + "' has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
         }
 
         public bool HasExpired()

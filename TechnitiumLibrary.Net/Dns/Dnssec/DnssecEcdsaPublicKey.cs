@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
 
 namespace TechnitiumLibrary.Net.Dns.Dnssec
@@ -65,6 +66,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             {
                 case DnssecAlgorithm.ECDSAP256SHA256:
                     {
+                        //RFC 6605 section 4: Q is exactly 64 octets for P-256.
+                        if ((rawPublicKey is null) || (rawPublicKey.Length != 64))
+                            throw new DnsClientException("DNSSEC ECDSA P-256 public key must be exactly 64 octets.");
+
                         byte[] x = new byte[32];
                         byte[] y = new byte[32];
 
@@ -78,6 +83,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
                 case DnssecAlgorithm.ECDSAP384SHA384:
                     {
+                        //RFC 6605 section 4: Q is exactly 96 octets for P-384.
+                        if ((rawPublicKey is null) || (rawPublicKey.Length != 96))
+                            throw new DnsClientException("DNSSEC ECDSA P-384 public key must be exactly 96 octets.");
+
                         byte[] x = new byte[48];
                         byte[] y = new byte[48];
 

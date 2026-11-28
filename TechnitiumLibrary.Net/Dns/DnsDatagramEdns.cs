@@ -93,7 +93,10 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static DnsDatagramEdns ReadOPTFrom(DnsResourceRecord optRecord, DnsResponseCode RCODE)
         {
-            return new DnsDatagramEdns((ushort)optRecord.Class, (DnsResponseCode)(((optRecord.OriginalTtlValue & 0xff000000u) >> 20) | ((uint)RCODE & 0xfu)), (byte)((optRecord.OriginalTtlValue >> 16) & 0xffu), (EDnsHeaderFlags)(optRecord.OriginalTtlValue & 0xffffu), (optRecord.RDATA as DnsOPTRecordData).Options);
+            if (optRecord.RDATA is not DnsOPTRecordData opt)
+                throw new DnsClientException("OPT record RDATA is missing or invalid.");
+
+            return new DnsDatagramEdns((ushort)optRecord.Class, (DnsResponseCode)(((optRecord.OriginalTtlValue & 0xff000000u) >> 20) | ((uint)RCODE & 0xfu)), (byte)((optRecord.OriginalTtlValue >> 16) & 0xffu), (EDnsHeaderFlags)(optRecord.OriginalTtlValue & 0xffffu), opt.Options);
         }
 
         public static DnsResourceRecord GetOPTFor(ushort udpPayloadSize, DnsResponseCode extendedRCODE, byte version, EDnsHeaderFlags flags, IReadOnlyList<EDnsOption> options)

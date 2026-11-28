@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using TechnitiumLibrary.Net.Dns;
 
 namespace TechnitiumLibrary.Net.Dns.Dnssec
 {
@@ -59,32 +60,42 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
         public DnssecRsaPublicKey(byte[] rawPublicKey)
             : base(rawPublicKey)
         {
+            if ((_rawPublicKey is null) || (_rawPublicKey.Length < 1))
+                throw new DnsClientException("DNSSEC RSA public key is too short.");
+
+            int exponentLength;
+            int headerLength;
+
             if (_rawPublicKey[0] == 0)
             {
+                if (_rawPublicKey.Length < 3)
+                    throw new DnsClientException("DNSSEC RSA public key is too short for an extended exponent length.");
+
                 byte[] bufferExponentLength = new byte[2];
                 Buffer.BlockCopy(_rawPublicKey, 1, bufferExponentLength, 0, 2);
                 Array.Reverse(bufferExponentLength);
 
-                int exponentLength = BitConverter.ToUInt16(bufferExponentLength, 0);
-                int modulusLength = _rawPublicKey.Length - exponentLength - 3;
-
-                _rsaPublicKey.Exponent = new byte[exponentLength];
-                _rsaPublicKey.Modulus = new byte[modulusLength];
-
-                Buffer.BlockCopy(_rawPublicKey, 3, _rsaPublicKey.Exponent, 0, exponentLength);
-                Buffer.BlockCopy(_rawPublicKey, 3 + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
+                exponentLength = BitConverter.ToUInt16(bufferExponentLength, 0);
+                headerLength = 3;
             }
             else
             {
-                int exponentLength = _rawPublicKey[0];
-                int modulusLength = _rawPublicKey.Length - exponentLength - 1;
-
-                _rsaPublicKey.Exponent = new byte[exponentLength];
-                _rsaPublicKey.Modulus = new byte[modulusLength];
-
-                Buffer.BlockCopy(_rawPublicKey, 1, _rsaPublicKey.Exponent, 0, exponentLength);
-                Buffer.BlockCopy(_rawPublicKey, 1 + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
+                exponentLength = _rawPublicKey[0];
+                headerLength = 1;
             }
+
+            if (exponentLength < 1)
+                throw new DnsClientException("DNSSEC RSA public key exponent length must be at least 1.");
+
+            int modulusLength = _rawPublicKey.Length - exponentLength - headerLength;
+            if (modulusLength < 1)
+                throw new DnsClientException("DNSSEC RSA public key modulus length must be at least 1.");
+
+            _rsaPublicKey.Exponent = new byte[exponentLength];
+            _rsaPublicKey.Modulus = new byte[modulusLength];
+
+            Buffer.BlockCopy(_rawPublicKey, headerLength, _rsaPublicKey.Exponent, 0, exponentLength);
+            Buffer.BlockCopy(_rawPublicKey, headerLength + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
         }
 
         #endregion

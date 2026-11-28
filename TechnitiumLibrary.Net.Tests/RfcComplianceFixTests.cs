@@ -5,6 +5,7 @@ using IPAddress = System.Net.IPAddress;
 using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Dns;
+using TechnitiumLibrary.Net.Dns.Dnssec;
 using TechnitiumLibrary.Net.Dns.EDnsOptions;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
 using Xunit;
@@ -171,6 +172,77 @@ namespace TechnitiumLibrary.Net.Tests
             // RFC 3597 \# length must match the hex payload even when the record was not wire-parsed.
             Assert.Equal("\\# 4 DEADBEEF", new DnsUnknownRecordData(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }).ToString());
             Assert.Equal("\\# 0", new DnsUnknownRecordData((byte[])null).ToString());
+        }
+
+        [Fact]
+        public void EmptyTsigWithClassAnyDoesNotThrowNullReference()
+        {
+            // RFC 8945: TSIG uses class ANY. Empty RDATA must fail closed without NRE outside ParsingException.
+            byte[] name = new byte[] { 7, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 3, (byte)'c', (byte)'o', (byte)'m', 0 };
+            byte[] wire = new byte[12 + name.Length + 4 + 2 + name.Length + 10];
+            wire[5] = 1; // QDCOUNT
+            wire[11] = 1; // ARCOUNT
+            name.CopyTo(wire, 12);
+            int questionType = 12 + name.Length;
+            wire[questionType + 1] = 1;
+            wire[questionType + 3] = 1;
+            int additional = questionType + 4;
+            wire[additional] = 0xC0;
+            wire[additional + 1] = 0x0C;
+            wire[additional + 2] = (byte)((ushort)DnsResourceRecordType.TSIG >> 8);
+            wire[additional + 3] = (byte)DnsResourceRecordType.TSIG;
+            wire[additional + 4] = (byte)((ushort)DnsClass.ANY >> 8);
+            wire[additional + 5] = (byte)DnsClass.ANY;
+            // TTL and RDLENGTH remain 0
+
+            DnsDatagram message = DnsWire.Read(wire);
+            Assert.NotNull(message.ParsingException);
+            Assert.False(message.ParsingException is NullReferenceException);
+        }
+
+        [Fact]
+        public void EmptyOptWithUdpPayloadSizeAnyIsStillAnOptRecord()
+        {
+            // OPT class field is UDP payload size; 255 is legal and must not take the RFC 2136 empty-RDATA shortcut.
+            byte[] name = new byte[] { 0 }; // root
+            byte[] wire = new byte[12 + 1 + 4 + 1 + 10];
+            wire[5] = 1; // QDCOUNT
+            wire[11] = 1; // ARCOUNT
+            name.CopyTo(wire, 12);
+            int questionType = 13;
+            wire[questionType + 1] = 1;
+            wire[questionType + 3] = 1;
+            int additional = questionType + 4;
+            wire[additional] = 0; // root name
+            wire[additional + 1] = (byte)((ushort)DnsResourceRecordType.OPT >> 8);
+            wire[additional + 2] = (byte)DnsResourceRecordType.OPT;
+            wire[additional + 3] = 0;
+            wire[additional + 4] = 255; // UDP payload size 255
+            // TTL and RDLENGTH remain 0
+
+            DnsDatagram message = DnsWire.Read(wire);
+            Assert.Null(message.ParsingException);
+            Assert.NotNull(message.EDNS);
+            // RFC 6891: UDP payload sizes below 512 are treated as 512.
+            Assert.Equal(512, message.EDNS.UdpPayloadSize);
+            Assert.IsType<DnsOPTRecordData>(message.Additional[0].RDATA);
+        }
+
+        [Fact]
+        public void DnskeyPublicKeyLengthsAreValidated()
+        {
+            // Flags(2) + protocol(1) + RSASHA256(1) with empty key
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, new byte[] { 0x01, 0x00, 0x03, (byte)DnssecAlgorithm.RSASHA256 })).ParsingException);
+
+            // ECDSAP256SHA256 with a truncated Q
+            byte[] shortEcdsa = new byte[4 + 32];
+            shortEcdsa[2] = 3;
+            shortEcdsa[3] = (byte)DnssecAlgorithm.ECDSAP256SHA256;
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, shortEcdsa)).ParsingException);
+
+            Assert.Throws<DnsClientException>(() => new DnssecRsaPublicKey(Array.Empty<byte>()));
+            Assert.Throws<DnsClientException>(() => new DnssecEcdsaPublicKey(new byte[63], DnssecAlgorithm.ECDSAP256SHA256));
+            Assert.Throws<DnsClientException>(() => new DnssecEddsaPublicKey(new byte[31], DnssecAlgorithm.ED25519));
         }
 
         [Fact]

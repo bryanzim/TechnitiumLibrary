@@ -327,7 +327,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type, DnsClass @class)
         {
             //RFC 2136 section 2.5: class ANY and class NONE carry empty RDATA for prerequisites and RRset deletion.
-            if (((@class == DnsClass.ANY) || (@class == DnsClass.NONE)) && s.CanSeek)
+            //TSIG always uses class ANY (RFC 8945) and OPT uses the class field as UDP payload size (RFC 6891),
+            //so neither type may take this empty-RDATA shortcut.
+            if (((@class == DnsClass.ANY) || (@class == DnsClass.NONE))
+                && (type != DnsResourceRecordType.OPT) && (type != DnsResourceRecordType.TSIG)
+                && s.CanSeek)
             {
                 long position = s.Position;
                 ushort rdLength = DnsDatagram.ReadUInt16NetworkOrder(s);
