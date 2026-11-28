@@ -303,6 +303,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             if (!response.IsResponse)
                 throw new DnsClientResponseValidationException("Invalid response was received: QR flag not set to response (1).");
 
+            if (response.OPCODE != request.OPCODE)
+                throw new DnsClientResponseValidationException("Invalid response was received: OPCODE mismatch.");
+
             if (response.Question.Count == request.Question.Count)
             {
                 for (int i = 0; i < response.Question.Count; i++)

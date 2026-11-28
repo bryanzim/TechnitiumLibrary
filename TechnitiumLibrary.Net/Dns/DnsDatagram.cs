@@ -252,7 +252,8 @@ namespace TechnitiumLibrary.Net.Dns
                     datagram._question = question;
                 }
 
-                bool allowEmptyUpdateRData = datagram._OPCODE == DnsOpcode.Update;
+                //RFC 2136 empty class ANY/NONE RDATA is valid only on UPDATE requests (QR=0).
+                bool allowEmptyUpdateRData = (!datagram.IsResponse) && (datagram._OPCODE == DnsOpcode.Update);
 
                 if (ANCOUNT == 0)
                 {
