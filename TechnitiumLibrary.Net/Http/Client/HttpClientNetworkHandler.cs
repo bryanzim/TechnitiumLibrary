@@ -110,6 +110,60 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
         }
 
+        internal static string GetSslTargetHost(string hostHeader, string dnsEndPointHost)
+        {
+            if (!string.IsNullOrEmpty(dnsEndPointHost))
+                return dnsEndPointHost;
+
+            if (string.IsNullOrEmpty(hostHeader))
+                return hostHeader;
+
+            if (hostHeader[0] == '[')
+            {
+                int endBracket = hostHeader.IndexOf(']');
+                if (endBracket > 1)
+                {
+                    // The address ends at ']'. A following ":port" is removed only when the port is numeric.
+                    if ((endBracket < hostHeader.Length - 1) && !IsNumericPortSuffix(hostHeader, endBracket))
+                        return hostHeader;
+
+                    return hostHeader.Substring(1, endBracket - 1);
+                }
+            }
+
+            int colon = hostHeader.LastIndexOf(':');
+            if (colon > 0)
+            {
+                string name = hostHeader.Substring(0, colon);
+                if ((name.IndexOf(':') < 0) && IsNumericPort(hostHeader.Substring(colon + 1)))
+                    return name;
+            }
+
+            return hostHeader;
+        }
+
+        static bool IsNumericPortSuffix(string hostHeader, int endBracket)
+        {
+            if ((endBracket + 2 > hostHeader.Length) || (hostHeader[endBracket + 1] != ':'))
+                return false;
+
+            return IsNumericPort(hostHeader.Substring(endBracket + 2));
+        }
+
+        static bool IsNumericPort(string port)
+        {
+            if (string.IsNullOrEmpty(port))
+                return false;
+
+            for (int i = 0; i < port.Length; i++)
+            {
+                if ((port[i] < '0') || (port[i] > '9'))
+                    return false;
+            }
+
+            return true;
+        }
+
         #endregion
 
         #region private
@@ -166,25 +220,9 @@ namespace TechnitiumLibrary.Net.Http.Client
             else
             {
                 if (!string.IsNullOrEmpty(_innerHandler.SslOptions.TargetHost))
-                {
                     sslOptions.TargetHost = _innerHandler.SslOptions.TargetHost;
-                }
                 else
-                {
-                    string host = context.InitialRequestMessage.Headers.Host;
-                    if (!string.IsNullOrEmpty(host))
-                    {
-                        int i = host.IndexOf(':');
-                        if (i > -1)
-                            host = host.Substring(0, i);
-
-                        sslOptions.TargetHost = host;
-                    }
-                    else
-                    {
-                        sslOptions.TargetHost = context.DnsEndPoint.Host;
-                    }
-                }
+                    sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
 
                 sslOptions.RemoteCertificateValidationCallback = _innerHandler.SslOptions.RemoteCertificateValidationCallback;
             }
