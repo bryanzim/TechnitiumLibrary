@@ -456,7 +456,9 @@ namespace TechnitiumLibrary.Net
 
                 for (int i = 0, j = parts.Length - 3; i < 4; i++, j--)
                 {
-                    if (!byte.TryParse(parts[j], out buffer[i]))
+                    string label = parts[j];
+                    //canonical dotted-decimal only: 1–3 digits, no leading zeros except "0"
+                    if ((label.Length == 0) || (label.Length > 3) || ((label.Length > 1) && (label[0] == '0')) || !byte.TryParse(label, NumberStyles.None, CultureInfo.InvariantCulture, out buffer[i]))
                     {
                         address = null;
                         return false;

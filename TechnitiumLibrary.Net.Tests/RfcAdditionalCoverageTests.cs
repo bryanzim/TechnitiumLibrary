@@ -160,6 +160,16 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void InAddrArpaRejectsNonCanonicalLabels()
+        {
+            Assert.False(IPAddressExtensions.TryParseReverseDomain("01.2.0.192.in-addr.arpa", out _));
+            Assert.False(IPAddressExtensions.TryParseReverseDomain("001.2.0.192.in-addr.arpa", out _));
+            Assert.False(IPAddressExtensions.TryParseReverseDomain("+1.2.0.192.in-addr.arpa", out _));
+            Assert.True(IPAddressExtensions.TryParseReverseDomain("0.2.0.192.in-addr.arpa", out IPAddress address));
+            Assert.Equal(IPAddress.Parse("192.0.2.0"), address);
+        }
+
+        [Fact]
         public void NsecBitmapEmitsAWindowWhoseOnlyBitIsZero()
         {
             // Type 256 (URI) is window 1, bit 0 — the bitmap length must still be written.
