@@ -153,14 +153,18 @@ namespace TechnitiumLibrary.ByteTree
             if (key is null)
                 throw new ArgumentNullException(nameof(key));
 
-            byte[] bKey = ConvertToByteKey(key);
+            while (true)
+            {
+                byte[] bKey = ConvertToByteKey(key);
 
-            if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, addValueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
-                return addedValue!.Value;
+                if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, addValueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
+                    return addedValue!.Value;
 
-            TValue? updateValue = updateValueFactory(key, existingValue!.Value);
-            existingValue.Value = updateValue;
-            return updateValue;
+                TValue? comparisonValue = existingValue!.Value;
+                TValue? updateValue = updateValueFactory(key, comparisonValue);
+                if (TryUpdate(key, updateValue, comparisonValue))
+                    return updateValue;
+            }
         }
 
         public TValue? AddOrUpdate(TKey key, TValue? addValue, Func<TKey, TValue?, TValue?> updateValueFactory)
