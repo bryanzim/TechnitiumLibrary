@@ -108,84 +108,15 @@ namespace TechnitiumLibrary.Security.Cryptography
                     ReadPlainTextFrom(s);
                     break;
 
-                case 1: //depricated version
-                    {
-                        if (password == null)
-                            throw new InvalidCryptoContainerException("Password required.");
-
-                        //CryptoAlgo
-                        SymmetricEncryptionAlgorithm cryptoAlgo = (SymmetricEncryptionAlgorithm)s.ReadByte();
-
-                        //KeySizeBytes
-                        int keySizeBytes = s.ReadByte();
-
-                        byte[] IV = new byte[s.ReadByte()];
-                        s.ReadExactly(IV, 0, IV.Length);
-
-                        byte[] key;
-
-                        switch (keySizeBytes)
-                        {
-                            case 16:
-                                key = MD5.HashData(Encoding.UTF8.GetBytes(password));
-                                break;
-
-                            case 32:
-                                key = SHA256.HashData(Encoding.UTF8.GetBytes(password));
-                                break;
-
-                            default:
-                                throw new CryptoException("CryptoContainer key size not supported.");
-                        }
-
-                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
-                        ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(s));
-
-                        //auto upgrade to version 2 with PBKDF2-HMAC-SHA256 when calling WriteTo
-                        _kdf = PBKDF2.CreateHMACSHA256(password, keySizeBytes, PBKDF2_ITERATION_COUNT);
-                        key = _kdf.GetBytes(keySizeBytes);
-                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
-                        _hmac = new HMACSHA256(key);
-                    }
-                    break;
-
-                case 2: //using PBKDF2-HMAC-SHA256
-                    {
-                        if (password == null)
-                            throw new InvalidCryptoContainerException("Password required.");
-
-                        //CryptoAlgo
-                        SymmetricEncryptionAlgorithm cryptoAlgo = (SymmetricEncryptionAlgorithm)s.ReadByte();
-
-                        //KeySizeBytes
-                        int keySizeBytes = s.ReadByte();
-
-                        byte[] IV = new byte[s.ReadByte()];
-                        s.ReadExactly(IV, 0, IV.Length);
-
-                        byte[] salt = new byte[s.ReadByte()];
-                        s.ReadExactly(salt, 0, salt.Length);
-
-                        byte[] HMAC = new byte[s.ReadByte()];
-                        s.ReadExactly(HMAC, 0, HMAC.Length);
-
-                        _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
-                        byte[] key = _kdf.GetBytes(keySizeBytes);
-
-                        //authenticate data
-                        _hmac = new HMACSHA256(key);
-                        long startPosition = s.Position;
-                        byte[] computedHMAC = _hmac.ComputeHash(s);
-                        s.Position = startPosition;
-
-                        if (!HmacEquals(HMAC, computedHMAC))
-                            throw new CryptoException("Invalid password or data tampered.");
-
-                        //decrypt data
-                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
-                        ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(s));
-                    }
-                    break;
+                case 1:
+                case 2:
+                    // Version 1 hashes the password once and does not authenticate the ciphertext.
+                    // Version 2 uses PBKDF2-HMAC-SHA256, but the HMAC covers only the ciphertext.
+                    // The IV is outside that MAC, so it can be changed without detection and the
+                    // first CBC plaintext block is malleable. Computing a new MAC after decrypt
+                    // cannot prove the IV that was used. Fail closed instead of migrating.
+                    // Version 0 remains plaintext. Version 3 authenticates the algorithm, key size, IV, salt, and ciphertext.
+                    throw new CryptoException("CryptoContainer format versions 1 and 2 are not supported because they do not authenticate the IV.");
 
                 case 3: //PBKDF2-HMAC-SHA256, MAC covers the header and ciphertext, fresh IV per write
                     {
