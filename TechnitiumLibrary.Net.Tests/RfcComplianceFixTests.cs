@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using IPAddress = System.Net.IPAddress;
+using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.EDnsOptions;
@@ -81,6 +82,33 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(0, DnsNSECRecordData.CanonicalComparison("", ""));
             Assert.True(DnsNSECRecordData.IsDomainCovered("aaa", "", "bbb"));
             Assert.False(DnsNSECRecordData.IsDomainCovered("zzz", "", "aaa"));
+        }
+
+        [Fact]
+        public void EmptyRdataRoundTripsAsAZeroLengthField()
+        {
+            DnsDatagram message = DnsWire.Read(MessageWithRData(DnsResourceRecordType.TXT, Array.Empty<byte>()));
+            Assert.Null(message.ParsingException);
+            Assert.Equal(0, message.Answer[0].RDATA.RDLENGTH);
+
+            DnsDatagram roundTrip = DnsWire.RoundTrip(message);
+            Assert.Null(roundTrip.ParsingException);
+            Assert.Equal(0, roundTrip.Answer[0].RDATA.RDLENGTH);
+            Assert.Empty(((DnsTXTRecordData)roundTrip.Answer[0].RDATA).GetCharacterStrings());
+        }
+
+        [Fact]
+        public void BinaryLengthEncodingClearsUnusedHighOctets()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(stream))
+            using (BinaryReader reader = new BinaryReader(stream))
+            {
+                writer.WriteLength(300);
+                stream.Position = 0;
+
+                Assert.Equal(300, reader.ReadLength());
+            }
         }
 
         static byte[] MessageWithRData(DnsResourceRecordType type, byte[] rdata)
