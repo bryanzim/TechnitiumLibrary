@@ -1682,7 +1682,7 @@ namespace TechnitiumLibrary.Net.Dns
                 //unsigned error response
                 DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(tsig.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADKEY, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(tsigRecord.Name, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question, null, null, new DnsResourceRecord[] { errorTsigRecord });
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
                 return false;
             }
@@ -1693,7 +1693,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.FormatError, _question);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.FormatError, null);
 
                 return false;
             }
@@ -1708,7 +1708,7 @@ namespace TechnitiumLibrary.Net.Dns
                 //unsigned error response
                 DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(key.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADSIG, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question, null, null, new DnsResourceRecord[] { errorTsigRecord });
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
                 return false;
             }
@@ -1721,8 +1721,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //signed error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question);
-                errorResponse = errorResponse.SignResponse(this, keys, DnsTsigError.BADTIME);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, null).SignResponse(this, keys, DnsTsigError.BADTIME);
 
                 return false;
             }
@@ -1733,8 +1732,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //signed error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question);
-                errorResponse = errorResponse.SignResponse(this, keys, DnsTsigError.BADTRUNC);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, null).SignResponse(this, keys, DnsTsigError.BADTRUNC);
 
                 return false;
             }
@@ -1760,7 +1758,7 @@ namespace TechnitiumLibrary.Net.Dns
                         unsignedRequest = null;
 
                         //unsigned error response
-                        errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.FormatError, _question);
+                        errorResponse = CreateTsigErrorResponse(DnsResponseCode.FormatError, null);
 
                         return false;
                     }
@@ -2198,6 +2196,26 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region private
+
+        private DnsDatagram CreateTsigErrorResponse(DnsResponseCode rCode, DnsResourceRecord tsigRecord)
+        {
+            //response flags must not copy request TC/AD/RA; keep OPT before TSIG when the request was EDNS
+            if (_edns is null)
+            {
+                if (tsigRecord is null)
+                    return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question);
+
+                return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [tsigRecord]);
+            }
+
+            EDnsHeaderFlags ednsFlags = DnssecOk ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None;
+            DnsResourceRecord opt = DnsDatagramEdns.GetOPTFor(_edns.UdpPayloadSize, rCode, 0, ednsFlags, null);
+
+            if (tsigRecord is null)
+                return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [opt]);
+
+            return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [opt, tsigRecord]);
+        }
 
         private byte[] ComputeTsigRequestMac(string keyName, string algorithmName, ulong timeSigned, ushort fudge, DnsTsigError error, byte[] otherData, string sharedSecret, int truncationLength)
         {

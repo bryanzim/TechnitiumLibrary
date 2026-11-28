@@ -63,6 +63,27 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void BadKeyErrorResponseClearsRequestFlagsAndKeepsOptBeforeTsig()
+        {
+            TsigKey clientKey = new TsigKey("unknown.example", Convert.ToBase64String(new byte[32]), TsigAlgorithm.HMAC_SHA256);
+            DnsDatagram signed = new DnsDatagram(0x4444, false, DnsOpcode.StandardQuery, false, true, true, false, true, true, DnsResponseCode.NoError,
+                [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)], udpPayloadSize: 1232, ednsFlags: EDnsHeaderFlags.DNSSEC_OK).SignRequest(clientKey, 300);
+
+            bool verified = signed.VerifySignedRequest(Keys(Key()), out _, out DnsDatagram errorResponse);
+
+            Assert.False(verified);
+            Assert.Equal(DnsTsigError.BADKEY, errorResponse.TsigError);
+            Assert.False(errorResponse.Truncation);
+            Assert.False(errorResponse.AuthenticData);
+            Assert.False(errorResponse.RecursionAvailable);
+            Assert.True(errorResponse.CheckingDisabled);
+            Assert.NotNull(errorResponse.EDNS);
+            Assert.True(errorResponse.DnssecOk);
+            Assert.Equal(DnsResourceRecordType.OPT, errorResponse.Additional[0].Type);
+            Assert.Equal(DnsResourceRecordType.TSIG, errorResponse.Additional[errorResponse.Additional.Count - 1].Type);
+        }
+
+        [Fact]
         public void MultiMessageAxfrResponseMacChainVerifies()
         {
             TsigKey key = Key();
