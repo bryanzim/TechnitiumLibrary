@@ -64,9 +64,65 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        #region internal
+
+        // A null expected endpoint, or an unspecified address (0.0.0.0 / ::), keeps the first connection.
+        // Otherwise the address must match. A non-zero expected port must match; port 0 matches any port.
+        internal static bool MatchBindPeer(IPEndPoint accepted, IPEndPoint expected)
+        {
+            if (expected == null)
+                return true;
+
+            if (IsUnspecifiedBindAddress(expected.Address))
+                return true;
+
+            if (accepted == null)
+                return false;
+
+            if (!BindAddressesMatch(accepted.Address, expected.Address))
+                return false;
+
+            if ((expected.Port != 0) && (accepted.Port != expected.Port))
+                return false;
+
+            return true;
+        }
+
+        static bool IsUnspecifiedBindAddress(IPAddress address)
+        {
+            if (address == null)
+                return true;
+
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            return address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
+        }
+
+        static bool BindAddressesMatch(IPAddress accepted, IPAddress expected)
+        {
+            if ((accepted == null) || (expected == null))
+                return false;
+
+            if (accepted.Equals(expected))
+                return true;
+
+            if (accepted.IsIPv4MappedToIPv6)
+                accepted = accepted.MapToIPv4();
+
+            if (expected.IsIPv4MappedToIPv6)
+                expected = expected.MapToIPv4();
+
+            return accepted.Equals(expected);
+        }
+
+        #endregion
+
         protected class BindHandler : IProxyServerBindHandler
         {
             #region variables
+
+            const int BIND_BACKLOG = 16;
 
             readonly Socket _socket;
 
@@ -74,6 +130,7 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly EndPoint _bindEP;
 
             EndPoint _remoteEP;
+            EndPoint _expectedRemoteEP;
 
             #endregion
 
@@ -113,7 +170,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         _socket = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                         _socket.Bind(localEP);
-                        _socket.Listen(1);
+                        _socket.Listen(BIND_BACKLOG);
                         _socket.NoDelay = true;
 
                         _replyCode = SocksProxyReplyCode.Succeeded;
@@ -134,7 +191,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             _socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, bindToInterfaceName);
 
                         _socket.Bind(bindEP);
-                        _socket.Listen(1);
+                        _socket.Listen(BIND_BACKLOG);
                         _socket.NoDelay = true;
 
                         _replyCode = SocksProxyReplyCode.Succeeded;
@@ -177,12 +234,31 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region public
 
+            public void SetExpectedRemoteEndPoint(EndPoint expectedRemoteEndPoint)
+            {
+                _expectedRemoteEP = expectedRemoteEndPoint;
+            }
+
             public async Task<Socket> AcceptAsync(CancellationToken cancellationToken = default)
             {
-                Socket remoteSocket = await _socket.AcceptAsync(cancellationToken);
-                _remoteEP = remoteSocket.RemoteEndPoint;
+                // A domain destination cannot be matched without resolving it, so the first connection is kept.
+                IPEndPoint expected = _expectedRemoteEP as IPEndPoint;
 
-                return remoteSocket;
+                while (true)
+                {
+                    Socket remoteSocket = await _socket.AcceptAsync(cancellationToken);
+                    _remoteEP = remoteSocket.RemoteEndPoint;
+
+                    if (MatchBindPeer(remoteSocket.RemoteEndPoint as IPEndPoint, expected))
+                        return remoteSocket;
+
+                    try
+                    {
+                        remoteSocket.Dispose();
+                    }
+                    catch
+                    { }
+                }
             }
 
             #endregion

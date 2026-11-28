@@ -502,6 +502,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         case SocksProxyRequestCommand.Bind:
                             {
                                 _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily);
+                                _bindHandler.SetExpectedRemoteEndPoint(request.DestinationEndPoint);
 
                                 reply = _bindHandler.ReplyCode;
                                 bindEP = _bindHandler.ProxyLocalEndPoint;

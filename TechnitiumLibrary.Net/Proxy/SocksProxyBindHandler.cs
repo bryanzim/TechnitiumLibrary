@@ -94,6 +94,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region public
 
+        public void SetExpectedRemoteEndPoint(EndPoint expectedRemoteEndPoint)
+        {
+            // The upstream proxy accepts the incoming TCP connection and reports it in the second reply.
+            _ = expectedRemoteEndPoint;
+        }
+
         public async Task<Socket> AcceptAsync(CancellationToken cancellationToken = default)
         {
             SocksProxyReply reply = await SocksProxyReply.ReadReplyAsync(new NetworkStream(_socket), cancellationToken);

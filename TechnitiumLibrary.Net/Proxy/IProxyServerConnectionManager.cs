@@ -43,6 +43,8 @@ namespace TechnitiumLibrary.Net.Proxy
     {
         Task<Socket> AcceptAsync(CancellationToken cancellationToken = default);
 
+        void SetExpectedRemoteEndPoint(EndPoint expectedRemoteEndPoint);
+
         SocksProxyReplyCode ReplyCode { get; }
 
         EndPoint ProxyRemoteEndPoint { get; }
