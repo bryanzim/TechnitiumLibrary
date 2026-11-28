@@ -32,6 +32,70 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void WritableSeekPastTheEndExtendsTheWindowLikePosition()
+        {
+            byte[] data = new byte[] { 1, 2, 3, 4 };
+
+            using (MemoryStream source = Expandable(data))
+            using (OffsetStream window = new OffsetStream(source, 0, data.Length, false))
+            {
+                window.Position = 6;
+                Assert.Equal(6, window.Position);
+                Assert.Equal(6, window.Length);
+            }
+
+            using (MemoryStream source = Expandable(data))
+            using (OffsetStream window = new OffsetStream(source, 0, data.Length, false))
+            {
+                Assert.Equal(6, window.Seek(6, SeekOrigin.Begin));
+                Assert.Equal(6, window.Position);
+                Assert.Equal(6, window.Length);
+
+                window.Write(new byte[] { 9 }, 0, 1);
+                Assert.Equal(7, window.Position);
+                Assert.Equal(7, window.Length);
+
+                window.Position = 6;
+                byte[] one = new byte[1];
+                Assert.Equal(1, window.Read(one, 0, 1));
+                Assert.Equal(9, one[0]);
+            }
+
+            using (MemoryStream source = Expandable(new byte[] { 9, 8, 7, 6, 5 }))
+            using (OffsetStream window = new OffsetStream(source, 1, 3, false))
+            {
+                Assert.Equal(4, window.Seek(1, SeekOrigin.End));
+                Assert.Equal(4, window.Position);
+                Assert.Equal(4, window.Length);
+                Assert.Equal(5, source.Position);
+
+                window.Position = 2;
+                Assert.Equal(2, window.Position);
+                Assert.Equal(4, window.Length);
+                Assert.Equal(3, source.Position);
+            }
+        }
+
+        [Fact]
+        public void ReadOnlySeekPastTheEndIsRejectedLikePosition()
+        {
+            using (MemoryStream source = new MemoryStream(new byte[] { 1, 2, 3, 4 }))
+            using (OffsetStream window = new OffsetStream(source, 0, 4, true))
+            {
+                Assert.Throws<EndOfStreamException>(() => window.Position = 5);
+                Assert.Throws<EndOfStreamException>(() => window.Seek(5, SeekOrigin.Begin));
+                Assert.Throws<EndOfStreamException>(() => window.Seek(1, SeekOrigin.End));
+
+                Assert.Equal(4, window.Seek(0, SeekOrigin.End));
+                Assert.Equal(4, window.Position);
+                Assert.Equal(4, window.Length);
+
+                window.Position = 1;
+                Assert.Equal(3, window.Seek(2, SeekOrigin.Current));
+            }
+        }
+
+        [Fact]
         public void SeekableBaseStreamStillHonorsANonZeroOffset()
         {
             using (MemoryStream source = new MemoryStream(new byte[] { 1, 2, 3, 4, 5 }))
@@ -42,6 +106,14 @@ namespace TechnitiumLibrary.Net.Tests
                 Assert.Equal(2, window.Read(buffer, 0, buffer.Length));
                 Assert.Equal(new byte[] { 3, 4 }, buffer);
             }
+        }
+
+        static MemoryStream Expandable(byte[] data)
+        {
+            MemoryStream stream = new MemoryStream();
+            stream.Write(data, 0, data.Length);
+            stream.Position = 0;
+            return stream;
         }
 
         sealed class NonSeekableStream : Stream
