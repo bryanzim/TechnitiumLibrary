@@ -75,6 +75,96 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, first, first, true));
         }
 
+        [Fact]
+        public void AxfrEndsOnlyWhenTheClosingSoaSerialMatches()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsResourceRecord address = new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1")));
+            DnsDatagram matched = Message(request, [Soa(42), address, Soa(42)]);
+            DnsDatagram mismatched = Message(request, [Soa(42), address, Soa(99)]);
+
+            Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, matched, matched, true));
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, mismatched, mismatched, true));
+        }
+
+        [Fact]
+        public void AxfrSecondMessageWithADifferentSerialIsNotFinal()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsDatagram first = Message(request, [
+                Soa(42),
+                new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1")))
+            ]);
+            DnsDatagram last = Message(request, [Soa(7)]);
+            first.NextDatagram = last;
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, last, false));
+        }
+
+        [Fact]
+        public void EmptyAnswerDoesNotEndAZoneTransfer()
+        {
+            DnsDatagram axfr = AxfrRequest();
+            DnsDatagram ixfr = IxfrRequest(40);
+            DnsDatagram emptyAxfr = Message(axfr, []);
+            DnsDatagram emptyIxfr = Message(ixfr, []);
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(axfr, emptyAxfr, emptyAxfr, true));
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(ixfr, emptyIxfr, emptyIxfr, true));
+        }
+
+        [Fact]
+        public void EmptyMessageAfterACompleteAxfrStaysFinal()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsDatagram first = Message(request, [
+                Soa(42),
+                new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1"))),
+                Soa(42)
+            ]);
+            DnsDatagram empty = Message(request, []);
+            first.NextDatagram = empty;
+
+            Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, first, first, true));
+            Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, first, empty, false));
+        }
+
+        [Fact]
+        public void IntermediateIxfrSoaMessageIsNotFinal()
+        {
+            DnsDatagram request = IxfrRequest(40);
+            DnsDatagram first = Message(request, [
+                Soa(42),
+                new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1")))
+            ]);
+            DnsDatagram oldSoaOnly = Message(request, [Soa(40)]);
+            first.NextDatagram = oldSoaOnly;
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, first, true));
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, oldSoaOnly, false));
+        }
+
+        [Fact]
+        public void IxfrClosingSoaInALaterMessageIsFinal()
+        {
+            DnsDatagram request = IxfrRequest(40);
+            DnsDatagram first = Message(request, [
+                Soa(42),
+                Soa(40),
+                new DnsResourceRecord("old.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.2"))),
+                Soa(42)
+            ]);
+            DnsDatagram last = Message(request, [
+                new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1"))),
+                Soa(42)
+            ]);
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, first, true));
+
+            first.NextDatagram = last;
+            Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, first, last, false));
+        }
+
         static DnsDatagram IxfrRequest(uint clientSerial)
         {
             return new DnsDatagram(1, false, DnsOpcode.StandardQuery, false, false, false, false, false, false, DnsResponseCode.NoError,

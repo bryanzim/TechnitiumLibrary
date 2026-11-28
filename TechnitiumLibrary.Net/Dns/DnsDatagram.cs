@@ -1506,10 +1506,28 @@ namespace TechnitiumLibrary.Net.Dns
             if ((request is null) || (firstResponse is null) || (lastResponse is null) || !request.IsZoneTransfer)
                 return true;
 
+            // An empty answer does not end AXFR or IXFR. Stop only when the records
+            // already received are themselves a complete transfer (RFC 5936 / RFC 1995).
             if (lastResponse.Answer.Count == 0)
-                return true;
+            {
+                if (ReferenceEquals(firstResponse, lastResponse))
+                    return false;
 
+                DnsDatagram previous = null;
+
+                for (DnsDatagram current = firstResponse; (current is not null) && !ReferenceEquals(current, lastResponse); current = current._nextDatagram)
+                    previous = current;
+
+                if ((previous is null) || ReferenceEquals(previous, lastResponse))
+                    return false;
+
+                return IsFinalZoneTransferMessage(request, firstResponse, previous, ReferenceEquals(previous, firstResponse));
+            }
+
+            // A single SOA is "not modified" only when it is the entire first message.
+            // An intermediate IXFR message that contains one old SOA must not end the transfer.
             if (
+                    isFirstResponse && ReferenceEquals(firstResponse, lastResponse) &&
                     (request.Question[0].Type == DnsResourceRecordType.IXFR) && (lastResponse.Answer.Count == 1) && (lastResponse.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
                     (request.Authority.Count > 0) && (request.Authority[0].RDATA is DnsSOARecordData clientSoa) &&
                     (!clientSoa.IsZoneUpdateAvailable(serverSoa))
@@ -1521,21 +1539,18 @@ namespace TechnitiumLibrary.Net.Dns
             if (lastResponse.Answer[lastResponse.Answer.Count - 1].Type != DnsResourceRecordType.SOA)
                 return false;
 
-            if (request.Question[0].Type == DnsResourceRecordType.AXFR)
-                return (lastResponse.Answer.Count > 1) || !isFirstResponse;
-
-            //IXFR: an internal SOA must not end the transfer. AXFR-style fallbacks have only one serial.
-            if ((firstResponse.Answer.Count == 0) || (firstResponse.Answer[0].RDATA is not DnsSOARecordData firstSoa))
-                return (lastResponse.Answer.Count > 1) || !isFirstResponse;
-
             if (lastResponse.Answer[lastResponse.Answer.Count - 1].RDATA is not DnsSOARecordData lastSoa)
                 return false;
 
-            if (lastSoa.Serial != firstSoa.Serial)
-                return false; //ended on an old-serial SOA inside a difference sequence
+            if ((firstResponse.Answer.Count == 0) || (firstResponse.Answer[0].RDATA is not DnsSOARecordData firstSoa))
+                return false;
 
-            uint newSerial = firstSoa.Serial;
-            int newSerialSoaCount = 0;
+            // The closing SOA serial must match the opening SOA. Difference SOAs use an older serial.
+            if (lastSoa.Serial != firstSoa.Serial)
+                return false;
+
+            uint openingSerial = firstSoa.Serial;
+            int openingSerialSoaCount = 0;
             int otherSerialSoaCount = 0;
 
             for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
@@ -1545,17 +1560,22 @@ namespace TechnitiumLibrary.Net.Dns
                     if (answer.RDATA is not DnsSOARecordData soa)
                         continue;
 
-                    if (soa.Serial == newSerial)
-                        newSerialSoaCount++;
+                    if (soa.Serial == openingSerial)
+                        openingSerialSoaCount++;
                     else
                         otherSerialSoaCount++;
                 }
             }
 
-            if (otherSerialSoaCount == 0)
-                return (newSerialSoaCount >= 2) && ((lastResponse.Answer.Count > 1) || !isFirstResponse); //AXFR-style IXFR response
+            if (request.Question[0].Type == DnsResourceRecordType.AXFR)
+                return openingSerialSoaCount >= 2;
 
-            return newSerialSoaCount >= 3; //incremental sequences close with a third new-serial SOA
+            // IXFR incremental form closes on the third copy of the current serial.
+            // AXFR-style IXFR has only that serial and closes on the second copy.
+            if (otherSerialSoaCount == 0)
+                return openingSerialSoaCount >= 2;
+
+            return openingSerialSoaCount >= 3;
         }
 
         public DnsDatagram Join()
