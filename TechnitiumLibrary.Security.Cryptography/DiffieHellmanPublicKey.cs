@@ -58,6 +58,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             _g = g;
             _x = x;
 
+            EnsureStrongCustomModulus(_keySize, _p);
             VerifyPublicKey(_keySize, _p, _g, _x);
         }
 
@@ -81,6 +82,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                             _p = ReadPositiveNumber(bR.ReadBuffer());
                             _g = ReadPositiveNumber(bR.ReadBuffer());
                             _x = ReadPositiveNumber(bR.ReadBuffer());
+                            EnsureStrongCustomModulus(_keySize, _p);
                         }
                         else
                         {
@@ -113,6 +115,12 @@ namespace TechnitiumLibrary.Security.Cryptography
             byte[] buffer2 = new byte[buffer.Length + 1];
             Buffer.BlockCopy(buffer, 0, buffer2, 0, buffer.Length);
             return new BigInteger(buffer2);
+        }
+
+        internal static void EnsureStrongCustomModulus(int keySize, BigInteger p)
+        {
+            if ((keySize < 2048) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
+                throw new CryptoException("DiffieHellman custom group modulus must be an odd integer of at least 2048 bits.");
         }
 
         private static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)

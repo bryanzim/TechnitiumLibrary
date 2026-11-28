@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Numerics;
+using System.Text;
+using TechnitiumLibrary.IO;
+using TechnitiumLibrary.Security.Cryptography;
+using Xunit;
+
+namespace TechnitiumLibrary.Net.Tests
+{
+    public sealed class DiffieHellmanParameterTests
+    {
+        [Fact]
+        public void CustomGroupRejectsATinyModulus()
+        {
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(16, new BigInteger(23), new BigInteger(5), new BigInteger(6)));
+        }
+
+        [Fact]
+        public void DiffieHellmanRejectsATinyPeerModulus()
+        {
+            Assert.Throws<CryptoException>(() =>
+            {
+                DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(16, new BigInteger(23), new BigInteger(5), new BigInteger(6));
+                return new DiffieHellman(publicKey, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256);
+            });
+        }
+
+        [Fact]
+        public void EncodedCustomGroupRejectsATinyModulus()
+        {
+            byte[] publicKey = EncodeCustomPublicKey(16, new BigInteger(23), new BigInteger(5), new BigInteger(6));
+
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(publicKey));
+        }
+
+        [Fact]
+        public void CustomGroupRejectsAnEvenModulus()
+        {
+            BigInteger evenModulus = UnsignedOddModulus(2048);
+            evenModulus -= 1;
+
+            Assert.True(evenModulus.IsEven);
+            Assert.True(evenModulus.GetBitLength() >= 2048);
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(2048, evenModulus, new BigInteger(2), new BigInteger(3)));
+        }
+
+        [Fact]
+        public void CustomGroupAcceptsA2048BitOddModulus()
+        {
+            BigInteger modulus = UnsignedOddModulus(2048);
+            DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(2048, modulus, new BigInteger(2), new BigInteger(3));
+            DiffieHellman agreement = new DiffieHellman(publicKey, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256);
+
+            Assert.Equal(DiffieHellmanGroupType.None, agreement.Group);
+            Assert.Equal(2048, agreement.KeySize);
+            Assert.Equal(modulus, agreement.P);
+            Assert.False(agreement.P.IsEven);
+        }
+
+        [Theory]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT, 2048)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP15_3072BIT, 3072)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP16_4096BIT, 4096)]
+        public void NamedGroupsStillAcceptAPublicValue(DiffieHellmanGroupType group, int keySize)
+        {
+            DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(group, new BigInteger(5));
+
+            Assert.Equal(group, publicKey.Group);
+            Assert.Equal(keySize, publicKey.KeySize);
+        }
+
+        [Fact]
+        public void NamedGroupAgreementStillConstructs()
+        {
+            DiffieHellman agreement = new DiffieHellman(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256);
+
+            Assert.Equal(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT, agreement.Group);
+            Assert.Equal(2048, agreement.KeySize);
+            Assert.False(agreement.P.IsEven);
+            Assert.True(agreement.P.GetBitLength() >= 2048);
+        }
+
+        static BigInteger UnsignedOddModulus(int bits)
+        {
+            byte[] bigEndian = new byte[bits / 8];
+            bigEndian[0] = 0x80;
+            bigEndian[bigEndian.Length - 1] = 0x01;
+            return new BigInteger(bigEndian, isUnsigned: true, isBigEndian: true);
+        }
+
+        static byte[] EncodeCustomPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                BinaryWriter writer = new BinaryWriter(stream);
+                writer.Write(Encoding.ASCII.GetBytes("DH"));
+                writer.Write((byte)3);
+                writer.Write((byte)DiffieHellmanGroupType.None);
+                writer.Write(keySize);
+                writer.WriteBuffer(p.ToByteArray());
+                writer.WriteBuffer(g.ToByteArray());
+                writer.WriteBuffer(x.ToByteArray());
+                writer.Flush();
+                return stream.ToArray();
+            }
+        }
+    }
+}
