@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using TechnitiumLibrary.Net.Dns;
 using DnsResponseCode = TechnitiumLibrary.Net.Dns.DnsResponseCode;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
@@ -103,6 +104,77 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(requestFailed);
             Assert.Equal(DnsResponseCode.NotAuth, rCode);
             Assert.Equal(DnsTsigError.BADSIG, error);
+        }
+
+        [Fact]
+        public void MultiMessageAxfrKeepsUnsignedIntermediatesAfterVerify()
+        {
+            TsigKey key = Key();
+            DnsDatagram signedRequest = DnsWire.RoundTrip(AxfrQuery().SignRequest(key, 300));
+
+            DnsDatagram first = AxfrMessage(signedRequest, [
+                new DnsResourceRecord("example.com", DnsResourceRecordType.SOA, DnsClass.IN, 900, new DnsSOARecordData("ns.example.com", "hostmaster.example.com", 1, 3600, 600, 86400, 60)),
+                new DnsResourceRecord("a.example.com", DnsResourceRecordType.TXT, DnsClass.IN, 300, new DnsTXTRecordData("first"))
+            ]);
+            DnsDatagram middle = AxfrMessage(signedRequest, [
+                new DnsResourceRecord("b.example.com", DnsResourceRecordType.TXT, DnsClass.IN, 300, new DnsTXTRecordData("middle"))
+            ]);
+            DnsDatagram last = AxfrMessage(signedRequest, [
+                new DnsResourceRecord("c.example.com", DnsResourceRecordType.TXT, DnsClass.IN, 300, new DnsTXTRecordData("last")),
+                new DnsResourceRecord("example.com", DnsResourceRecordType.SOA, DnsClass.IN, 900, new DnsSOARecordData("ns.example.com", "hostmaster.example.com", 1, 3600, 600, 86400, 60))
+            ]);
+
+            DnsDatagram signedFirst = DnsWire.RoundTrip(first.SignResponse(signedRequest, Keys(key)));
+            DnsTSIGRecordData firstTsig = (DnsTSIGRecordData)signedFirst.Additional[signedFirst.Additional.Count - 1].RDATA;
+            DnsDatagram wireMiddle = DnsWire.RoundTrip(middle);
+            DnsDatagram wireLast = DnsWire.RoundTrip(last);
+
+            ulong timeSigned = firstTsig.TimeSigned;
+            ushort fudge = firstTsig.Fudge;
+            byte[] lastMac = ComputeNextResponseMac(firstTsig, [wireMiddle, wireLast], timeSigned, fudge, key.SharedSecret);
+            DnsDatagram signedLast = DnsWire.RoundTrip(new DnsDatagram(signedRequest.Identifier, true, DnsOpcode.StandardQuery, true, false, false, false, false, false, DnsResponseCode.NoError, wireLast.Question, wireLast.Answer, null, [
+                new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, new DnsTSIGRecordData(key.AlgorithmName, timeSigned, fudge, lastMac, signedRequest.Identifier, DnsTsigError.NoError, Array.Empty<byte>()))
+            ]));
+
+            DnsDatagram chain = signedFirst;
+            chain.NextDatagram = wireMiddle;
+            chain.NextDatagram.NextDatagram = signedLast;
+
+            bool verified = chain.VerifySignedResponse(signedRequest, key, out DnsDatagram unsigned, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out _);
+
+            Assert.True(verified);
+            Assert.False(requestFailed);
+            Assert.Equal(DnsResponseCode.NoError, rCode);
+            Assert.Equal(DnsTsigError.NoError, error);
+            Assert.NotNull(unsigned.NextDatagram);
+            Assert.NotNull(unsigned.NextDatagram.NextDatagram);
+            Assert.Null(unsigned.NextDatagram.NextDatagram.NextDatagram);
+            Assert.False(unsigned.NextDatagram.IsSigned);
+            Assert.Equal("middle", ((DnsTXTRecordData)DnsTestFind(unsigned.NextDatagram.Answer, DnsResourceRecordType.TXT, "b.example.com").RDATA).GetText());
+            Assert.Equal("last", ((DnsTXTRecordData)DnsTestFind(unsigned.NextDatagram.NextDatagram.Answer, DnsResourceRecordType.TXT, "c.example.com").RDATA).GetText());
+        }
+
+        static DnsDatagram AxfrMessage(DnsDatagram request, IReadOnlyList<DnsResourceRecord> answers)
+        {
+            return new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, true, false, false, false, false, false, DnsResponseCode.NoError, request.Question, answers);
+        }
+
+        static byte[] ComputeNextResponseMac(DnsTSIGRecordData priorTsig, IReadOnlyList<DnsDatagram> messages, ulong timeSigned, ushort fudge, string sharedSecret)
+        {
+            MethodInfo method = typeof(DnsDatagram).GetMethod("ComputeTsigNextResponseMac", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(method);
+            return Assert.IsType<byte[]>(method.Invoke(null, [priorTsig, messages, timeSigned, fudge, sharedSecret, 0]));
+        }
+
+        static DnsResourceRecord DnsTestFind(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type, string name)
+        {
+            foreach (DnsResourceRecord record in records)
+            {
+                if ((record.Type == type) && record.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return record;
+            }
+
+            return null;
         }
 
         static DnsDatagram LargeAxfr(DnsDatagram request)

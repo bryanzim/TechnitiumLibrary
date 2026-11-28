@@ -2009,6 +2009,13 @@ namespace TechnitiumLibrary.Net.Dns
                     {
                         if (dnsMessages.Count < 100)
                         {
+                            //RFC 8945: unsigned intermediates still belong in the joined XFR response
+                            DnsDatagram unsignedIntermediate = new DnsDatagram(current._ID, current._QR == 1, current._OPCODE, current._AA == 1, current._TC == 1, current._RD == 1, current._RA == 1, current._AD == 1, current._CD == 1, current._RCODE, current._question, current._answer, current._authority, current._additional);
+                            unsignedIntermediate._metadata = current._metadata;
+                            unsignedIntermediate.Tag = current.Tag;
+                            unsignedPrior._nextDatagram = unsignedIntermediate;
+                            unsignedPrior = unsignedIntermediate;
+
                             current = current._nextDatagram;
                             continue; //MUST accept up to 99 intermediary messages without a TSIG
                         }
