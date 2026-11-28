@@ -79,7 +79,7 @@ namespace TechnitiumLibrary.Net.Dns
                         continue; //ignore OPT with non-root domain name
 
                     if (optRecord is not null)
-                        return null; //duplicate OPT record detected; consider this dns datagram has no OPT record
+                        throw new FormatException("DNS message contains more than one OPT record."); //RFC 6891 §6.1.1: FORMERR
 
                     optRecord = record;
                 }
