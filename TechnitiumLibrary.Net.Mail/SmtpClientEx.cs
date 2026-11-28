@@ -19,10 +19,12 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Net;
 using System.Net.Mail;
 using System.Net.Security;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
@@ -48,6 +50,7 @@ namespace TechnitiumLibrary.Net.Mail
         string _host;
         int _port = 25;
         bool _ignoreCertificateErrors;
+        int _directDeliveryPort = 25;
         string _smtpTargetHost;
 
         TunnelProxy _tunnelProxy;
@@ -282,53 +285,52 @@ namespace TechnitiumLibrary.Net.Mail
             foreach (MailAddress address in message.Bcc)
                 AddRecipient(groups, address, 2);
 
-            MailAddress[] originalTo = new MailAddress[message.To.Count];
-            MailAddress[] originalCc = new MailAddress[message.CC.Count];
-            MailAddress[] originalBcc = new MailAddress[message.Bcc.Count];
-            message.To.CopyTo(originalTo, 0);
-            message.CC.CopyTo(originalCc, 0);
-            message.Bcc.CopyTo(originalBcc, 0);
-
             ICredentialsByHost savedCredentials = Credentials;
             Credentials = null;
+            List<Exception> failures = new List<Exception>();
 
             try
             {
                 foreach (KeyValuePair<string, RecipientGroup> item in groups)
                 {
-                    message.To.Clear();
-                    message.CC.Clear();
-                    message.Bcc.Clear();
-
-                    foreach (MailAddress address in item.Value.To)
-                        message.To.Add(address);
-
-                    foreach (MailAddress address in item.Value.Cc)
-                        message.CC.Add(address);
-
-                    foreach (MailAddress address in item.Value.Bcc)
-                        message.Bcc.Add(address);
-
-                    await DeliverToDomainAsync(message, item.Key);
+                    // To and CC stay in place so the message headers still name every recipient.
+                    // The first pass over each collection is the SMTP envelope for this domain only.
+                    using (InstallDomainEnvelope(message, item.Key))
+                    {
+                        try
+                        {
+                            await DeliverToDomainAsync(message, item.Key);
+                        }
+                        catch (Exception ex)
+                        {
+                            failures.Add(ex);
+                        }
+                    }
                 }
             }
             finally
             {
                 Credentials = savedCredentials;
-
-                message.To.Clear();
-                message.CC.Clear();
-                message.Bcc.Clear();
-
-                foreach (MailAddress address in originalTo)
-                    message.To.Add(address);
-
-                foreach (MailAddress address in originalCc)
-                    message.CC.Add(address);
-
-                foreach (MailAddress address in originalBcc)
-                    message.Bcc.Add(address);
             }
+
+            if (failures.Count == 1)
+                ExceptionDispatchInfo.Capture(failures[0]).Throw();
+
+            if (failures.Count > 1)
+                throw new AggregateException("SMTP delivery failed for one or more recipient domains.", failures);
+        }
+
+        static readonly FieldInfo _collectionItems = typeof(Collection<MailAddress>).GetField("items", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        internal static IDisposable InstallDomainEnvelope(MailMessage message, string domain)
+        {
+            if ((_collectionItems == null) || (message == null))
+                throw new InvalidOperationException("SMTP recipient collections cannot be split into headers and an envelope.");
+
+            DomainEnvelopeScope to = new DomainEnvelopeScope(message.To, domain);
+            DomainEnvelopeScope cc = new DomainEnvelopeScope(message.CC, domain);
+            DomainEnvelopeScope bcc = new DomainEnvelopeScope(message.Bcc, domain);
+            return new DomainEnvelopeScopeSet(to, cc, bcc);
         }
 
         static void AddRecipient(Dictionary<string, RecipientGroup> groups, MailAddress address, int field)
@@ -363,7 +365,7 @@ namespace TechnitiumLibrary.Net.Mail
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
-                await DeliverAsync(message, domain, 25);
+                await DeliverAsync(message, domain, _directDeliveryPort);
                 return;
             }
 
@@ -373,7 +375,7 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 try
                 {
-                    await DeliverAsync(message, mxDomain, 25);
+                    await DeliverAsync(message, mxDomain, _directDeliveryPort);
                     return;
                 }
                 catch (Exception ex)
@@ -446,6 +448,133 @@ namespace TechnitiumLibrary.Net.Mail
 
         #endregion
 
+        sealed class DomainEnvelopeScope : IDisposable
+        {
+            readonly MailAddressCollection _collection;
+            readonly IList<MailAddress> _original;
+
+            public DomainEnvelopeScope(MailAddressCollection collection, string domain)
+            {
+                _collection = collection;
+                _original = (IList<MailAddress>)_collectionItems.GetValue(collection);
+                _collectionItems.SetValue(collection, new DomainEnvelopeList(_original, domain));
+            }
+
+            public void Dispose()
+            {
+                _collectionItems.SetValue(_collection, _original);
+            }
+        }
+
+        sealed class DomainEnvelopeScopeSet : IDisposable
+        {
+            readonly DomainEnvelopeScope _to;
+            readonly DomainEnvelopeScope _cc;
+            readonly DomainEnvelopeScope _bcc;
+
+            public DomainEnvelopeScopeSet(DomainEnvelopeScope to, DomainEnvelopeScope cc, DomainEnvelopeScope bcc)
+            {
+                _to = to;
+                _cc = cc;
+                _bcc = bcc;
+            }
+
+            public void Dispose()
+            {
+                _to.Dispose();
+                _cc.Dispose();
+                _bcc.Dispose();
+            }
+        }
+
+        // SmtpClient reads each recipient collection once to build RCPT TO, then again while writing headers.
+        // The first pass is limited to this domain. Later passes return the original addresses so To and CC stay intact.
+        sealed class DomainEnvelopeList : IList<MailAddress>
+        {
+            readonly IList<MailAddress> _headers;
+            readonly MailAddress[] _envelope;
+            int _consecutiveCounts;
+            bool _envelopeComplete;
+
+            public DomainEnvelopeList(IList<MailAddress> headers, string domain)
+            {
+                _headers = headers;
+                List<MailAddress> envelope = new List<MailAddress>();
+
+                foreach (MailAddress address in headers)
+                {
+                    if ((address != null) && address.Host.Equals(domain, StringComparison.OrdinalIgnoreCase))
+                        envelope.Add(address);
+                }
+
+                _envelope = envelope.ToArray();
+            }
+
+            IReadOnlyList<MailAddress> Active
+            {
+                get { return _envelopeComplete ? (IReadOnlyList<MailAddress>)_headers : _envelope; }
+            }
+
+            public MailAddress this[int index]
+            {
+                get
+                {
+                    _consecutiveCounts = 0;
+                    return Active[index];
+                }
+                set { throw new NotSupportedException(); }
+            }
+
+            public int Count
+            {
+                get
+                {
+                    _consecutiveCounts++;
+
+                    if (!_envelopeComplete && (_consecutiveCounts >= 2))
+                        _envelopeComplete = true;
+
+                    return Active.Count;
+                }
+            }
+
+            public bool IsReadOnly
+            { get { return true; } }
+
+            public void Add(MailAddress item) { throw new NotSupportedException(); }
+            public void Clear() { throw new NotSupportedException(); }
+            public bool Contains(MailAddress item) { return IndexOf(item) >= 0; }
+            public void CopyTo(MailAddress[] array, int arrayIndex) { throw new NotSupportedException(); }
+
+            public IEnumerator<MailAddress> GetEnumerator()
+            {
+                for (int i = 0; i < Count; i++)
+                    yield return this[i];
+            }
+
+            public int IndexOf(MailAddress item)
+            {
+                IReadOnlyList<MailAddress> active = Active;
+
+                for (int i = 0; i < active.Count; i++)
+                {
+                    if (ReferenceEquals(active[i], item) || ((item != null) && item.Equals(active[i])))
+                        return i;
+                }
+
+                return -1;
+            }
+
+            public void Insert(int index, MailAddress item) { throw new NotSupportedException(); }
+            public bool Remove(MailAddress item) { throw new NotSupportedException(); }
+            public void RemoveAt(int index) { throw new NotSupportedException(); }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()
+            {
+                return GetEnumerator();
+            }
+        }
+
         #region properties
 
         public string LocalHostName
@@ -467,6 +596,12 @@ namespace TechnitiumLibrary.Net.Mail
         {
             get { return _dnsClient; }
             set { _dnsClient = value; }
+        }
+
+        internal int DirectDeliveryPort
+        {
+            get { return _directDeliveryPort; }
+            set { _directDeliveryPort = value; }
         }
 
         public NetProxy Proxy
