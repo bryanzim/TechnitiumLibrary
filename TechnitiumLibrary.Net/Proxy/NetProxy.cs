@@ -151,11 +151,23 @@ namespace TechnitiumLibrary.Net.Proxy
 
             Socket socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            await socket.ConnectAsync(ep, cancellationToken);
+            try
+            {
+                await socket.ConnectAsync(ep, cancellationToken);
+                socket.NoDelay = true;
+                return socket;
+            }
+            catch
+            {
+                try
+                {
+                    socket.Dispose();
+                }
+                catch
+                { }
 
-            socket.NoDelay = true;
-
-            return socket;
+                throw;
+            }
         }
 
         protected abstract Task<Socket> ConnectAsync(EndPoint remoteEP, Socket viaSocket, CancellationToken cancellationToken);

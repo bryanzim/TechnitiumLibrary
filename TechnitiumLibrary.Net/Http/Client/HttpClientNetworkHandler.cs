@@ -174,77 +174,100 @@ namespace TechnitiumLibrary.Net.Http.Client
                 throw new NotSupportedException("Proxy is not supported at SocketsHttpHandler level.");
 
             DnsResolutionResult dnsResult = await ResolveAddressesAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, cancellationToken);
-            Socket socket;
+            IDisposable disposeOnFailure = null;
 
-            if (_proxy is null)
+            try
             {
-                socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-                socket.NoDelay = true;
+                Socket socket;
 
-                await socket.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
-            }
-            else
-            {
-                socket = await _proxy.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
-            }
-
-            Stream stream = new NetworkStream(socket, true);
-
-            if (!context.InitialRequestMessage.RequestUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
-                return stream;
-
-            SslClientAuthenticationOptions sslOptions = new SslClientAuthenticationOptions();
-
-            sslOptions.AllowRenegotiation = _innerHandler.SslOptions.AllowRenegotiation;
-            sslOptions.AllowTlsResume = _innerHandler.SslOptions.AllowTlsResume;
-            sslOptions.LocalCertificateSelectionCallback = _innerHandler.SslOptions.LocalCertificateSelectionCallback;
-
-            // SNI and PKIX use the URL host. A secure CNAME changes only the TLSA lookup name.
-            if (!string.IsNullOrEmpty(_innerHandler.SslOptions.TargetHost))
-                sslOptions.TargetHost = _innerHandler.SslOptions.TargetHost;
-            else
-                sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
-
-            if (_enableDANE && (dnsResult.TlsaRecords is not null) && (dnsResult.TlsaRecords.Count > 0))
-            {
-                sslOptions.RemoteCertificateValidationCallback += delegate (object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
+                if (_proxy is null)
                 {
-                    if (_innerHandler.SslOptions.RemoteCertificateValidationCallback is not null)
+                    socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                    disposeOnFailure = socket;
+                    socket.NoDelay = true;
+
+                    await socket.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
+                }
+                else
+                {
+                    socket = await _proxy.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
+                    disposeOnFailure = socket;
+                }
+
+                Stream stream = new NetworkStream(socket, true);
+                disposeOnFailure = stream;
+
+                if (!context.InitialRequestMessage.RequestUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                    return stream;
+
+                SslClientAuthenticationOptions sslOptions = new SslClientAuthenticationOptions();
+
+                sslOptions.AllowRenegotiation = _innerHandler.SslOptions.AllowRenegotiation;
+                sslOptions.AllowTlsResume = _innerHandler.SslOptions.AllowTlsResume;
+                sslOptions.LocalCertificateSelectionCallback = _innerHandler.SslOptions.LocalCertificateSelectionCallback;
+
+                // SNI and PKIX use the URL host. A secure CNAME changes only the TLSA lookup name.
+                if (!string.IsNullOrEmpty(_innerHandler.SslOptions.TargetHost))
+                    sslOptions.TargetHost = _innerHandler.SslOptions.TargetHost;
+                else
+                    sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
+
+                if (_enableDANE && (dnsResult.TlsaRecords is not null) && (dnsResult.TlsaRecords.Count > 0))
+                {
+                    sslOptions.RemoteCertificateValidationCallback += delegate (object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
                     {
-                        if (_innerHandler.SslOptions.RemoteCertificateValidationCallback(sender, certificate, chain, sslPolicyErrors))
-                            return true; //validation passed by user callback
-                    }
+                        if (_innerHandler.SslOptions.RemoteCertificateValidationCallback is not null)
+                        {
+                            if (_innerHandler.SslOptions.RemoteCertificateValidationCallback(sender, certificate, chain, sslPolicyErrors))
+                                return true; //validation passed by user callback
+                        }
 
-                    if (certificate is not X509Certificate2 certificate2)
-                        certificate2 = new X509Certificate2(certificate);
+                        if (certificate is not X509Certificate2 certificate2)
+                            certificate2 = new X509Certificate2(certificate);
 
-                    ValidateDane(certificate2, chain, sslPolicyErrors, dnsResult.TlsaRecords);
-                    return true;
-                };
+                        ValidateDane(certificate2, chain, sslPolicyErrors, dnsResult.TlsaRecords);
+                        return true;
+                    };
+                }
+                else
+                {
+                    sslOptions.RemoteCertificateValidationCallback = _innerHandler.SslOptions.RemoteCertificateValidationCallback;
+                }
+
+                if (_innerHandler.SslOptions.ApplicationProtocols is not null)
+                    sslOptions.ApplicationProtocols = _innerHandler.SslOptions.ApplicationProtocols;
+                else if (context.InitialRequestMessage.Version == HttpVersion.Version20)
+                    sslOptions.ApplicationProtocols = [SslApplicationProtocol.Http2];
+
+                sslOptions.ClientCertificates = _innerHandler.SslOptions.ClientCertificates;
+                sslOptions.ClientCertificateContext = _innerHandler.SslOptions.ClientCertificateContext;
+                sslOptions.CertificateRevocationCheckMode = _innerHandler.SslOptions.CertificateRevocationCheckMode;
+                sslOptions.EncryptionPolicy = _innerHandler.SslOptions.EncryptionPolicy;
+                sslOptions.EnabledSslProtocols = _innerHandler.SslOptions.EnabledSslProtocols;
+                sslOptions.CipherSuitesPolicy = _innerHandler.SslOptions.CipherSuitesPolicy;
+                sslOptions.CertificateChainPolicy = _innerHandler.SslOptions.CertificateChainPolicy;
+
+                SslStream sslStream = new SslStream(stream);
+                disposeOnFailure = sslStream;
+
+                await sslStream.AuthenticateAsClientAsync(sslOptions, cancellationToken);
+
+                return sslStream;
             }
-            else
+            catch
             {
-                sslOptions.RemoteCertificateValidationCallback = _innerHandler.SslOptions.RemoteCertificateValidationCallback;
+                if (disposeOnFailure is not null)
+                {
+                    try
+                    {
+                        disposeOnFailure.Dispose();
+                    }
+                    catch
+                    { }
+                }
+
+                throw;
             }
-
-            if (_innerHandler.SslOptions.ApplicationProtocols is not null)
-                sslOptions.ApplicationProtocols = _innerHandler.SslOptions.ApplicationProtocols;
-            else if (context.InitialRequestMessage.Version == HttpVersion.Version20)
-                sslOptions.ApplicationProtocols = [SslApplicationProtocol.Http2];
-
-            sslOptions.ClientCertificates = _innerHandler.SslOptions.ClientCertificates;
-            sslOptions.ClientCertificateContext = _innerHandler.SslOptions.ClientCertificateContext;
-            sslOptions.CertificateRevocationCheckMode = _innerHandler.SslOptions.CertificateRevocationCheckMode;
-            sslOptions.EncryptionPolicy = _innerHandler.SslOptions.EncryptionPolicy;
-            sslOptions.EnabledSslProtocols = _innerHandler.SslOptions.EnabledSslProtocols;
-            sslOptions.CipherSuitesPolicy = _innerHandler.SslOptions.CipherSuitesPolicy;
-            sslOptions.CertificateChainPolicy = _innerHandler.SslOptions.CertificateChainPolicy;
-
-            SslStream sslStream = new SslStream(stream);
-
-            await sslStream.AuthenticateAsClientAsync(sslOptions, cancellationToken);
-
-            return sslStream;
         }
 
         private async ValueTask<DnsResolutionResult> ResolveAddressesAsync(string host, int port, CancellationToken cancellationToken)

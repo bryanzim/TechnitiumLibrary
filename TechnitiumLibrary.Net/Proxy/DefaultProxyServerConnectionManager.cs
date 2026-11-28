@@ -43,11 +43,23 @@ namespace TechnitiumLibrary.Net.Proxy
 
             Socket socket = new Socket(remoteEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            await socket.ConnectAsync(remoteEP, cancellationToken);
+            try
+            {
+                await socket.ConnectAsync(remoteEP, cancellationToken);
+                socket.NoDelay = true;
+                return socket;
+            }
+            catch
+            {
+                try
+                {
+                    socket.Dispose();
+                }
+                catch
+                { }
 
-            socket.NoDelay = true;
-
-            return socket;
+                throw;
+            }
         }
 
         public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
