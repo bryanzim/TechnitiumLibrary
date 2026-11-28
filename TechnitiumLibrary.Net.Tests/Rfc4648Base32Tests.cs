@@ -32,5 +32,16 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Throws<ArgumentException>(() => Base32.FromBase32String(encoded));
         }
+
+        [Fact]
+        public void NonZeroUnusedPaddingBitsAreRejected()
+        {
+            Assert.Equal(new byte[] { (byte)'f' }, Base32.FromBase32String("MY======"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32String("MZ======"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32String("MZ"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32String("AAAB===="));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32String("AAAAB==="));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32String("AAAAAAB="));
+        }
     }
 }
