@@ -199,9 +199,14 @@ namespace TechnitiumLibrary.Net.Http.Client
             sslOptions.AllowTlsResume = _innerHandler.SslOptions.AllowTlsResume;
             sslOptions.LocalCertificateSelectionCallback = _innerHandler.SslOptions.LocalCertificateSelectionCallback;
 
+            // SNI and PKIX use the URL host. A secure CNAME changes only the TLSA lookup name.
+            if (!string.IsNullOrEmpty(_innerHandler.SslOptions.TargetHost))
+                sslOptions.TargetHost = _innerHandler.SslOptions.TargetHost;
+            else
+                sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
+
             if (_enableDANE && (dnsResult.TlsaRecords is not null) && (dnsResult.TlsaRecords.Count > 0))
             {
-                sslOptions.TargetHost = dnsResult.TlsaBaseDomain;
                 sslOptions.RemoteCertificateValidationCallback += delegate (object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
                 {
                     if (_innerHandler.SslOptions.RemoteCertificateValidationCallback is not null)
@@ -219,11 +224,6 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
             else
             {
-                if (!string.IsNullOrEmpty(_innerHandler.SslOptions.TargetHost))
-                    sslOptions.TargetHost = _innerHandler.SslOptions.TargetHost;
-                else
-                    sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
-
                 sslOptions.RemoteCertificateValidationCallback = _innerHandler.SslOptions.RemoteCertificateValidationCallback;
             }
 
@@ -346,6 +346,7 @@ namespace TechnitiumLibrary.Net.Http.Client
             {
                 try
                 {
+                    // baseDomain is the TLSA owner name and may be a secure CNAME target. It is not the SNI name.
                     string baseDomain = host;
 
                     foreach (DnsResourceRecord record in response.Answer)
