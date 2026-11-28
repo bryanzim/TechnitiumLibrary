@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
+using System;
 using System.Numerics;
 using System.Security.Cryptography;
 
@@ -113,30 +114,25 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (opPublicKey.G != _g)
                 throw new CryptoException("DiffieHellman public key parameter G doesn't match.");
 
-            string hashAlgorithm;
+            BigInteger sharedSecret = BigInteger.ModPow(opPublicKey.X, _privateKey, _p);
+            return ToFixedWidthUnsignedBigEndian(sharedSecret, _keySize / 8);
+        }
 
-            switch (base.KeyDerivationHashAlgorithm)
-            {
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA256:
-                    hashAlgorithm = "SHA256";
-                    break;
+        static byte[] ToFixedWidthUnsignedBigEndian(BigInteger value, int length)
+        {
+            if ((length < 1) || (value.Sign < 0))
+                throw new CryptoException("DiffieHellman shared secret is not a fixed-width unsigned integer.");
 
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA384:
-                    hashAlgorithm = "SHA384";
-                    break;
+            byte[] raw = value.ToByteArray(true, true);
+            if (raw.Length == length)
+                return raw;
 
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA512:
-                    hashAlgorithm = "SHA512";
-                    break;
+            if (raw.Length > length)
+                throw new CryptoException("DiffieHellman shared secret is longer than the group size.");
 
-                default:
-                    throw new CryptoException("Hash algorithm not supported.");
-            }
-
-            using (HashAlgorithm hash = HashAlgorithms.Create(hashAlgorithm))
-            {
-                return hash.ComputeHash(BigInteger.ModPow(opPublicKey.X, _privateKey, _p).ToByteArray());
-            }
+            byte[] padded = new byte[length];
+            Buffer.BlockCopy(raw, 0, padded, length - raw.Length, raw.Length);
+            return padded;
         }
 
         #endregion

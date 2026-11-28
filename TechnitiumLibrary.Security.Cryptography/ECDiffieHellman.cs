@@ -79,10 +79,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             using (ECAlgorithm other = ImportPublicKey(otherPartyPublicKey))
             {
-                byte[] raw = _ecdh.DeriveRawSecretAgreement(other.PublicKey);
-
-                using (HashAlgorithm hash = HashAlgorithms.Create(HashName(KeyDerivationHashAlgorithm)))
-                    return hash.ComputeHash(raw);
+                return _ecdh.DeriveRawSecretAgreement(other.PublicKey);
             }
         }
 
@@ -123,24 +120,6 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 default:
                     throw new CryptographicException("EC public key field size is not supported.");
-            }
-        }
-
-        static string HashName(KeyAgreementKeyDerivationHashAlgorithm hashAlgo)
-        {
-            switch (hashAlgo)
-            {
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA256:
-                    return "SHA256";
-
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA384:
-                    return "SHA384";
-
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA512:
-                    return "SHA512";
-
-                default:
-                    throw new CryptoException("Key derivation hash algorithm not supported.");
             }
         }
 
