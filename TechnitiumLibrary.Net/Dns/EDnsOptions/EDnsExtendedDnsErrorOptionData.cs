@@ -236,7 +236,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
         public EDnsExtendedDnsErrorOptionData(EDnsExtendedDnsErrorCode infoCode, string extraText)
         {
             _infoCode = infoCode;
-            _extraText = extraText;
+            _extraText = extraText ?? string.Empty;
         }
 
         public EDnsExtendedDnsErrorOptionData(Stream s)
@@ -249,6 +249,9 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         protected override void ReadOptionData(Stream s)
         {
+            if (_length < 2)
+                throw new DnsClientException("EDNS extended DNS error option must be at least 2 octets.");
+
             _infoCode = (EDnsExtendedDnsErrorCode)DnsDatagram.ReadUInt16NetworkOrder(s);
 
             int textLength = _length - 2;

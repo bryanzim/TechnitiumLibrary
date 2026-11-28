@@ -516,6 +516,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            // hash(1) + flags(1) + iterations(2) + salt length(1) + hash length(1) + at least 1 next-hash octet
+            if (_rdLength < 7)
+                throw new InvalidDataException("NSEC3 RDATA must be at least 7 bytes.");
+
             _rData = s.ReadExactly(_rdLength);
 
             using (MemoryStream mS = new MemoryStream(_rData))
@@ -525,6 +529,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 _iterations = DnsDatagram.ReadUInt16NetworkOrder(mS);
                 _salt = mS.ReadExactly(mS.ReadByteValue());
                 _nextHashedOwnerNameValue = mS.ReadExactly(mS.ReadByteValue());
+                if (_nextHashedOwnerNameValue.Length < 1)
+                    throw new InvalidDataException("NSEC3 next hashed owner name length must be at least 1 octet.");
+
                 _types = DnsNSECRecordData.ReadTypeBitMapsFrom(mS, (int)(mS.Length - mS.Position));
             }
 

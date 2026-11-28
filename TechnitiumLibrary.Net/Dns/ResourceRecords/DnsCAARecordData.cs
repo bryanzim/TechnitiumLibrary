@@ -72,6 +72,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (tagLength < 1)
                 throw new InvalidDataException("CAA tag length must be at least 1.");
 
+            if (tagLength > _rdLength - 2)
+                throw new InvalidDataException("CAA tag length exceeds RDATA.");
+
             byte[] tag = s.ReadExactly(tagLength);
 
             for (int i = 0; i < tag.Length; i++)

@@ -174,6 +174,46 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ExtendedDnsErrorOptionRejectsAMissingInfoCode()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)EDnsOptionCode.EXTENDED_DNS_ERROR, stream);
+                DnsDatagram.WriteUInt16NetworkOrder(0, stream);
+
+                stream.Position = 0;
+                Assert.Throws<DnsClientException>(() => new EDnsOption(stream));
+            }
+        }
+
+        [Fact]
+        public void EdnsExpireOptionRejectsAnInvalidLength()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)EDnsOptionCode.EDNS_EXPIRE, stream);
+                DnsDatagram.WriteUInt16NetworkOrder(2, stream);
+                stream.WriteByte(0);
+                stream.WriteByte(0);
+
+                stream.Position = 0;
+                Assert.Throws<DnsClientException>(() => new EDnsOption(stream));
+            }
+        }
+
+        [Fact]
+        public void ShortSecurityRecordRdataIsRejected()
+        {
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.SSHFP, new byte[] { 0x01 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.TLSA, new byte[] { 0x01, 0x00 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DS, new byte[] { 0x00, 0x01, 0x08 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, new byte[] { 0x01, 0x00, 0x03 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.ZONEMD, new byte[] { 0x00, 0x00, 0x00, 0x01, 0x01 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.NSEC3PARAM, new byte[] { 0x01, 0x00, 0x00, 0x00 })).ParsingException);
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.CAA, new byte[] { 0x00, 0x05, (byte)'i', (byte)'s', (byte)'s' })).ParsingException);
+        }
+
+        [Fact]
         public void SvcbPortValueMustBeExactlyTwoOctets()
         {
             DnsSVCBRecordData record = new DnsSVCBRecordData(1, "example.com", new Dictionary<DnsSvcParamKey, DnsSvcParamValue>

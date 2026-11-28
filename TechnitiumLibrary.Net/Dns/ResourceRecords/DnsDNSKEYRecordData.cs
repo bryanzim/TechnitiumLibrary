@@ -183,6 +183,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 4)
+                throw new InvalidDataException("DNSKEY RDATA must be at least 4 bytes.");
+
             _rData = s.ReadExactly(_rdLength);
 
             using (MemoryStream mS = new MemoryStream(_rData))

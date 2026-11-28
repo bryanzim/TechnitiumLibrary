@@ -193,6 +193,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 3)
+                throw new InvalidDataException("TLSA RDATA must be at least 3 bytes.");
+
             _certificateUsage = (DnsTLSACertificateUsage)s.ReadByteValue();
             _selector = (DnsTLSASelector)s.ReadByteValue();
             _matchingType = (DnsTLSAMatchingType)s.ReadByteValue();

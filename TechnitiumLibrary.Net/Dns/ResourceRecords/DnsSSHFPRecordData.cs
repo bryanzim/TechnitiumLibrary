@@ -90,6 +90,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 2)
+                throw new InvalidDataException("SSHFP RDATA must be at least 2 bytes.");
+
             _algorithm = (DnsSSHFPAlgorithm)s.ReadByteValue();
             _fingerprintType = (DnsSSHFPFingerprintType)s.ReadByteValue();
             _fingerprint = s.ReadExactly(_rdLength - 2);

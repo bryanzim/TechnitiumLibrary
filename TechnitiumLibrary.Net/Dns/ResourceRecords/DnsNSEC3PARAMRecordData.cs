@@ -85,6 +85,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 5)
+                throw new InvalidDataException("NSEC3PARAM RDATA must be at least 5 bytes.");
+
             _rData = s.ReadExactly(_rdLength);
 
             using (MemoryStream mS = new MemoryStream(_rData))
