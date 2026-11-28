@@ -62,7 +62,11 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static void WriteNotFoundServerResponseTo(Stream s)
         {
-            s.WriteByte(0); //not found
+            if (s == null)
+                throw new ArgumentNullException(nameof(s));
+
+            // An unsigned 0 byte is not an authenticated "not revoked" status. Servers must not emit it.
+            throw new NotSupportedException("Unsigned revocation not-found responses are not supported.");
         }
 
         public static bool IsRevoked(Certificate certToCheck, out RevocationCertificate revokeCert, NetProxy proxy = null, int timeout = 10000)
@@ -72,46 +76,93 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             using (HttpClientHandler handler = new HttpClientHandler())
             {
+                handler.AllowAutoRedirect = false;
                 handler.UseProxy = proxy != null;
                 if (proxy != null)
                     handler.Proxy = proxy;
 
-                using (HttpClient client = new HttpClient(handler, false))
+                return IsRevoked(certToCheck, handler, out revokeCert, timeout);
+            }
+        }
+
+        internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000)
+        {
+            if (certToCheck.RevocationURL == null)
+                throw new CryptoException("Certificate does not support revocation.");
+
+            if (handler == null)
+                throw new ArgumentNullException(nameof(handler));
+
+            Uri requestUri = BuildRevocationRequestUri(certToCheck.RevocationURL, certToCheck.SerialNumber);
+
+            using (HttpClient client = new HttpClient(handler, false))
+            {
+                if (timeout > 0)
+                    client.Timeout = TimeSpan.FromMilliseconds(timeout);
+
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, requestUri))
+                using (HttpResponseMessage response = client.Send(request))
                 {
-                    if (timeout > 0)
-                        client.Timeout = TimeSpan.FromMilliseconds(timeout);
+                    response.EnsureSuccessStatusCode();
 
-                    using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, certToCheck.RevocationURL.AbsoluteUri + "?sn=" + certToCheck.SerialNumber))
-                    using (HttpResponseMessage response = client.Send(request))
+                    using (Stream s = response.Content.ReadAsStream())
                     {
-                        response.EnsureSuccessStatusCode();
-
-                        using (Stream s = response.Content.ReadAsStream())
-                        {
-                            switch (s.ReadByte())
-                            {
-                                case -1:
-                                    throw new EndOfStreamException();
-
-                                case 0: //not found
-                                    revokeCert = null;
-                                    return false;
-
-                                case 1:
-                                    revokeCert = new RevocationCertificate(s);
-                                    break;
-
-                                default:
-                                    throw new CryptoException("RevokedCertificate version not supported.");
-                            }
-                        }
-
-                        if (!revokeCert.IsValid(certToCheck))
-                            throw new InvalidCertificateException("Revocation certificate signature is invalid.");
-
-                        return true;
+                        revokeCert = ParseRevocationResponse(s);
                     }
+
+                    if (!revokeCert.IsValid(certToCheck))
+                        throw new InvalidCertificateException("Revocation certificate signature is invalid.");
+
+                    return true;
                 }
+            }
+        }
+
+        internal static Uri BuildRevocationRequestUri(Uri revocationUrl, string serialNumber)
+        {
+            if (revocationUrl == null)
+                throw new ArgumentNullException(nameof(revocationUrl));
+
+            if (serialNumber == null)
+                throw new ArgumentNullException(nameof(serialNumber));
+
+            if (!revocationUrl.IsAbsoluteUri
+                || ((revocationUrl.Scheme != Uri.UriSchemeHttp) && (revocationUrl.Scheme != Uri.UriSchemeHttps)))
+                throw new CryptoException("Revocation URL must use http or https.");
+
+            UriBuilder builder = new UriBuilder(revocationUrl);
+            string serialParameter = "sn=" + Uri.EscapeDataString(serialNumber);
+            string existingQuery = builder.Query;
+
+            if (existingQuery.StartsWith("?", StringComparison.Ordinal))
+                existingQuery = existingQuery.Substring(1);
+
+            if (existingQuery.Length == 0)
+                builder.Query = serialParameter;
+            else
+                builder.Query = existingQuery + "&" + serialParameter;
+
+            return builder.Uri;
+        }
+
+        internal static RevocationCertificate ParseRevocationResponse(Stream responseStream)
+        {
+            if (responseStream == null)
+                throw new ArgumentNullException(nameof(responseStream));
+
+            switch (responseStream.ReadByte())
+            {
+                case -1:
+                    throw new EndOfStreamException();
+
+                case 0:
+                    throw new InvalidCertificateException("Unsigned revocation status is not accepted.");
+
+                case 1:
+                    return new RevocationCertificate(responseStream);
+
+                default:
+                    throw new CryptoException("RevokedCertificate version not supported.");
             }
         }
 
