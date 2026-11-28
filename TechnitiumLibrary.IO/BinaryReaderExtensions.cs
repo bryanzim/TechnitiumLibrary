@@ -40,6 +40,7 @@ namespace TechnitiumLibrary.IO
                     throw new IOException("BinaryReaderExtension encoding length not supported.");
 
                 Span<byte> valueBytes = stackalloc byte[4];
+                valueBytes.Clear();
                 bR.BaseStream.ReadExactly(valueBytes.Slice(4 - numberLenBytes, numberLenBytes));
 
                 int length = BinaryPrimitives.ReadInt32BigEndian(valueBytes);

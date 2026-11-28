@@ -92,6 +92,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (_emptyRData)
             {
                 Span<byte> buffer = stackalloc byte[2];
+                buffer.Clear();
                 s.Write(buffer);
             }
             else
