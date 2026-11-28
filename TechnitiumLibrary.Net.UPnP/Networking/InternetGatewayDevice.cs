@@ -111,8 +111,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 }
                             }
 
-                            if (isRootDevice)
+                            if (isRootDevice && (descriptionUri != null))
                             {
+                                IPAddress deviceIP = (remoteEP as IPEndPoint).Address;
+
+                                // Fail closed: only fetch Location when its host is the SSDP sender.
+                                if (!IsTrustedDeviceUri(descriptionUri, deviceIP))
+                                    continue;
+
                                 //find service URL
                                 XmlDocument desc = new XmlDocument();
 
@@ -128,7 +134,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 nsMgr.AddNamespace("tns", "urn:schemas-upnp-org:device-1-0");
 
                                 XmlNode typen = desc.SelectSingleNode("//tns:device/tns:deviceType/text()", nsMgr);
-                                if (typen.Value.Contains("InternetGatewayDevice"))
+                                if ((typen != null) && typen.Value.Contains("InternetGatewayDevice"))
                                 {
                                     Uri controlUrlWanIP = null;
                                     Uri controlUrlWanPPP = null;
@@ -136,26 +142,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANIPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                    {
-                                        if (node.Value.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
-                                            controlUrlWanIP = new Uri(node.Value);
-                                        else
-                                            controlUrlWanIP = new Uri(descriptionUri, node.Value);
-                                    }
+                                        controlUrlWanIP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP);
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANPPPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                    {
-                                        if (node.Value.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
-                                            controlUrlWanPPP = new Uri(node.Value);
-                                        else
-                                            controlUrlWanPPP = new Uri(descriptionUri, node.Value);
-                                    }
+                                        controlUrlWanPPP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP);
 
                                     if ((controlUrlWanIP != null) || (controlUrlWanPPP != null))
                                     {
-                                        IPAddress deviceIP = (remoteEP as IPEndPoint).Address;
-
                                         if (deviceIP.Equals(expectedDeviceIP))
                                             return new InternetGatewayDevice[] { new InternetGatewayDevice(deviceIP, localIP, controlUrlWanIP, controlUrlWanPPP) };
 
@@ -213,6 +207,37 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 default:
                     throw new FormatException("UPnP boolean is invalid: " + value);
             }
+        }
+
+        internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
+        {
+            if ((uri is null) || (deviceIP is null) || !uri.IsAbsoluteUri)
+                return false;
+
+            if ((uri.Scheme != Uri.UriSchemeHttp) && (uri.Scheme != Uri.UriSchemeHttps))
+                return false;
+
+            if (!IPAddress.TryParse(uri.Host, out IPAddress hostIP))
+                return false;
+
+            return hostIP.Equals(deviceIP);
+        }
+
+        static Uri TryCreateTrustedControlUri(Uri descriptionUri, string controlUrl, IPAddress deviceIP)
+        {
+            if (string.IsNullOrWhiteSpace(controlUrl))
+                return null;
+
+            Uri controlUri;
+            if (Uri.TryCreate(controlUrl, UriKind.Absolute, out Uri absoluteUri))
+                controlUri = absoluteUri;
+            else
+                controlUri = new Uri(descriptionUri, controlUrl);
+
+            if (!IsTrustedDeviceUri(controlUri, deviceIP))
+                return null;
+
+            return controlUri;
         }
 
         static string XmlEscape(string value)

@@ -252,6 +252,8 @@ namespace TechnitiumLibrary.Net.Dns
                     datagram._question = question;
                 }
 
+                bool allowEmptyUpdateRData = datagram._OPCODE == DnsOpcode.Update;
+
                 if (ANCOUNT == 0)
                 {
                     datagram._answer = [];
@@ -261,7 +263,7 @@ namespace TechnitiumLibrary.Net.Dns
                     DnsResourceRecord[] answer = new DnsResourceRecord[ANCOUNT];
 
                     for (int i = 0; i < answer.Length; i++)
-                        answer[i] = new DnsResourceRecord(s);
+                        answer[i] = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                     datagram._answer = answer;
                 }
@@ -275,7 +277,7 @@ namespace TechnitiumLibrary.Net.Dns
                     DnsResourceRecord[] authority = new DnsResourceRecord[NSCOUNT];
 
                     for (int i = 0; i < authority.Length; i++)
-                        authority[i] = new DnsResourceRecord(s);
+                        authority[i] = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                     datagram._authority = authority;
                 }
@@ -290,7 +292,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                     for (int i = 0; i < additional.Length; i++)
                     {
-                        DnsResourceRecord additionalRecord = new DnsResourceRecord(s);
+                        DnsResourceRecord additionalRecord = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                         if ((additionalRecord.Type == DnsResourceRecordType.TSIG) && (i < additional.Length - 1))
                             datagram._parsingException = new DnsClientException("Misplaced or duplicate TSIG record was found.");

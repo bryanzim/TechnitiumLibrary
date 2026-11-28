@@ -244,6 +244,26 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(map.TryGetValue(IPAddress.Parse("192.0.3.1"), out _));
         }
 
+        [Fact]
+        public void AddressMapRejectsOverlappingAndNestedRanges()
+        {
+            NetworkMap<string> map = new NetworkMap<string>(AddressFamily.InterNetwork);
+            map.Add("10.0.0.0/8", "outer");
+
+            Assert.Throws<ArgumentException>(() => map.Add("10.1.0.0/16", "nested"));
+            Assert.Throws<ArgumentException>(() => map.Add("10.0.0.0/8", "duplicate"));
+            Assert.Throws<ArgumentException>(() => map.Add("0.0.0.0/0", "container"));
+
+            Assert.True(map.TryGetValue(IPAddress.Parse("10.1.2.3"), out string value));
+            Assert.Equal("outer", value);
+
+            map.Add("192.0.2.0/24", "doc");
+            Assert.True(map.Remove("10.0.0.0/8"));
+            Assert.False(map.TryGetValue(IPAddress.Parse("10.1.2.3"), out _));
+            Assert.True(map.TryGetValue(IPAddress.Parse("192.0.2.1"), out string documentation));
+            Assert.Equal("doc", documentation);
+        }
+
         static bool ContainsSequence(byte[] haystack, byte[] needle)
         {
             for (int i = 0; i <= haystack.Length - needle.Length; i++)

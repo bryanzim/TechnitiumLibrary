@@ -113,6 +113,34 @@ namespace TechnitiumLibrary.Net
 
             lock (_ipLookupList)
             {
+                byte[] newStart = networkAddress.Address.GetAddressBytes();
+                byte[] newEnd = networkAddress.GetLastAddress().GetAddressBytes();
+
+                // Flat map only: overlapping or nested ranges are rejected.
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry start = _ipLookupList[i];
+                    if (!start.IsStart)
+                        continue;
+
+                    IpEntry end = null;
+                    for (int j = 0; j < _ipLookupList.Count; j++)
+                    {
+                        IpEntry candidate = _ipLookupList[j];
+                        if (!candidate.IsStart && (candidate.RangeId == start.RangeId))
+                        {
+                            end = candidate;
+                            break;
+                        }
+                    }
+
+                    if (end is null)
+                        continue;
+
+                    if (!IpEntry.LessThan(newEnd, start.IpAddress) && !IpEntry.LessThan(end.IpAddress, newStart))
+                        throw new ArgumentException("The network address overlaps an existing range. Nested or overlapping ranges are not supported.", nameof(networkAddress));
+                }
+
                 int rangeId = _nextRangeId++;
                 _ipLookupList.Add(new IpEntry(networkAddress.Address, value, rangeId, true));
                 _ipLookupList.Add(new IpEntry(networkAddress.GetLastAddress(), value, rangeId, false));
@@ -133,11 +161,36 @@ namespace TechnitiumLibrary.Net
 
             lock (_ipLookupList)
             {
-                bool v1 = _ipLookupList.Remove(new IpEntry(networkAddress.Address));
-                bool v2 = _ipLookupList.Remove(new IpEntry(networkAddress.GetLastAddress()));
+                byte[] startBytes = networkAddress.Address.GetAddressBytes();
+                byte[] endBytes = networkAddress.GetLastAddress().GetAddressBytes();
+                int rangeId = -1;
 
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry start = _ipLookupList[i];
+                    if (!start.IsStart || !start.IpAddress.AsSpan().SequenceEqual(startBytes))
+                        continue;
+
+                    for (int j = 0; j < _ipLookupList.Count; j++)
+                    {
+                        IpEntry end = _ipLookupList[j];
+                        if (!end.IsStart && (end.RangeId == start.RangeId) && end.IpAddress.AsSpan().SequenceEqual(endBytes))
+                        {
+                            rangeId = start.RangeId;
+                            break;
+                        }
+                    }
+
+                    if (rangeId >= 0)
+                        break;
+                }
+
+                if (rangeId < 0)
+                    return false;
+
+                _ipLookupList.RemoveAll(entry => entry.RangeId == rangeId);
                 _sorted = false;
-                return v1 & v2;
+                return true;
             }
         }
 
@@ -299,6 +352,12 @@ namespace TechnitiumLibrary.Net
 
             public T Value
             { get { return _value; } }
+
+            public int RangeId
+            { get { return _rangeId; } }
+
+            public bool IsStart
+            { get { return _isStart; } }
 
             public bool IsRangeStartFor(IpEntry end)
             {

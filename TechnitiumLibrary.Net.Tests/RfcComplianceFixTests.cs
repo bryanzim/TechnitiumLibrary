@@ -175,6 +175,94 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void EmptyCnameWithClassAnyOutsideUpdateFailsClosed()
+        {
+            // Class ANY + empty RDATA is only meaningful for DNS UPDATE. In a query response it must not
+            // become Unknown RDATA that later CNAME casts dereference as null.
+            byte[] name = new byte[] { 7, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 3, (byte)'c', (byte)'o', (byte)'m', 0 };
+            byte[] wire = new byte[12 + name.Length + 4 + 2 + name.Length + 10];
+            wire[5] = 1; // QDCOUNT
+            wire[7] = 1; // ANCOUNT
+            name.CopyTo(wire, 12);
+            int questionType = 12 + name.Length;
+            wire[questionType + 1] = 5; // QTYPE CNAME
+            wire[questionType + 3] = 1;
+            int answer = questionType + 4;
+            wire[answer] = 0xC0;
+            wire[answer + 1] = 0x0C;
+            wire[answer + 2] = (byte)((ushort)DnsResourceRecordType.CNAME >> 8);
+            wire[answer + 3] = (byte)DnsResourceRecordType.CNAME;
+            wire[answer + 4] = (byte)((ushort)DnsClass.ANY >> 8);
+            wire[answer + 5] = (byte)DnsClass.ANY;
+            // TTL and RDLENGTH remain 0
+
+            DnsDatagram message = DnsWire.Read(wire);
+            Assert.NotNull(message.ParsingException);
+            Assert.False(message.ParsingException is NullReferenceException);
+        }
+
+        [Fact]
+        public void OptEqualsRequiresMatchingOptionCounts()
+        {
+            DnsOPTRecordData left = new DnsOPTRecordData([new EDnsOption(EDnsOptionCode.NSID, new EDnsUnknownOptionData(new byte[] { 1 }))]);
+            DnsOPTRecordData right = new DnsOPTRecordData([
+                new EDnsOption(EDnsOptionCode.NSID, new EDnsUnknownOptionData(new byte[] { 1 })),
+                new EDnsOption(EDnsOptionCode.NSID, new EDnsUnknownOptionData(new byte[] { 2 }))
+            ]);
+
+            Assert.False(left.Equals(right));
+            Assert.False(right.Equals(left));
+        }
+
+        [Fact]
+        public void NsecNextDomainNameRejectsCompression()
+        {
+            // Pointer into the question name must be rejected (RFC 4034 §4.1.1).
+            byte[] name = new byte[] { 7, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 3, (byte)'c', (byte)'o', (byte)'m', 0 };
+            byte[] rdata = new byte[] { 0xC0, 0x0C, 0x00, 0x01, 0x40 }; // compressed next-domain + window 0 / A
+            byte[] wire = new byte[12 + name.Length + 4 + 2 + name.Length + 10 + rdata.Length];
+            wire[5] = 1;
+            wire[7] = 1;
+            name.CopyTo(wire, 12);
+            int questionType = 12 + name.Length;
+            wire[questionType + 1] = 1;
+            wire[questionType + 3] = 1;
+            int answer = questionType + 4;
+            wire[answer] = 0xC0;
+            wire[answer + 1] = 0x0C;
+            wire[answer + 2] = (byte)((ushort)DnsResourceRecordType.NSEC >> 8);
+            wire[answer + 3] = (byte)DnsResourceRecordType.NSEC;
+            wire[answer + 5] = 1;
+            wire[answer + 10] = (byte)(rdata.Length >> 8);
+            wire[answer + 11] = (byte)rdata.Length;
+            rdata.CopyTo(wire, answer + 12);
+
+            Assert.NotNull(DnsWire.Read(wire).ParsingException);
+        }
+
+        [Fact]
+        public void CaaWireTagPreservesCaseForDnssec()
+        {
+            byte[] rdata = new byte[] { 0x00, 0x05, (byte)'I', (byte)'S', (byte)'S', (byte)'U', (byte)'E', (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', (byte)'.', (byte)'c', (byte)'o', (byte)'m' };
+            DnsDatagram message = DnsWire.Read(MessageWithRData(DnsResourceRecordType.CAA, rdata));
+            Assert.Null(message.ParsingException);
+
+            DnsCAARecordData caa = (DnsCAARecordData)message.Answer[0].RDATA;
+            Assert.Equal("ISSUE", caa.Tag);
+
+            DnsDatagram roundTrip = DnsWire.RoundTrip(message);
+            Assert.Equal("ISSUE", ((DnsCAARecordData)roundTrip.Answer[0].RDATA).Tag);
+        }
+
+        [Fact]
+        public void SetExpiryTreatsHighBitTtlAsZero()
+        {
+            DnsResourceRecord record = new DnsResourceRecord("example.com", DnsResourceRecordType.A, DnsClass.IN, 0xFFFFFFFF, new DnsARecordData(IPAddress.Parse("192.0.2.1")));
+            record.SetExpiry(0, 3600, 0, 30);
+            Assert.Equal(0u, record.TTL);
+        }
+
+        [Fact]
         public void EmptyTsigWithClassAnyDoesNotThrowNullReference()
         {
             // RFC 8945: TSIG uses class ANY. Empty RDATA must fail closed without NRE outside ParsingException.

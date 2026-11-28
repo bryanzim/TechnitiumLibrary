@@ -86,7 +86,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             string tagText = Encoding.ASCII.GetString(tag);
             ValidateTag(tagText);
 
-            _tag = tagText.ToLowerInvariant();
+            //Preserve wire case so RRSIG canonicalization matches the signed RDATA (RFC 4034).
+            //Tags are compared case-insensitively per RFC 8659.
+            _tag = tagText;
             _value = Encoding.Latin1.GetString(s.ReadExactly(_rdLength - tagLength - 2));
         }
 
@@ -192,7 +194,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (_flags != other._flags)
                     return false;
 
-                if (_tag != other._tag)
+                if (!string.Equals(_tag, other._tag, StringComparison.OrdinalIgnoreCase))
                     return false;
 
                 if (_value != other._value)
@@ -206,7 +208,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(_flags, _tag, _value);
+            return HashCode.Combine(_flags, _tag.ToLowerInvariant(), _value);
         }
 
         public override void SerializeTo(Utf8JsonWriter jsonWriter)

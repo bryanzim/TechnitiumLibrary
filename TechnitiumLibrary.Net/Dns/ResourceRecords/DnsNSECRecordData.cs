@@ -452,7 +452,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             using (MemoryStream mS = new MemoryStream(_rData))
             {
-                _nextDomainName = DnsDatagram.DeserializeDomainName(mS);
+                //RFC 4034 section 4.1.1: Next Domain Name MUST NOT be compressed.
+                _nextDomainName = DnsDatagram.DeserializeDomainName(mS, allowCompression: false);
                 _types = ReadTypeBitMapsFrom(mS, (int)(mS.Length - mS.Position));
             }
 

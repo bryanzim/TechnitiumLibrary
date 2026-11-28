@@ -107,6 +107,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             if (obj is DnsOPTRecordData other)
             {
+                if (_options.Count != other._options.Count)
+                    return false;
+
                 for (int i = 0; i < _options.Count; i++)
                 {
                     if (!_options[i].Equals(other._options[i]))

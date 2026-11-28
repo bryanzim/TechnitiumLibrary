@@ -192,7 +192,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _rData = rData;
         }
 
-        public DnsResourceRecord(Stream s)
+        public DnsResourceRecord(Stream s, bool allowEmptyUpdateRData = false)
         {
             _datagramOffset = Convert.ToInt32(s.Position);
 
@@ -200,7 +200,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _type = (DnsResourceRecordType)DnsDatagram.ReadUInt16NetworkOrder(s);
             _class = (DnsClass)DnsDatagram.ReadUInt16NetworkOrder(s);
             _ttl = DnsDatagram.ReadUInt32NetworkOrder(s);
-            _rData = ReadRecordDataFrom(s, _type, _class);
+            _rData = ReadRecordDataFrom(s, _type, _class, allowEmptyUpdateRData);
         }
 
         #endregion
@@ -321,15 +321,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type)
         {
-            return ReadRecordDataFrom(s, type, DnsClass.IN);
+            return ReadRecordDataFrom(s, type, DnsClass.IN, false);
         }
 
-        private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type, DnsClass @class)
+        private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type, DnsClass @class, bool allowEmptyUpdateRData = false)
         {
             //RFC 2136 section 2.5: class ANY and class NONE carry empty RDATA for prerequisites and RRset deletion.
-            //TSIG always uses class ANY (RFC 8945) and OPT uses the class field as UDP payload size (RFC 6891),
-            //so neither type may take this empty-RDATA shortcut.
-            if (((@class == DnsClass.ANY) || (@class == DnsClass.NONE))
+            //Only apply this shortcut for DNS UPDATE messages. In responses, class ANY/NONE with empty RDATA
+            //must go through the typed parser so invalid wire fails closed instead of becoming Unknown RDATA
+            //that later typed casts dereference as null. TSIG (RFC 8945) and OPT (RFC 6891) never use it.
+            if (allowEmptyUpdateRData
+                && ((@class == DnsClass.ANY) || (@class == DnsClass.NONE))
                 && (type != DnsResourceRecordType.OPT) && (type != DnsResourceRecordType.TSIG)
                 && s.CanSeek)
             {
@@ -514,6 +516,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public void SetExpiry(uint minimumTtl, uint maximumTtl, uint serveStaleTtl, uint serveStaleAnswerTtl)
         {
+            //RFC 2181 section 8: TTLs with the high bit set must be treated as zero.
+            if (_ttl > (uint)int.MaxValue)
+                _ttl = 0;
+
             if (_ttl < minimumTtl)
                 _ttl = minimumTtl; //to help keep record in cache for a minimum time
             else if (_ttl > maximumTtl)

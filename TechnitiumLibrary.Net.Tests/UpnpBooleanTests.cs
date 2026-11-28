@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using TechnitiumLibrary.Net.UPnP.Networking;
 using Xunit;
 
@@ -22,6 +23,19 @@ namespace TechnitiumLibrary.Net.Tests
         public void AnUnknownBooleanTokenIsRejected()
         {
             Assert.Throws<FormatException>(() => InternetGatewayDevice.ParseBoolean("maybe"));
+        }
+
+        [Fact]
+        public void LocationUriMustMatchTheSsdpSenderAddress()
+        {
+            IPAddress deviceIP = IPAddress.Parse("192.168.1.1");
+
+            Assert.True(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("http://192.168.1.1:8080/rootDesc.xml"), deviceIP));
+            Assert.True(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("https://192.168.1.1/desc"), deviceIP));
+            Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("http://203.0.113.9/rootDesc.xml"), deviceIP));
+            Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("http://router.local/rootDesc.xml"), deviceIP));
+            Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("file:///etc/passwd"), deviceIP));
+            Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(null, deviceIP));
         }
     }
 }
