@@ -1501,6 +1501,63 @@ namespace TechnitiumLibrary.Net.Dns
             return first;
         }
 
+        public static bool IsFinalZoneTransferMessage(DnsDatagram request, DnsDatagram firstResponse, DnsDatagram lastResponse, bool isFirstResponse)
+        {
+            if ((request is null) || (firstResponse is null) || (lastResponse is null) || !request.IsZoneTransfer)
+                return true;
+
+            if (lastResponse.Answer.Count == 0)
+                return true;
+
+            if (
+                    (request.Question[0].Type == DnsResourceRecordType.IXFR) && (lastResponse.Answer.Count == 1) && (lastResponse.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
+                    (request.Authority.Count > 0) && (request.Authority[0].RDATA is DnsSOARecordData clientSoa) &&
+                    (!clientSoa.IsZoneUpdateAvailable(serverSoa))
+                )
+            {
+                return true; //IXFR not modified
+            }
+
+            if (lastResponse.Answer[lastResponse.Answer.Count - 1].Type != DnsResourceRecordType.SOA)
+                return false;
+
+            if (request.Question[0].Type == DnsResourceRecordType.AXFR)
+                return (lastResponse.Answer.Count > 1) || !isFirstResponse;
+
+            //IXFR: an internal SOA must not end the transfer. AXFR-style fallbacks have only one serial.
+            if ((firstResponse.Answer.Count == 0) || (firstResponse.Answer[0].RDATA is not DnsSOARecordData firstSoa))
+                return (lastResponse.Answer.Count > 1) || !isFirstResponse;
+
+            if (lastResponse.Answer[lastResponse.Answer.Count - 1].RDATA is not DnsSOARecordData lastSoa)
+                return false;
+
+            if (lastSoa.Serial != firstSoa.Serial)
+                return false; //ended on an old-serial SOA inside a difference sequence
+
+            uint newSerial = firstSoa.Serial;
+            int newSerialSoaCount = 0;
+            int otherSerialSoaCount = 0;
+
+            for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
+            {
+                foreach (DnsResourceRecord answer in current.Answer)
+                {
+                    if (answer.RDATA is not DnsSOARecordData soa)
+                        continue;
+
+                    if (soa.Serial == newSerial)
+                        newSerialSoaCount++;
+                    else
+                        otherSerialSoaCount++;
+                }
+            }
+
+            if (otherSerialSoaCount == 0)
+                return (newSerialSoaCount >= 2) && ((lastResponse.Answer.Count > 1) || !isFirstResponse); //AXFR-style IXFR response
+
+            return newSerialSoaCount >= 3; //incremental sequences close with a third new-serial SOA
+        }
+
         public DnsDatagram Join()
         {
             if (!IsResponse)

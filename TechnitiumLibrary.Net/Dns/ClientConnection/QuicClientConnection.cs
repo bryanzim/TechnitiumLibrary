@@ -245,7 +245,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     await quicStream.WriteAsync(mS.GetBuffer().AsMemory(0, (int)mS.Length), true, cancellationToken);
                 }
 
-                if ((request.Question.Count > 0) && (request.Question[0].Type == DnsResourceRecordType.AXFR))
+                if (request.IsZoneTransfer)
                 {
                     //read zone transfer response
                     DnsDatagram firstResponse = null;
@@ -265,11 +265,12 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                         else
                         {
                             lastResponse.NextDatagram = response;
+                            isFirstResponse = false;
                         }
 
                         lastResponse = response;
 
-                        if ((response.Answer.Count == 0) || ((response.Answer[response.Answer.Count - 1].Type == DnsResourceRecordType.SOA) && ((response.Answer.Count > 1) || !isFirstResponse)))
+                        if (DnsDatagram.IsFinalZoneTransferMessage(request, firstResponse, lastResponse, isFirstResponse))
                             break;
                     }
 

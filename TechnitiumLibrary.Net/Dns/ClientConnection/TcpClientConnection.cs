@@ -466,31 +466,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                     _lastResponse = response;
 
-                    bool isLastResponse;
-
-                    if (_lastResponse.Answer.Count == 0)
-                    {
-                        //empty response
-                        isLastResponse = true;
-                    }
-                    else if (
-                                (_request.Question[0].Type == DnsResourceRecordType.IXFR) && (_lastResponse.Answer.Count == 1) && (_lastResponse.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
-                                (_request.Authority.Count > 0) && (_request.Authority[0].RDATA is DnsSOARecordData clientSoa) &&
-                                (!clientSoa.IsZoneUpdateAvailable(serverSoa))
-                            )
-                    {
-                        //IXFR not modified response
-                        isLastResponse = true;
-                    }
-                    else if ((_lastResponse.Answer[_lastResponse.Answer.Count - 1].Type == DnsResourceRecordType.SOA) && ((_lastResponse.Answer.Count > 1) || !isFirstResponse))
-                    {
-                        //found last response
-                        isLastResponse = true;
-                    }
-                    else
-                    {
-                        isLastResponse = false;
-                    }
+                    bool isLastResponse = DnsDatagram.IsFinalZoneTransferMessage(_request, _firstResponse, _lastResponse, isFirstResponse);
 
                     if (isLastResponse)
                     {
