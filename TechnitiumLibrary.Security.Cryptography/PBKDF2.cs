@@ -32,6 +32,9 @@ namespace TechnitiumLibrary.Security.Cryptography
         readonly HMAC _PRF;
         readonly byte[] _salt;
         readonly int _iterationCount;
+        int _blockIndex = 1;
+        byte[] _blockBuffer;
+        int _blockBufferOffset;
 
         #endregion
 
@@ -39,6 +42,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public PBKDF2(HMAC PRF, byte[] salt, int iterationCount)
         {
+            if (iterationCount < 1)
+                throw new ArgumentOutOfRangeException(nameof(iterationCount));
+
             _PRF = PRF;
             _salt = salt;
             _iterationCount = iterationCount;
@@ -172,34 +178,62 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public override byte[] GetBytes(int dkLen)
         {
+            if (dkLen < 0)
+                throw new ArgumentOutOfRangeException(nameof(dkLen));
+
             int hLen = _PRF.HashSize / 8;
-            int l = Convert.ToInt32(Math.Ceiling(dkLen / Convert.ToDouble(hLen)));
-            byte[] T_x = new byte[l * hLen];
+            byte[] dk = new byte[dkLen];
+            int offset = 0;
 
-            //T_1 = F (P, S, c, 1) ,
-            //T_2 = F (P, S, c, 2) ,
-            //...
-            //T_l = F (P, S, c, l)
-            //
-            //DK = T_1 || T_2 ||  ...  || T_l<0..r-1>
-
-            for (int i = 0; i < l; i++)
+            if (_blockBuffer != null)
             {
-                byte[] T_i = F(i + 1);
-                Buffer.BlockCopy(T_i, 0, T_x, i * hLen, hLen);
+                int available = _blockBuffer.Length - _blockBufferOffset;
+                if (available > 0)
+                {
+                    int take = available;
+                    if (take > dkLen)
+                        take = dkLen;
+
+                    Buffer.BlockCopy(_blockBuffer, _blockBufferOffset, dk, 0, take);
+                    _blockBufferOffset += take;
+                    offset += take;
+
+                    if (_blockBufferOffset >= _blockBuffer.Length)
+                    {
+                        _blockBuffer = null;
+                        _blockBufferOffset = 0;
+                    }
+                }
             }
 
-            byte[] DK = new byte[dkLen];
+            while (offset < dkLen)
+            {
+                byte[] block = F(_blockIndex);
+                _blockIndex++;
 
-            //copy needed bytes to output
-            Buffer.BlockCopy(T_x, 0, DK, 0, dkLen);
+                int remaining = dkLen - offset;
+                if (remaining >= hLen)
+                {
+                    Buffer.BlockCopy(block, 0, dk, offset, hLen);
+                    offset += hLen;
+                }
+                else
+                {
+                    Buffer.BlockCopy(block, 0, dk, offset, remaining);
+                    _blockBuffer = block;
+                    _blockBufferOffset = remaining;
+                    offset += remaining;
+                }
+            }
 
-            return DK;
+            return dk;
         }
 
         public override void Reset()
         {
-            //nothing to reset
+            _blockIndex = 1;
+            _blockBuffer = null;
+            _blockBufferOffset = 0;
         }
 
         #endregion
