@@ -769,7 +769,7 @@ namespace TechnitiumLibrary.ByteTree
             #region variables
 
             readonly byte[] _key;
-            TValue? _value;
+            volatile TValue? _value;
 
             #endregion
 

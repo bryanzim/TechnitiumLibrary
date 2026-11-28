@@ -1,4 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.ByteTree;
 using Xunit;
@@ -57,6 +61,59 @@ namespace TechnitiumLibrary.Net.Tests
             });
 
             Assert.Equal(calls.ToString(), tree[key]);
+        }
+
+        [Fact]
+        public void NodeValuePublishesUpdatesWithAVolatileRead()
+        {
+            Type nodeValueType = null;
+            Type type = typeof(ByteTree<string>);
+
+            while ((type != null) && (nodeValueType == null))
+            {
+                nodeValueType = type.GetNestedType("NodeValue", BindingFlags.Public | BindingFlags.NonPublic);
+                type = type.BaseType;
+            }
+
+            Assert.NotNull(nodeValueType);
+
+            FieldInfo field = nodeValueType.GetField("_value", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+            Assert.Contains(typeof(IsVolatile), field.GetRequiredCustomModifiers());
+        }
+
+        [Fact]
+        public void AReaderSeesANodeValuePublishedByAnotherThread()
+        {
+            ByteTree<string> tree = new ByteTree<string>();
+            byte[] key = new byte[] { 4 };
+            tree.Add(key, "before");
+
+            using (ManualResetEventSlim started = new ManualResetEventSlim(false))
+            {
+                string observed = null;
+                Thread reader = new Thread(() =>
+                {
+                    started.Set();
+
+                    while (true)
+                    {
+                        string value;
+                        if (tree.TryGet(key, out value) && (value == "after"))
+                        {
+                            observed = value;
+                            return;
+                        }
+                    }
+                });
+
+                reader.IsBackground = true;
+                reader.Start();
+                Assert.True(started.Wait(TimeSpan.FromSeconds(2)));
+                Assert.True(tree.TryUpdate(key, "after", "before"));
+                Assert.True(reader.Join(TimeSpan.FromSeconds(2)));
+                Assert.Equal("after", observed);
+            }
         }
 
         static string[] Values(IEnumerable<string> values)
