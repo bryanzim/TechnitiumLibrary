@@ -4556,6 +4556,15 @@ namespace TechnitiumLibrary.Net.Dns
             return response;
         }
 
+        internal static bool ShouldRetryWithoutEdns(DnsResponseCode rcode, bool requestHasEdns, bool dnssecValidation)
+        {
+            // FORMERR and BADVERS often mean the server rejected EDNS. DNSSEC needs EDNS, so only retry plain DNS without it.
+            if (!requestHasEdns || dnssecValidation)
+                return false;
+
+            return (rcode == DnsResponseCode.FormatError) || (rcode == DnsResponseCode.BADVERS);
+        }
+
         protected virtual async Task<DnsDatagram> InternalResolveAsync(DnsDatagram request, Func<DnsDatagram, CancellationToken, Task<DnsDatagram>> getValidatedResponseAsync = null, bool doNotReorderNameServers = false, ResolverContext context = null, CancellationToken cancellationToken = default)
         {
             //get servers
@@ -4777,7 +4786,8 @@ namespace TechnitiumLibrary.Net.Dns
                                                     return response;
 
                                                 case DnsResponseCode.FormatError:
-                                                    if ((asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                                case DnsResponseCode.BADVERS:
+                                                    if (ShouldRetryWithoutEdns(response.RCODE, asyncRequest.EDNS is not null, _dnssecValidation))
                                                     {
                                                         //disable EDNS and retry the request
                                                         asyncRequest = asyncRequest.CloneWithoutEDns();
