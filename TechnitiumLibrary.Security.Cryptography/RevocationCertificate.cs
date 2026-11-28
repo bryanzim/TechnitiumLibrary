@@ -267,8 +267,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             //format
             s.Write(Encoding.ASCII.GetBytes("RC"), 0, 2);
 
-            //version
-            s.WriteByte((byte)2);
+            // The signature covers this version's timestamp encoding, so a rewrite has to keep both.
+            // Version 1 stores DateTime.ToBinary(). Version 2 stores whole Unix seconds.
+            s.WriteByte(_formatVersion);
 
             //serial number
             byte[] serialBytes = Encoding.UTF8.GetBytes(_serialNumber);
@@ -276,7 +277,10 @@ namespace TechnitiumLibrary.Security.Cryptography
             s.Write(serialBytes, 0, serialBytes.Length);
 
             //revoked on
-            s.Write(BitConverter.GetBytes(Convert.ToUInt64((_revokedOnUTC - _epoch).TotalSeconds)), 0, 8);
+            if (_formatVersion == 1)
+                s.Write(BitConverter.GetBytes(_revokedOnUTC.ToBinary()), 0, 8);
+            else
+                s.Write(BitConverter.GetBytes(ToUnixSeconds(_revokedOnUTC)), 0, 8);
 
             //signature
             s.Write(BitConverter.GetBytes(Convert.ToUInt16(_signature.Length)), 0, 2);

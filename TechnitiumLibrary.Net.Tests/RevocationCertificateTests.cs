@@ -85,6 +85,117 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void Version1WritePreservesTheBinaryTimestamp()
+        {
+            DateTime revoked = new DateTime(2024, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1234567);
+            byte[] original = EncodeRevocation(1, "serial-v1", revoked, new byte[] { 9, 8, 7 }, "SHA256");
+            RevocationCertificate parsed;
+
+            using (MemoryStream stream = new MemoryStream(original, false))
+                parsed = new RevocationCertificate(stream);
+
+            Assert.Equal(revoked, parsed.RevokedOnUTC);
+            Assert.Equal(DateTimeKind.Utc, parsed.RevokedOnUTC.Kind);
+
+            byte[] rewritten = WriteRevocation(parsed);
+
+            Assert.Equal((byte)1, rewritten[2]);
+            Assert.Equal(original, rewritten);
+            Assert.Equal(BitConverter.GetBytes(revoked.ToBinary()), TimestampBytes(rewritten));
+            Assert.NotEqual(BitConverter.GetBytes(UnixSeconds(revoked)), TimestampBytes(rewritten));
+        }
+
+        [Fact]
+        public void Version2WriteKeepsWholeUnixSeconds()
+        {
+            DateTime revoked = new DateTime(2024, 3, 4, 5, 6, 7, DateTimeKind.Utc);
+            byte[] original = EncodeRevocation(2, "serial-v2", revoked, new byte[] { 4, 5, 6 }, "SHA256");
+            RevocationCertificate parsed;
+
+            using (MemoryStream stream = new MemoryStream(original, false))
+                parsed = new RevocationCertificate(stream);
+
+            byte[] rewritten = WriteRevocation(parsed);
+
+            Assert.Equal((byte)2, rewritten[2]);
+            Assert.Equal(original, rewritten);
+            Assert.Equal(BitConverter.GetBytes(UnixSeconds(revoked)), TimestampBytes(rewritten));
+            Assert.Equal(revoked, parsed.RevokedOnUTC);
+        }
+
+        [Fact]
+        public void NewlyIssuedRevocationIsVersion2UnixTime()
+        {
+            using (AsymmetricCryptoKey key = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            {
+                Certificate certificate = new Certificate(
+                    CertificateType.User,
+                    "issued-2",
+                    new CertificateProfile("Revocation Test"),
+                    CertificateCapability.UserAuthentication,
+                    new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                    AsymmetricEncryptionAlgorithm.RSA,
+                    key.GetPublicKey());
+                RevocationCertificate revocation = new RevocationCertificate(certificate, "SHA256", key);
+                byte[] raw = WriteRevocation(revocation);
+
+                Assert.Equal((byte)2, raw[2]);
+                Assert.Equal(BitConverter.GetBytes(UnixSeconds(revocation.RevokedOnUTC)), TimestampBytes(raw));
+                Assert.Equal(0, revocation.RevokedOnUTC.Millisecond);
+                Assert.Equal(DateTimeKind.Utc, revocation.RevokedOnUTC.Kind);
+            }
+        }
+
+        static byte[] WriteRevocation(RevocationCertificate revocation)
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                revocation.WriteTo(stream);
+                return stream.ToArray();
+            }
+        }
+
+        static byte[] TimestampBytes(byte[] raw)
+        {
+            int offset = 4 + raw[3];
+            byte[] timestamp = new byte[8];
+            Buffer.BlockCopy(raw, offset, timestamp, 0, timestamp.Length);
+            return timestamp;
+        }
+
+        static ulong UnixSeconds(DateTime revokedOnUtc)
+        {
+            return Convert.ToUInt64((revokedOnUtc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds);
+        }
+
+        static byte[] EncodeRevocation(byte version, string serialNumber, DateTime revokedOnUtc, byte[] signature, string hashAlgorithm)
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                BinaryWriter writer = new BinaryWriter(stream);
+                writer.Write(Encoding.ASCII.GetBytes("RC"));
+                writer.Write(version);
+                byte[] serial = Encoding.UTF8.GetBytes(serialNumber);
+                writer.Write((byte)serial.Length);
+                writer.Write(serial);
+
+                if (version == 1)
+                    writer.Write(revokedOnUtc.ToBinary());
+                else
+                    writer.Write(UnixSeconds(revokedOnUtc));
+
+                writer.Write((ushort)signature.Length);
+                writer.Write(signature);
+                byte[] hash = Encoding.ASCII.GetBytes(hashAlgorithm);
+                writer.Write((byte)hash.Length);
+                writer.Write(hash);
+                writer.Flush();
+                return stream.ToArray();
+            }
+        }
+
         static Certificate CertificateWithRevocationUrl(string serialNumber, string revocationUrl)
         {
             Certificate unsigned = new Certificate(
