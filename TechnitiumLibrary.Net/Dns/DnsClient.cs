@@ -1265,17 +1265,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                     {
-                                        if (question.Type == question.MinimizedType)
-                                        {
-                                            //domain wont resolve
-                                        }
-                                        else
-                                        {
-                                            //disable QNAME minimization and query again to current server to get correct type response
-                                            question.ZoneCut = null;
-                                            nameServerIndex = currentNameServerIndex - 1;
-                                            continue;
-                                        }
+                                        //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                     }
                                     else
                                     {
@@ -1297,17 +1287,7 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                 {
-                                    if (question.Type == question.MinimizedType)
-                                    {
-                                        //domain wont resolve
-                                    }
-                                    else
-                                    {
-                                        //disable QNAME minimization and query again to current server to get correct type response
-                                        question.ZoneCut = null;
-                                        nameServerIndex = currentNameServerIndex - 1;
-                                        continue;
-                                    }
+                                    //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                 }
                                 else
                                 {
@@ -1370,11 +1350,11 @@ namespace TechnitiumLibrary.Net.Dns
                                         {
                                             if (question.Type == question.MinimizedType)
                                             {
-                                                //found answer as QNAME minimization uses A, AAAA, or DS type queries
+                                                //found answer; at the final label MinimizedType is the original QTYPE (RFC 9156)
                                             }
                                             else if (question.ZoneCut is not null)
                                             {
-                                                //disable QNAME minimization and query again to current server to get correct type response
+                                                //intermediate label answered for A/AAAA/DS while the original QTYPE differs
                                                 question.ZoneCut = null;
                                                 nameServerIndex = currentNameServerIndex - 1;
                                                 continue;
@@ -1499,17 +1479,7 @@ namespace TechnitiumLibrary.Net.Dns
                                             {
                                                 if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                                 {
-                                                    if (question.Type == question.MinimizedType)
-                                                    {
-                                                        //record does not exists
-                                                    }
-                                                    else
-                                                    {
-                                                        //disable QNAME minimization and query again to current server to get correct type response
-                                                        question.ZoneCut = null;
-                                                        nameServerIndex = currentNameServerIndex - 1;
-                                                        continue;
-                                                    }
+                                                    //final label already uses original QTYPE (RFC 9156); record does not exist
                                                 }
                                                 else
                                                 {
@@ -1686,17 +1656,7 @@ namespace TechnitiumLibrary.Net.Dns
                                         {
                                             if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                             {
-                                                if (question.Type == question.MinimizedType)
-                                                {
-                                                    //record does not exists
-                                                }
-                                                else
-                                                {
-                                                    //disable QNAME minimization and query again to current server to get correct type response
-                                                    question.ZoneCut = null;
-                                                    nameServerIndex = currentNameServerIndex - 1;
-                                                    continue;
-                                                }
+                                                //final label already uses original QTYPE (RFC 9156); record does not exist
                                             }
                                             else
                                             {
@@ -1716,9 +1676,9 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (question.ZoneCut is not null)
                                     {
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName) && (question.Type == question.MinimizedType))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                         {
-                                            //domain does not exists
+                                            //final label already uses original QTYPE (RFC 9156); domain does not exist
                                         }
                                         else
                                         {
@@ -1774,17 +1734,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                         {
-                                            if (question.Type == question.MinimizedType)
-                                            {
-                                                //domain wont resolve
-                                            }
-                                            else
-                                            {
-                                                //disable QNAME minimization and query again to current server to get correct type response
-                                                question.ZoneCut = null;
-                                                nameServerIndex = currentNameServerIndex - 1;
-                                                continue;
-                                            }
+                                            //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                         }
                                         else
                                         {
