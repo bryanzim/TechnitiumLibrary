@@ -177,6 +177,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (certToCheck.Type == CertificateType.RootCA)
                 signingCert = certToCheck;
+            else if (certToCheck.IssuerSignature == null)
+                throw new InvalidCertificateException("Certificate is not signed.");
             else
                 signingCert = certToCheck.IssuerSignature.SigningCertificate;
 
@@ -190,8 +192,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 BinaryWriter bW = new BinaryWriter(mS);
 
                 //serial number
-                bW.Write(Convert.ToByte(serialNumber.Length));
-                bW.Write(Encoding.ASCII.GetBytes(serialNumber));
+                byte[] serialBytes = Encoding.UTF8.GetBytes(serialNumber);
+                bW.Write(Convert.ToByte(serialBytes.Length));
+                bW.Write(serialBytes);
 
                 //revoked on. Version 2 stores whole Unix seconds, so the signature has to cover that value.
                 if (version == 1)
@@ -222,7 +225,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 case 1:
                     _formatVersion = 1;
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _revokedOnUTC = DateTime.FromBinary(bR.ReadInt64());
                     _signature = bR.ReadExactBytes(bR.ReadUInt16());
                     _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
@@ -230,7 +233,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 case 2:
                     _formatVersion = 2;
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _revokedOnUTC = _epoch.AddSeconds(bR.ReadUInt64());
                     _signature = bR.ReadExactBytes(bR.ReadUInt16());
                     _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
@@ -268,8 +271,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             s.WriteByte((byte)2);
 
             //serial number
-            s.WriteByte(Convert.ToByte(_serialNumber.Length));
-            s.Write(Encoding.ASCII.GetBytes(_serialNumber), 0, _serialNumber.Length);
+            byte[] serialBytes = Encoding.UTF8.GetBytes(_serialNumber);
+            s.WriteByte(Convert.ToByte(serialBytes.Length));
+            s.Write(serialBytes, 0, serialBytes.Length);
 
             //revoked on
             s.Write(BitConverter.GetBytes(Convert.ToUInt64((_revokedOnUTC - _epoch).TotalSeconds)), 0, 8);

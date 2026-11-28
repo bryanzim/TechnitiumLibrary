@@ -115,7 +115,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 case 1:
                     _type = (CertificateType)bR.ReadByte();
 
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _issuedTo = new CertificateProfile(s);
                     _capability = (CertificateCapability)bR.ReadByte();
 
@@ -149,6 +149,16 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region private
 
+        static void EnsureEmailDomainsMatch(CertificateProfile issuer, CertificateProfile issuedTo, string message)
+        {
+            if (!issuedTo.FieldExists(CertificateProfileFlags.EmailAddress)
+                || !issuer.FieldExists(CertificateProfileFlags.EmailAddress)
+                || !DnsDatagram.EqualsIgnoreCaseAscii(issuer.EmailAddress.Host, issuedTo.EmailAddress.Host))
+            {
+                throw new CryptoException(message);
+            }
+        }
+
         private void WriteCertificateTo(Stream s)
         {
             s.Write(Encoding.ASCII.GetBytes("CE"), 0, 2);
@@ -156,8 +166,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             s.WriteByte((byte)_type);
 
-            s.WriteByte(Convert.ToByte(_serialNumber.Length));
-            s.Write(Encoding.ASCII.GetBytes(_serialNumber), 0, _serialNumber.Length);
+            byte[] serialNumber = Encoding.UTF8.GetBytes(_serialNumber);
+            s.WriteByte(Convert.ToByte(serialNumber.Length));
+            s.Write(serialNumber, 0, serialNumber.Length);
 
             _issuedTo.WriteTo(s);
 
@@ -220,8 +231,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         case CertificateCapability.SignDomainUserCertificate:
                             //check if issuer email domain matches with user email domain
 
-                            if (!_issuedTo.FieldExists(CertificateProfileFlags.EmailAddress) || !DnsDatagram.EqualsIgnoreCaseAscii(signingCert.IssuedTo.EmailAddress.Host, _issuedTo.EmailAddress.Host))
-                                throw new CryptoException("Signing certificate domain must match with user certificate email address domain.");
+                            EnsureEmailDomainsMatch(signingCert.IssuedTo, _issuedTo, "Signing certificate domain must match with user certificate email address domain.");
 
                             break;
 
@@ -324,8 +334,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         case CertificateCapability.SignDomainUserCertificate:
                             //check if issuer email domain matches with user email domain
 
-                            if (!_issuedTo.FieldExists(CertificateProfileFlags.EmailAddress) || !DnsDatagram.EqualsIgnoreCaseAscii(issuerCert.IssuedTo.EmailAddress.Host, _issuedTo.EmailAddress.Host))
-                                throw new CryptoException("Certificate issuer '" + issuerCert._issuedTo.Name + "' domain must match with user certificate email address domain.");
+                            EnsureEmailDomainsMatch(issuerCert.IssuedTo, _issuedTo, "Certificate issuer '" + issuerCert._issuedTo.Name + "' domain must match with user certificate email address domain.");
 
                             break;
 
