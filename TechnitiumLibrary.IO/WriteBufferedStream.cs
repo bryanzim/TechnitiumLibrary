@@ -134,8 +134,9 @@ namespace TechnitiumLibrary.IO
                 int pending = _writeBufferPosition;
                 _baseStream.Write(_writeBuffer, 0, pending);
                 _writeBufferPosition = 0;
-                _baseStream.Flush();
             }
+
+            _baseStream.Flush();
         }
 
         public override async Task FlushAsync(CancellationToken cancellationToken)
@@ -147,8 +148,9 @@ namespace TechnitiumLibrary.IO
                 int pending = _writeBufferPosition;
                 await _baseStream.WriteAsync(_writeBuffer.AsMemory(0, pending), cancellationToken);
                 _writeBufferPosition = 0;
-                await _baseStream.FlushAsync(cancellationToken);
             }
+
+            await _baseStream.FlushAsync(cancellationToken);
         }
 
         public override long Length

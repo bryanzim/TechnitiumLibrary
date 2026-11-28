@@ -50,6 +50,109 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(payload, inner.Writes[0]);
         }
 
+        [Fact]
+        public void FlushFlushesTheBaseStreamWhenTheLocalBufferIsEmpty()
+        {
+            FlushCountingStream inner = new FlushCountingStream();
+
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 16))
+            {
+                stream.Flush();
+                Assert.Equal(1, inner.FlushCount);
+                Assert.Empty(inner.Written);
+
+                stream.Write(new byte[] { 1, 2, 3 }, 0, 3);
+                stream.Flush();
+                Assert.Equal(2, inner.FlushCount);
+                Assert.Equal(new byte[] { 1, 2, 3 }, inner.Written);
+
+                stream.Flush();
+                Assert.Equal(3, inner.FlushCount);
+                Assert.Equal(new byte[] { 1, 2, 3 }, inner.Written);
+            }
+        }
+
+        [Fact]
+        public async Task FlushAsyncFlushesTheBaseStreamWhenTheLocalBufferIsEmpty()
+        {
+            FlushCountingStream inner = new FlushCountingStream();
+
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 16))
+            {
+                await stream.FlushAsync();
+                Assert.Equal(1, inner.AsyncFlushCount);
+
+                await stream.WriteAsync(new byte[] { 4, 5 });
+                await stream.FlushAsync();
+                Assert.Equal(2, inner.AsyncFlushCount);
+                Assert.Equal(new byte[] { 4, 5 }, inner.Written);
+
+                await stream.FlushAsync();
+                Assert.Equal(3, inner.AsyncFlushCount);
+                Assert.Equal(new byte[] { 4, 5 }, inner.Written);
+            }
+        }
+
+        sealed class FlushCountingStream : Stream
+        {
+            readonly MemoryStream _written = new MemoryStream();
+
+            public int FlushCount;
+            public int AsyncFlushCount;
+
+            public byte[] Written
+            { get { return _written.ToArray(); } }
+
+            public override bool CanRead
+            { get { return false; } }
+
+            public override bool CanSeek
+            { get { return false; } }
+
+            public override bool CanWrite
+            { get { return true; } }
+
+            public override long Length
+            { get { return _written.Length; } }
+
+            public override long Position
+            {
+                get { return _written.Position; }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override void Flush()
+            {
+                FlushCount++;
+            }
+
+            public override Task FlushAsync(CancellationToken cancellationToken)
+            {
+                AsyncFlushCount++;
+                return Task.CompletedTask;
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                _written.Write(buffer, offset, count);
+            }
+        }
+
         sealed class RecordingFlushFailureStream : Stream
         {
             public List<byte[]> Writes { get; } = new List<byte[]>();
