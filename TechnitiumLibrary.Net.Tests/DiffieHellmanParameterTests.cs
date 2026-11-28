@@ -98,6 +98,45 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void CustomGroupRejectsAModulusLongerThanTheKeySize()
+        {
+            BigInteger wide = UnsignedOddModulus(3072);
+
+            Assert.Equal(3072, wide.GetBitLength());
+            CryptoException error = Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(2048, wide, new BigInteger(2), new BigInteger(4)));
+            Assert.Contains("key size", error.Message);
+        }
+
+        [Fact]
+        public void EncodedCustomGroupRejectsAModulusLongerThanTheKeySize()
+        {
+            byte[] publicKey = EncodeCustomPublicKey(2048, UnsignedOddModulus(3072), new BigInteger(2), new BigInteger(4));
+
+            CryptoException error = Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(publicKey));
+            Assert.Contains("key size", error.Message);
+        }
+
+        [Fact]
+        public void SharedSecretIsEncodedAtTheModulusWidth()
+        {
+            DiffieHellmanGroup group = DiffieHellmanGroup.GetGroup(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT);
+            BigInteger p = group.P;
+            BigInteger g = group.G;
+            int modulusWidth = (int)((p.GetBitLength() + 7) / 8);
+            int keySize = (p.ToByteArray().Length << 3) + 32;
+
+            Assert.True(p.GetBitLength() <= keySize);
+            Assert.NotEqual(keySize / 8, modulusWidth);
+
+            DiffieHellmanPublicKey material = new DiffieHellmanPublicKey(keySize, p, g, new BigInteger(4));
+            RawCustomDiffieHellman alice = new RawCustomDiffieHellman(material);
+            byte[] secret = alice.RawSecret(material.PublicKey());
+
+            Assert.Equal(modulusWidth, secret.Length);
+            Assert.Equal(256, secret.Length);
+        }
+
+        [Fact]
         public void NamedGroupAgreementStillConstructs()
         {
             DiffieHellman agreement = new DiffieHellman(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256);
@@ -106,6 +145,18 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(2048, agreement.KeySize);
             Assert.False(agreement.P.IsEven);
             Assert.True(agreement.P.GetBitLength() >= 2048);
+        }
+
+        sealed class RawCustomDiffieHellman : DiffieHellman
+        {
+            public RawCustomDiffieHellman(DiffieHellmanPublicKey publicKey)
+                : base(publicKey, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256)
+            { }
+
+            public byte[] RawSecret(byte[] otherPartyPublicKey)
+            {
+                return ComputeKey(otherPartyPublicKey);
+            }
         }
 
         static BigInteger UnsignedOddModulus(int bits)

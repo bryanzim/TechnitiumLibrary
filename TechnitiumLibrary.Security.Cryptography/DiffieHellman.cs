@@ -115,7 +115,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("DiffieHellman public key parameter G doesn't match.");
 
             BigInteger sharedSecret = BigInteger.ModPow(opPublicKey.X, _privateKey, _p);
-            return ToFixedWidthUnsignedBigEndian(sharedSecret, _keySize / 8);
+            int modulusWidth = (int)((_p.GetBitLength() + 7) / 8);
+            return ToFixedWidthUnsignedBigEndian(sharedSecret, modulusWidth);
         }
 
         static byte[] ToFixedWidthUnsignedBigEndian(BigInteger value, int length)

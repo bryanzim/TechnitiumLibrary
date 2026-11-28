@@ -125,6 +125,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if ((keySize < 2048) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
                 throw new CryptoException("DiffieHellman custom group modulus must be an odd integer of at least 2048 bits.");
 
+            if (p.GetBitLength() > keySize)
+                throw new CryptoException("DiffieHellman custom group modulus is longer than the key size.");
+
             BigInteger pm2 = p - 2;
             if ((g < 2) || (g > pm2))
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
