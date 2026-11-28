@@ -298,7 +298,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     //found proof of cover for hashed next closer name
 
                     if (nsec3._flags.HasFlag(DnssecNSEC3Flags.OptOut))
+                    {
+                        //Opt-Out covers insecure delegations only. It does not prove a wildcard expansion's next closer name is absent.
+                        if (wildcardAnswerValidation)
+                            return NoProof();
+
                         return DnssecProofOfNonExistence.OptOut;
+                    }
 
                     if (wildcardAnswerValidation)
                         return DnssecProofOfNonExistence.NxDomain; //since wildcard was already validated; the domain does not exists

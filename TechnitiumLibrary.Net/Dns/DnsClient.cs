@@ -57,6 +57,14 @@ namespace TechnitiumLibrary.Net.Dns
         Preferred = 2
     }
 
+    //RFC 9156 §3: how a NOERROR answer interacts with QNAME minimization
+    internal enum QnameMinNoErrorAnswerAction : byte
+    {
+        FoundFinalAnswer = 0,
+        AdvanceZoneCut = 1,
+        TryNextNameServer = 2
+    }
+
     public class DnsClient : IDnsClient
     {
         #region variables
@@ -1331,46 +1339,18 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (response.Answer.Count > 0)
                                     {
-                                        bool qnameMatches = DnsDatagram.EqualsIgnoreCaseAscii(response.Answer[0].Name, question.Name);
-                                        bool foundDNAME = false;
-
-                                        if (!qnameMatches)
+                                        switch (ClassifyQnameMinNoErrorAnswer(question, response.Answer))
                                         {
-                                            foreach (DnsResourceRecord answer in response.Answer)
-                                            {
-                                                if ((answer.Type == DnsResourceRecordType.DNAME) && DnsDatagram.IsNameUnder(question.Name, answer.Name))
-                                                {
-                                                    foundDNAME = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-
-                                        if (qnameMatches || foundDNAME) //checking for DNAME too
-                                        {
-                                            if (question.Type == question.MinimizedType)
-                                            {
-                                                //found answer; at the final label MinimizedType is the original QTYPE (RFC 9156)
-                                            }
-                                            else if (question.ZoneCut is not null)
-                                            {
-                                                //intermediate label answered for A/AAAA/DS while the original QTYPE differs
-                                                question.ZoneCut = null;
+                                            case QnameMinNoErrorAnswerAction.AdvanceZoneCut:
+                                                question.ZoneCut = question.MinimizedName;
                                                 nameServerIndex = currentNameServerIndex - 1;
                                                 continue;
-                                            }
-                                        }
-                                        else if (question.ZoneCut is not null)
-                                        {
-                                            //disable QNAME minimization and query again to current server
-                                            question.ZoneCut = null;
-                                            nameServerIndex = currentNameServerIndex - 1;
-                                            continue;
-                                        }
-                                        else
-                                        {
-                                            //continue to next name server since current name server may be misconfigured
-                                            continue;
+
+                                            case QnameMinNoErrorAnswerAction.TryNextNameServer:
+                                                continue;
+
+                                            case QnameMinNoErrorAnswerAction.FoundFinalAnswer:
+                                                break;
                                         }
 
                                         if (resolverStack.Count == 0)
@@ -2489,6 +2469,37 @@ namespace TechnitiumLibrary.Net.Dns
             return dnsAddresses;
         }
 
+        //RFC 9156 §3 step 6: NOERROR at an intermediate minimized name advances the zone cut;
+        //only a final-label answer (or covering DNAME) stops minimization.
+        internal static QnameMinNoErrorAnswerAction ClassifyQnameMinNoErrorAnswer(DnsQuestionRecord question, IReadOnlyList<DnsResourceRecord> answer)
+        {
+            if ((question is null) || (answer is null) || (answer.Count == 0))
+                return QnameMinNoErrorAnswerAction.TryNextNameServer;
+
+            bool qnameMatches = DnsDatagram.EqualsIgnoreCaseAscii(answer[0].Name, question.Name);
+            bool foundDNAME = false;
+
+            if (!qnameMatches)
+            {
+                foreach (DnsResourceRecord record in answer)
+                {
+                    if ((record.Type == DnsResourceRecordType.DNAME) && DnsDatagram.IsNameUnder(question.Name, record.Name))
+                    {
+                        foundDNAME = true;
+                        break;
+                    }
+                }
+            }
+
+            if (qnameMatches || foundDNAME)
+                return QnameMinNoErrorAnswerAction.FoundFinalAnswer;
+
+            if (question.ZoneCut is not null)
+                return QnameMinNoErrorAnswerAction.AdvanceZoneCut;
+
+            return QnameMinNoErrorAnswerAction.TryNextNameServer;
+        }
+
         public static bool IsDomainNameValid(string domain, bool throwException = false)
         {
             if (domain is null)
@@ -2873,24 +2884,8 @@ namespace TechnitiumLibrary.Net.Dns
                                     DnsRRSIGRecordData rrsig = rrsigRecord.RDATA as DnsRRSIGRecordData;
                                     DnsResourceRecordType typeCovered = rrsig.TypeCovered;
                                     DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, rrsigRecord.Name, typeCovered, context, true, nextCloserName, rrsig.SignersName);
-                                    switch (proofOfNonExistence)
-                                    {
-                                        case DnssecProofOfNonExistence.OptOut:
-                                        case DnssecProofOfNonExistence.NxDomain:
-                                            //record does not exists so wildcard is valid
-                                            break;
-
-                                        case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                            throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-
-                                        case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                            response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString());
-                                            throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-
-                                        default:
-                                            response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (Wildcard) for " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString());
-                                            throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (Wildcard) for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-                                    }
+                                    //Opt-Out does not prove the next closer name is absent, so it cannot authenticate a wildcard expansion.
+                                    ValidateWildcardExpansionProof(response, rrsigRecord.Name, typeCovered, rrsigRecord.Class, proofOfNonExistence);
                                 }
                             }
                         }
@@ -2919,25 +2914,7 @@ namespace TechnitiumLibrary.Net.Dns
                                             break;
 
                                         DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, qname, question.Type, context);
-                                        switch (proofOfNonExistence)
-                                        {
-                                            case DnssecProofOfNonExistence.OptOut:
-                                            case DnssecProofOfNonExistence.NoData:
-                                            case DnssecProofOfNonExistence.InsecureDelegation: //proves no DS record exists
-                                                //no data for the type was found
-                                                break;
-
-                                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                                throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                            case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                                response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                                throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                            default:
-                                                response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (No Data) for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                                throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (No Data) for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-                                        }
+                                        ValidateNoDataProof(response, qname, question.Type, question.Class, proofOfNonExistence);
                                     }
                                     break;
 
@@ -3004,24 +2981,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 break;
 
                             DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, qname, question.Type, context);
-                            switch (proofOfNonExistence)
-                            {
-                                case DnssecProofOfNonExistence.OptOut:
-                                case DnssecProofOfNonExistence.NxDomain:
-                                    //domain does not exists or could not prove it exists due to opt-opt
-                                    break;
-
-                                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                default:
-                                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (NX Domain) for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (NX Domain) for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-                            }
+                            ValidateNxDomainProof(response, qname, question.Type, question.Class, proofOfNonExistence);
                         }
                         break;
                 }
@@ -3030,6 +2990,98 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 cache.CacheResponse(ex.Response, true);
                 throw;
+            }
+        }
+
+        internal static void ValidateWildcardExpansionProof(DnsDatagram response, string ownerName, DnsResourceRecordType typeCovered, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.NxDomain:
+                    //record does not exist so wildcard is valid
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    //Opt-Out is not accepted here: it does not prove the expanded name is absent.
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (Wildcard) for " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (Wildcard) for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        internal static void ValidateNoDataProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.OptOut:
+                    //Opt-Out only proves an insecure delegation gap. It does not authenticate NODATA.
+                    MarkOptOutDenialInsecure(response);
+                    break;
+
+                case DnssecProofOfNonExistence.NoData:
+                case DnssecProofOfNonExistence.InsecureDelegation: //proves no DS record exists
+                    //no data for the type was found
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (No Data) for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (No Data) for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        internal static void ValidateNxDomainProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.OptOut:
+                    //Opt-Out means the denial cannot be authenticated. The response is Insecure, not Secure NXDOMAIN.
+                    MarkOptOutDenialInsecure(response);
+                    break;
+
+                case DnssecProofOfNonExistence.NxDomain:
+                    //domain does not exist
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (NX Domain) for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (NX Domain) for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        private static void MarkOptOutDenialInsecure(DnsDatagram response)
+        {
+            foreach (DnsResourceRecord record in response.Answer)
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
+
+            foreach (DnsResourceRecord record in response.Authority)
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
+
+            foreach (DnsResourceRecord record in response.Additional)
+            {
+                if (record.Type == DnsResourceRecordType.OPT)
+                    continue;
+
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
             }
         }
 
