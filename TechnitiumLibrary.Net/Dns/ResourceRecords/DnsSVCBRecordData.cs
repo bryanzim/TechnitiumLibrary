@@ -1270,6 +1270,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadSvcParamValue(Stream s)
         {
+            if (_length != 2)
+                throw new DnsClientException("SVCB port value must be exactly 2 octets.");
+
             _port = DnsDatagram.ReadUInt16NetworkOrder(s);
         }
 

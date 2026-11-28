@@ -1461,10 +1461,15 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
-                    bW.Write(Convert.ToByte(records.Count));
+                    // Cache format stores the count in one byte (same limit as EDNS options below).
+                    int count = records.Count;
+                    if (count > byte.MaxValue)
+                        count = byte.MaxValue;
 
-                    foreach (DnsResourceRecord record in records)
-                        record.WriteCacheRecordTo(bW, writeTagInfo);
+                    bW.Write((byte)count);
+
+                    for (int i = 0; i < count; i++)
+                        records[i].WriteCacheRecordTo(bW, writeTagInfo);
                 }
             }
 

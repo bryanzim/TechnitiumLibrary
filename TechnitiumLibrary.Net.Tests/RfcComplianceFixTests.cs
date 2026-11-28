@@ -173,6 +173,58 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("\\# 0", new DnsUnknownRecordData((byte[])null).ToString());
         }
 
+        [Fact]
+        public void SvcbPortValueMustBeExactlyTwoOctets()
+        {
+            DnsSVCBRecordData record = new DnsSVCBRecordData(1, "example.com", new Dictionary<DnsSvcParamKey, DnsSvcParamValue>
+            {
+                [DnsSvcParamKey.Port] = new DnsSvcPortParamValue(443)
+            });
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                record.WriteTo(stream);
+                byte[] wire = stream.ToArray();
+                // RDLENGTH(2) + Priority(2) + target("example.com") + key(2) + value-length(2) + port(2)
+                int lengthOffset = 2 + 2 + DnsDatagram.GetSerializeDomainNameLength("example.com") + 2;
+                wire[lengthOffset] = 0;
+                wire[lengthOffset + 1] = 1;
+
+                Assert.Throws<DnsClientException>(() => new DnsSVCBRecordData(new MemoryStream(wire)));
+            }
+        }
+
+        [Fact]
+        public void SpecialCacheSerializationCapsSectionCountsAtTwoFiftyFive()
+        {
+            DnsQuestionRecord question = new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN);
+            List<DnsResourceRecord> answers = new List<DnsResourceRecord>(256);
+
+            for (int i = 0; i < 256; i++)
+                answers.Add(new DnsResourceRecord("example.com", DnsResourceRecordType.A, DnsClass.IN, 60, new DnsARecordData(IPAddress.Loopback)));
+
+            DnsCache.DnsSpecialCacheRecordData special = new DnsCache.DnsSpecialCacheRecordData(
+                DnsCache.DnsSpecialCacheRecordType.FailureCache,
+                DnsResponseCode.ServerFailure,
+                [question],
+                answers,
+                Array.Empty<DnsResourceRecord>(),
+                Array.Empty<DnsResourceRecord>(),
+                null,
+                Array.Empty<EDnsExtendedDnsErrorOptionData>());
+
+            using (MemoryStream stream = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(stream))
+            using (BinaryReader reader = new BinaryReader(stream))
+            {
+                special.WriteCacheRecordTo(writer, delegate { });
+                stream.Position = 0;
+
+                DnsCache.DnsSpecialCacheRecordData roundTrip = DnsCache.DnsSpecialCacheRecordData.ReadCacheRecordFrom(reader, delegate { });
+                Assert.Equal(255, roundTrip.OriginalAnswer.Count);
+            }
+        }
+
         static byte[] MessageWithRData(DnsResourceRecordType type, byte[] rdata)
         {
             byte[] name = new byte[] { 7, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 3, (byte)'c', (byte)'o', (byte)'m', 0 };

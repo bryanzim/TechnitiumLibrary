@@ -77,10 +77,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _algorithmName = algorithmName;
             _timeSigned = timeSigned;
             _fudge = fudge;
-            _mac = mac;
+            _mac = mac ?? Array.Empty<byte>();
             _originalID = originalID;
             _error = error;
-            _otherData = otherData;
+            _otherData = otherData ?? Array.Empty<byte>();
         }
 
         public DnsTSIGRecordData(Stream s)
