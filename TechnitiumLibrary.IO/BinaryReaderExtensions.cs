@@ -84,10 +84,9 @@ namespace TechnitiumLibrary.IO
                 if (length > remaining)
                     throw new EndOfStreamException();
             }
-            else if (length > MaxBufferLength)
-            {
+
+            if (length > MaxBufferLength)
                 throw new IOException("Encoded buffer length exceeds the allowed maximum.");
-            }
         }
     }
 }
