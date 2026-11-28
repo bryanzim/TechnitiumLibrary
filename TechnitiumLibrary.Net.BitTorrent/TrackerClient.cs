@@ -125,6 +125,18 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
+        // A non-positive interval would schedule another announce immediately. Values above Int32 are clamped so a bencoded integer cannot throw.
+        internal static int ClampInterval(long interval)
+        {
+            if (interval < 1)
+                return 1;
+
+            if (interval > int.MaxValue)
+                return int.MaxValue;
+
+            return (int)interval;
+        }
+
         #endregion
 
         #region private

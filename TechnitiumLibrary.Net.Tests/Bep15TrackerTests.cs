@@ -219,6 +219,37 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(1, UdpTrackerClient.ClampInterval(int.MinValue));
             Assert.Equal(1, UdpTrackerClient.ClampInterval(1));
             Assert.Equal(1800, UdpTrackerClient.ClampInterval(1800));
+            Assert.Equal(1, TrackerClient.ClampInterval(long.MinValue));
+            Assert.Equal(int.MaxValue, TrackerClient.ClampInterval((long)int.MaxValue + 1));
+            Assert.Equal(int.MaxValue, TrackerClient.ClampInterval(long.MaxValue));
+        }
+
+        [Fact]
+        public void HttpIntervalsClampAndIgnoreNonIntegers()
+        {
+            Bencoding response = Bencoding.Decode(Encoding.ASCII.GetBytes("d8:intervali3000000000e12:min intervali-4ee"));
+            int interval = 0;
+            int minInterval = 30;
+
+            HttpTrackerClient.ApplyAnnounceIntervals(response.ValueDictionary, ref interval, ref minInterval);
+
+            Assert.Equal(int.MaxValue, interval);
+            Assert.Equal(1, minInterval);
+
+            interval = 7;
+            minInterval = 9;
+            HttpTrackerClient.ApplyAnnounceIntervals(new Dictionary<string, Bencoding>
+            {
+                { "interval", new Bencoding(BencodingType.String, "1800") },
+                { "min interval", new Bencoding(BencodingType.Integer, 15L) }
+            }, ref interval, ref minInterval);
+
+            Assert.Equal(7, interval);
+            Assert.Equal(15, minInterval);
+
+            HttpTrackerClient.ApplyAnnounceIntervals(null, ref interval, ref minInterval);
+            Assert.Equal(7, interval);
+            Assert.Equal(15, minInterval);
         }
 
         static byte[] AnnounceResponse(params (string ip, int port)[] peers)

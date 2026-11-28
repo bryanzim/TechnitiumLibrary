@@ -197,14 +197,6 @@ namespace TechnitiumLibrary.Net.BitTorrent
             throw new TrackerClientException(message);
         }
 
-        internal static int ClampInterval(int interval)
-        {
-            if (interval < 1)
-                return 1;
-
-            return interval;
-        }
-
         internal static void ParseAnnouncePeers(byte[] response, int responseLength, List<IPEndPoint> peers)
         {
             // BEP 15 action 1 peers are 6-byte IPv4 even when the tracker was reached over IPv6.

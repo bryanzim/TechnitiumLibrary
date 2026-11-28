@@ -121,6 +121,18 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
+        internal static void ApplyAnnounceIntervals(Dictionary<string, Bencoding> fields, ref int interval, ref int minInterval)
+        {
+            if (fields == null)
+                return;
+
+            if (fields.TryGetValue("interval", out Bencoding intervalValue) && (intervalValue != null) && (intervalValue.Type == BencodingType.Integer))
+                interval = ClampInterval(intervalValue.ValueInteger);
+
+            if (fields.TryGetValue("min interval", out Bencoding minIntervalValue) && (minIntervalValue != null) && (minIntervalValue.Type == BencodingType.Integer))
+                minInterval = ClampInterval(minIntervalValue.ValueInteger);
+        }
+
         static void AddCompactPeer(IPAddress address, int port, List<IPEndPoint> peers)
         {
             if (IsDiscardedPeerAddress(address))
@@ -231,6 +243,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                         throw new TrackerClientException("Tracker returned: " + failure.ValueString);
 
                     _peers.Clear();
+                    ApplyAnnounceIntervals(x.ValueDictionary, ref _interval, ref _minInterval);
 
                     foreach (var item in x.ValueDictionary)
                     {
@@ -257,16 +270,6 @@ namespace TechnitiumLibrary.Net.BitTorrent
                                         ParseCompactPeersIPv6(item.Value.Value as byte[], _peers);
                                         break;
                                 }
-                                break;
-
-                            case "interval":
-                                if (item.Value.Type == BencodingType.Integer)
-                                    _interval = Convert.ToInt32(item.Value.Value);
-                                break;
-
-                            case "min interval":
-                                if (item.Value.Type == BencodingType.Integer)
-                                    _minInterval = Convert.ToInt32(item.Value.Value);
                                 break;
 
                             case "complete":
