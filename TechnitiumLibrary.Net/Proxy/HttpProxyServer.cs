@@ -252,7 +252,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new HttpProxyServerException("Invalid CONNECT request: " + httpRequest.RequestPath);
 
                 if (ep.GetPort() == 0)
-                    ep.SetPort(80);
+                    throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
 
                 //connect to remote server
                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
@@ -273,7 +273,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
             private Task SendResponseAsync(Exception ex)
             {
-                string content = "<h1>500 Internal Server Error</h1>";
+                int statusCode = ex is HttpProxyServerException ? 400 : 500;
+                string content = "<h1>" + (statusCode == 400 ? "400 Bad Request" : "500 Internal Server Error") + "</h1>";
 
                 if (!string.IsNullOrEmpty(ex.Message))
                     content += "<p>" + WebUtility.HtmlEncode(ex.Message) + "</p>";
@@ -281,7 +282,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (Debugger.IsAttached)
                     content += "<p>" + WebUtility.HtmlEncode(ex.ToString()) + "</p>";
 
-                return SendResponseAsync(500, content);
+                return SendResponseAsync(statusCode, content);
             }
 
             private async Task SendResponseAsync(int statusCode, string content)
