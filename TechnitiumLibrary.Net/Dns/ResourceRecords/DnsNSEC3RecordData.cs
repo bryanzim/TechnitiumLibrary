@@ -239,6 +239,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                             return nsec3.GetProofOfNonExistenceFromRecordTypes(type);
                         }
 
+                        // A zone-cut NSEC3 is not a closest encloser for names in the child zone.
+                        // Walk further up instead of stopping on this span.
+                        if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, domain, closestEncloser, type))
+                            continue;
+
                         closestEncloserZoneName = nsec3ZoneName;
                         closestEncloserSalt = nsec3.Salt;
                         closestEncloserIterations = nsec3.Iterations;
@@ -296,6 +301,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (DnsNSECRecordData.IsDomainCovered(nsec3Record.Name, nextHashedOwnerName, hashedNextCloserName))
                 {
                     //found proof of cover for hashed next closer name
+
+                    if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, nextCloserName, closestEncloser, type))
+                        continue;
 
                     if (nsec3._flags.HasFlag(DnssecNSEC3Flags.OptOut))
                     {
@@ -369,6 +377,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 {
                     //found proof of cover for wildcard domain
 
+                    if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, wildcardDomain, closestEncloser, type))
+                        continue;
+
                     if (nsec3._flags.HasFlag(DnssecNSEC3Flags.OptOut))
                     {
                         //there is opt-out so there could be a wildcard domain
@@ -384,6 +395,28 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             //found no proof
             return NoProof();
+        }
+
+        private static bool AncestorDelegationCannotProveName(DnsNSEC3RecordData nsec3, string nsec3OwnerName, string nsec3ZoneName, string provedName, string closestEncloser, DnsResourceRecordType type)
+        {
+            if (!nsec3._isAncestorDelegation || (provedName is null))
+                return false;
+
+            // DS at the delegation owner is proved by this parent NSEC3.
+            if ((type == DnsResourceRecordType.DS) && (closestEncloser is not null) && DnsDatagram.EqualsIgnoreCaseAscii(provedName, closestEncloser))
+                return false;
+
+            // Hashed owner names rarely sit above the query, but a literal parent name must not prove the child.
+            if (DnsDatagram.IsNameUnder(provedName, nsec3OwnerName))
+                return true;
+
+            // The span that starts at a zone-cut closest encloser covers child names only by hash order.
+            if ((closestEncloser is null) || !DnsDatagram.IsNameUnder(provedName, closestEncloser))
+                return false;
+
+            string hashedClosestEncloser = nsec3.ComputeHashedOwnerName(closestEncloser);
+            string hashedClosestEncloserDomain = hashedClosestEncloser + (nsec3ZoneName.Length > 0 ? "." + nsec3ZoneName : "");
+            return DnsDatagram.EqualsIgnoreCaseAscii(nsec3OwnerName, hashedClosestEncloserDomain);
         }
 
         private DnssecProofOfNonExistence GetProofOfNonExistenceFromRecordTypes(DnsResourceRecordType checkType)

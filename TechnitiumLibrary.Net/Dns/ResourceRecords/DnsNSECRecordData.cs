@@ -192,6 +192,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 }
                 else if (IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, domain))
                 {
+                    // A parent NSEC at a zone cut (NS, no SOA) covers every name in the child
+                    // zone, but it cannot prove denial for names strictly below that cut.
+                    // Keep looking: a later NSEC may still prove a name that this span does not.
+                    if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, domain, type))
+                        continue;
+
                     //found proof of cover
 
                     if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + domain))
@@ -232,6 +238,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 }
                 else if (IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, wildcardDomain))
                 {
+                    // Same zone-cut rule as the original name: do not stop on the first
+                    // ancestor-delegation span that happens to cover the wildcard.
+                    if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, wildcardDomain, type))
+                        continue;
+
                     //found proof of cover for wildcard domain
 
                     if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + wildcardDomain))
@@ -244,6 +255,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             //found no proof
             return DnssecProofOfNonExistence.NoProof;
+        }
+
+        private static bool AncestorDelegationCoversChildName(DnsNSECRecordData nsec, string nsecOwner, string name, DnsResourceRecordType type)
+        {
+            if (!nsec._isAncestorDelegation || (name is null))
+                return false;
+
+            // DS at the delegation owner is proved by this parent NSEC (exact match).
+            if ((type == DnsResourceRecordType.DS) && DnsDatagram.EqualsIgnoreCaseAscii(name, nsecOwner))
+                return false;
+
+            return DnsDatagram.IsNameUnder(name, nsecOwner);
         }
 
         private DnssecProofOfNonExistence GetProofOfNonExistenceFromRecordTypes(DnsResourceRecordType checkType)
