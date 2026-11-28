@@ -1,5 +1,6 @@
 using System;
 using System.Net;
+using System.Net.Http;
 using TechnitiumLibrary.Net.UPnP.Networking;
 using Xunit;
 
@@ -36,6 +37,15 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("http://router.local/rootDesc.xml"), deviceIP));
             Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(new Uri("file:///etc/passwd"), deviceIP));
             Assert.False(InternetGatewayDevice.IsTrustedDeviceUri(null, deviceIP));
+        }
+
+        [Fact]
+        public void DeviceRequestsDoNotFollowRedirects()
+        {
+            using (HttpClientHandler handler = InternetGatewayDevice.CreateHandler())
+            {
+                Assert.False(handler.AllowAutoRedirect);
+            }
         }
     }
 }

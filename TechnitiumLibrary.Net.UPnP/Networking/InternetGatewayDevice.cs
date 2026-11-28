@@ -39,7 +39,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                                                 "MAN:\"ssdp:discover\"\r\n" +
                                                                 "MX:3\r\n\r\n");
 
-        readonly static HttpClient _httpClient = new HttpClient();
+        readonly static HttpClient _httpClient = new HttpClient(CreateHandler());
 
         readonly IPAddress _deviceIP;
         readonly IPAddress _localIP;
@@ -207,6 +207,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 default:
                     throw new FormatException("UPnP boolean is invalid: " + value);
             }
+        }
+
+        internal static HttpClientHandler CreateHandler()
+        {
+            return new HttpClientHandler()
+            {
+                AllowAutoRedirect = false
+            };
         }
 
         internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
