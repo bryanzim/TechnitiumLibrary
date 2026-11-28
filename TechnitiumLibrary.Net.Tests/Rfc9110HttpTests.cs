@@ -49,5 +49,43 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.Null(response.OutputStream);
         }
+
+        [Fact]
+        public async Task NoContentWithContentLengthLeavesTheFollowingResponse()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n", 204);
+        }
+
+        [Fact]
+        public async Task NotModifiedWithContentLengthLeavesTheFollowingResponse()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", 304);
+        }
+
+        [Fact]
+        public async Task ContinueResponseHasNoBody()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 100 Continue\r\nContent-Length: 5\r\n\r\n", 100);
+        }
+
+        static async Task AssertFollowingResponseIsLeftIntactAsync(string head, int statusCode)
+        {
+            byte[] responseBytes = Encoding.ASCII.GetBytes(head + "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nping");
+            MemoryStream stream = new MemoryStream(responseBytes);
+
+            HttpResponse response = await HttpResponse.ReadResponseAsync(stream);
+            Assert.Equal(statusCode, response.StatusCode);
+            Assert.Null(response.OutputStream);
+
+            HttpResponse next = await HttpResponse.ReadResponseAsync(stream);
+            Assert.Equal("HTTP/1.1", next.Protocol);
+            Assert.Equal(200, next.StatusCode);
+
+            using (MemoryStream body = new MemoryStream())
+            {
+                next.OutputStream.CopyTo(body);
+                Assert.Equal("ping", Encoding.ASCII.GetString(body.ToArray()));
+            }
+        }
     }
 }

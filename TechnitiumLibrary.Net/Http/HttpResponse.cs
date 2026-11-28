@@ -124,6 +124,16 @@ namespace TechnitiumLibrary.Net.Http
                     httpResponse._headers.Add(parts[0], parts[1]);
                 }
 
+                // 1xx, 204, and 304 never carry a body. Length headers must not consume the next message.
+                bool hasBody = (httpResponse._statusCode >= 200) && (httpResponse._statusCode != 204) && (httpResponse._statusCode != 304);
+                if (!hasBody)
+                {
+                    if (length > offset)
+                        readStream.Unread(buffer, offset, length - offset);
+
+                    return httpResponse;
+                }
+
                 string strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
@@ -151,15 +161,7 @@ namespace TechnitiumLibrary.Net.Http
                     return httpResponse;
                 }
 
-                bool hasBody = (httpResponse._statusCode >= 200) && (httpResponse._statusCode != 204) && (httpResponse._statusCode != 304);
-                if (hasBody)
-                {
-                    httpResponse._outputStream = new HttpContentStream(readStream, buffer, offset, length);
-                    return httpResponse;
-                }
-
-                if (length > offset)
-                    readStream.Unread(buffer, offset, length - offset);
+                httpResponse._outputStream = new HttpContentStream(readStream, buffer, offset, length);
             }
 
             return httpResponse;
