@@ -309,12 +309,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             List<DnsResourceRecordType> types = new List<DnsResourceRecordType>();
             int bytesRead = 0;
+            int previousWindowBlockNumber = -1;
 
             while (bytesRead < length)
             {
                 int windowBlockNumber = s.ReadByte();
                 if (windowBlockNumber < 0)
                     throw new EndOfStreamException();
+
+                if (windowBlockNumber <= previousWindowBlockNumber)
+                    throw new DnsClientException("NSEC type bitmap window blocks must be in strictly increasing order.");
+
+                previousWindowBlockNumber = windowBlockNumber;
 
                 int bitmapLength = s.ReadByte();
                 if (bitmapLength < 0)
@@ -324,6 +330,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     throw new DnsClientException("NSEC type bitmap length must be between 1 and 32.");
 
                 byte[] bitmap = s.ReadExactly(bitmapLength);
+
+                // RFC 4034: trailing zero octets MUST be omitted from each window bitmap.
+                if (bitmap[bitmapLength - 1] == 0)
+                    throw new DnsClientException("NSEC type bitmap must not end with a zero octet.");
 
                 windowBlockNumber <<= 8;
 

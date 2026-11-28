@@ -112,6 +112,9 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         protected override void ReadOptionData(Stream s)
         {
+            if (_length < 4)
+                throw new DnsClientException("EDNS Client Subnet option must be at least 4 octets.");
+
             _family = (EDnsClientSubnetAddressFamily)DnsDatagram.ReadUInt16NetworkOrder(s);
             _sourcePrefixLength = s.ReadByteValue();
             _scopePrefixLength = s.ReadByteValue();

@@ -966,6 +966,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (_length == 0)
                 throw new DnsClientException("SVCB mandatory value must list at least one key.");
 
+            if ((_length & 1) != 0)
+                throw new DnsClientException("SVCB mandatory value length must be a multiple of 2 octets.");
+
             int count = _length / 2;
             DnsSvcParamKey[] keys = new DnsSvcParamKey[count];
             ushort lastKey = 0;
@@ -1374,6 +1377,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (_length == 0)
                 throw new DnsClientException("SVCB ipv4hint value must contain at least one address.");
 
+            if ((_length % 4) != 0)
+                throw new DnsClientException("SVCB ipv4hint value length must be a multiple of 4 octets.");
+
             int count = _length / 4;
             IPAddress[] addresses = new IPAddress[count];
             Span<byte> buffer = stackalloc byte[4];
@@ -1506,6 +1512,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             if (_length == 0)
                 throw new DnsClientException("SVCB ipv6hint value must contain at least one address.");
+
+            if ((_length % 16) != 0)
+                throw new DnsClientException("SVCB ipv6hint value length must be a multiple of 16 octets.");
 
             int count = _length / 16;
             IPAddress[] addresses = new IPAddress[count];

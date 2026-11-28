@@ -283,6 +283,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 18)
+                throw new InvalidDataException("RRSIG RDATA must be at least 18 bytes.");
+
             long startPosition = s.Position;
 
             _typeCovered = (DnsResourceRecordType)DnsDatagram.ReadUInt16NetworkOrder(s);
@@ -294,7 +297,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _keyTag = DnsDatagram.ReadUInt16NetworkOrder(s);
             _signersName = DnsDatagram.DeserializeDomainName(s);
 
-            _signature = s.ReadExactly(_rdLength - (int)(s.Position - startPosition));
+            int signatureLength = _rdLength - (int)(s.Position - startPosition);
+            if (signatureLength < 0)
+                throw new InvalidDataException("RRSIG RDATA is shorter than its fixed fields and signer name.");
+
+            _signature = s.ReadExactly(signatureLength);
         }
 
         protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)

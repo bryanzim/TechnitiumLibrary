@@ -174,6 +174,46 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void EdnsClientSubnetOptionRejectsAShortValue()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)EDnsOptionCode.EDNS_CLIENT_SUBNET, stream);
+                DnsDatagram.WriteUInt16NetworkOrder(2, stream);
+                stream.WriteByte(0);
+                stream.WriteByte(1);
+
+                stream.Position = 0;
+                Assert.Throws<DnsClientException>(() => new EDnsOption(stream));
+            }
+        }
+
+        [Fact]
+        public void RrsigRdataShorterThanFixedFieldsIsRejected()
+        {
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.RRSIG, new byte[17])).ParsingException);
+        }
+
+        [Fact]
+        public void NsecTypeBitmapRejectsOutOfOrderWindowsAndTrailingZeros()
+        {
+            // Window 1 then window 0 is not strictly increasing.
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.NSEC, new byte[]
+            {
+                0, // root next domain
+                1, 1, 0x40, // window 1, AAAA bit
+                0, 1, 0x40 // window 0, A bit
+            })).ParsingException);
+
+            // Trailing zero octet in the bitmap is forbidden by RFC 4034.
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.NSEC, new byte[]
+            {
+                0, // root next domain
+                0, 2, 0x40, 0x00 // window 0 with trailing zero
+            })).ParsingException);
+        }
+
+        [Fact]
         public void ExtendedDnsErrorOptionRejectsAMissingInfoCode()
         {
             using (MemoryStream stream = new MemoryStream())
