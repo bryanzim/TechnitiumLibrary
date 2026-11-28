@@ -28,6 +28,8 @@ namespace TechnitiumLibrary.Security.Cryptography
     {
         #region variables
 
+        const int MaxNestingDepth = 8;
+
         readonly byte[] _signedHash;
         readonly string _hashAlgo;
         readonly AsymmetricEncryptionAlgorithm _signAlgo;
@@ -54,7 +56,14 @@ namespace TechnitiumLibrary.Security.Cryptography
         }
 
         public Signature(Stream s)
+            : this(s, 0)
+        { }
+
+        internal Signature(Stream s, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidCertificateException("Signature nesting exceeds the maximum depth.");
+
             BinaryReader bR = new BinaryReader(s);
 
             if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "SN") //format
@@ -72,7 +81,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         throw new EndOfStreamException();
 
                     if (certificateFlag == 1)
-                        _signingCert = new Certificate(s);
+                        _signingCert = new Certificate(s, depth + 1);
                     else if (certificateFlag != 0)
                         throw new CryptoException("Invalid signature certificate flag.");
 
@@ -95,6 +104,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public bool Verify(byte[] hash, Certificate[] trustedRootCAs)
         {
+            if (_signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
             if (AsymmetricCryptoKey.Verify(hash, _signedHash, _hashAlgo, _signingCert))
             {
                 _signingCert.Verify(trustedRootCAs);
@@ -109,6 +121,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public bool Verify(byte[] hash, Certificate signingCert)
         {
+            if (signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
             return AsymmetricCryptoKey.Verify(hash, _signedHash, _hashAlgo, signingCert);
         }
 

@@ -48,6 +48,8 @@ namespace TechnitiumLibrary.Security.Cryptography
     {
         #region variables
 
+        const int MaxNestingDepth = 8;
+
         static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         readonly byte _version;
@@ -94,7 +96,14 @@ namespace TechnitiumLibrary.Security.Cryptography
         }
 
         public Certificate(Stream s)
+            : this(s, 0)
+        { }
+
+        internal Certificate(Stream s, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidCertificateException("Certificate nesting exceeds the maximum depth.");
+
             BinaryReader bR = new BinaryReader(s);
 
             if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "CE")
@@ -125,7 +134,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         throw new EndOfStreamException();
 
                     if (signatureFlag == 1)
-                        _issuerSignature = new Signature(s);
+                        _issuerSignature = new Signature(s, depth + 1);
                     else if (signatureFlag != 0)
                         throw new InvalidCertificateException("Invalid certificate signature flag.");
 
@@ -236,7 +245,13 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public void Verify(Certificate[] trustedRootCAs)
         {
+            if (_issuerSignature == null)
+                throw new InvalidCertificateException("Certificate is not signed.");
+
             Certificate issuerCert = _issuerSignature.SigningCertificate;
+
+            if ((_type != CertificateType.RootCA) && (issuerCert == null))
+                throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' is missing a signing certificate.");
 
             #region verify signature
 
