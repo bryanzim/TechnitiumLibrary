@@ -47,8 +47,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             DiffieHellmanGroup dhg = DiffieHellmanGroup.GetGroup(group);
             _keySize = dhg.KeySize;
+            _p = dhg.P;
+            _g = dhg.G;
 
-            VerifyPublicKey(_keySize, dhg.P, dhg.G, x);
+            VerifyPublicKey(_keySize, _p, _g, x);
         }
 
         public DiffieHellmanPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)

@@ -73,10 +73,28 @@ namespace TechnitiumLibrary.Net.Tests
         public void NamedGroupsStillAcceptAPublicValue(DiffieHellmanGroupType group, int keySize)
         {
             // 4 is a square, so it lies in the subgroup of order (p-1)/2.
+            DiffieHellmanGroup parameters = DiffieHellmanGroup.GetGroup(group);
             DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(group, new BigInteger(4));
 
             Assert.Equal(group, publicKey.Group);
             Assert.Equal(keySize, publicKey.KeySize);
+            Assert.Equal(parameters.P, publicKey.P);
+            Assert.Equal(parameters.G, publicKey.G);
+        }
+
+        [Fact]
+        public void NamedGroupPublicKeyRoundTripsModulusAndGenerator()
+        {
+            DiffieHellmanGroupType group = DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT;
+            DiffieHellmanGroup parameters = DiffieHellmanGroup.GetGroup(group);
+            DiffieHellmanPublicKey created = new DiffieHellmanPublicKey(group, new BigInteger(4));
+            DiffieHellmanPublicKey parsed = new DiffieHellmanPublicKey(created.PublicKey());
+
+            Assert.Equal(parameters.P, created.P);
+            Assert.Equal(parameters.G, created.G);
+            Assert.Equal(created.P, parsed.P);
+            Assert.Equal(created.G, parsed.G);
+            Assert.Equal(created.X, parsed.X);
         }
 
         [Fact]
