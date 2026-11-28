@@ -346,6 +346,17 @@ namespace TechnitiumLibrary.Net.Dns
                     datagram._parsingException = new DnsClientException("TSIG record RDATA is missing or invalid.");
                 }
             }
+            else if ((datagram._QR == 1) && (datagram._size > 0))
+            {
+                //RFC 8945: multi-message TSIG MACs digest unsigned intermediate responses as received on the wire.
+                byte[] buffer = new byte[datagram._size];
+
+                s.Position = 0;
+                s.ReadExactly(buffer, 0, buffer.Length);
+                s.Position = datagram._size;
+
+                datagram._parsedDatagramUnsigned = buffer;
+            }
 
             return datagram;
         }
@@ -2129,19 +2140,9 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 //write DNS Message (request)
                 if (_parsedDatagramUnsigned is null)
-                {
-                    if (IsSigned)
-                        throw new InvalidOperationException();
-
                     WriteTo(mS); //client created request
-                }
                 else
-                {
-                    if (!IsSigned)
-                        throw new InvalidOperationException();
-
                     mS.Write(_parsedDatagramUnsigned, 0, _parsedDatagramUnsigned.Length); //server received request
-                }
 
                 //write TSIG Variables (request)
                 SerializeDomainName(ToLowerInvariantAscii(keyName), mS); //NAME
@@ -2172,19 +2173,9 @@ namespace TechnitiumLibrary.Net.Dns
 
                 //write DNS Message (response)
                 if (_parsedDatagramUnsigned is null)
-                {
-                    if (IsSigned)
-                        throw new InvalidOperationException();
-
                     WriteTo(mS); //server created response
-                }
                 else
-                {
-                    if (!IsSigned)
-                        throw new InvalidOperationException();
-
                     mS.Write(_parsedDatagramUnsigned, 0, _parsedDatagramUnsigned.Length); //client received response
-                }
 
                 //write TSIG Variables (response)
                 SerializeDomainName(ToLowerInvariantAscii(keyName), mS); //NAME
@@ -2215,19 +2206,9 @@ namespace TechnitiumLibrary.Net.Dns
                 foreach (DnsDatagram dnsMessage in dnsMessages)
                 {
                     if (dnsMessage._parsedDatagramUnsigned is null)
-                    {
-                        if (dnsMessage.IsSigned)
-                            throw new InvalidOperationException();
-
                         dnsMessage.WriteTo(mS); //server created response
-                    }
                     else
-                    {
-                        if (!dnsMessage.IsSigned)
-                            throw new InvalidOperationException();
-
                         mS.Write(dnsMessage._parsedDatagramUnsigned, 0, dnsMessage._parsedDatagramUnsigned.Length); //client received response
-                    }
                 }
 
                 //write TSIG Timers (current message)

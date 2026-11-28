@@ -25,9 +25,30 @@ namespace TechnitiumLibrary.IO
 {
     public static class BinaryReaderExtensions
     {
+        const int MaxBufferLength = 16 * 1024 * 1024;
+
         public static byte[] ReadBuffer(this BinaryReader bR)
         {
-            return bR.BaseStream.ReadExactly(ReadLength(bR));
+            int length = ReadLength(bR);
+            EnsureBufferLength(bR.BaseStream, length);
+            return bR.BaseStream.ReadExactly(length);
+        }
+
+        public static byte[] ReadExactBytes(this BinaryReader bR, int count)
+        {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
+            if (count == 0)
+                return Array.Empty<byte>();
+
+            EnsureBufferLength(bR.BaseStream, count);
+
+            byte[] buffer = bR.ReadBytes(count);
+            if (buffer.Length != count)
+                throw new EndOfStreamException();
+
+            return buffer;
         }
 
         public static int ReadLength(this BinaryReader bR)
@@ -52,6 +73,20 @@ namespace TechnitiumLibrary.IO
             else
             {
                 return length1;
+            }
+        }
+
+        static void EnsureBufferLength(Stream s, int length)
+        {
+            if (s.CanSeek)
+            {
+                long remaining = s.Length - s.Position;
+                if (length > remaining)
+                    throw new EndOfStreamException();
+            }
+            else if (length > MaxBufferLength)
+            {
+                throw new IOException("Encoded buffer length exceeds the allowed maximum.");
             }
         }
     }

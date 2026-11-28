@@ -46,19 +46,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsNAPTRRecordData(ushort order, ushort preference, string flags, string services, string regexp, string replacement)
         {
-            foreach (char c in flags)
-            {
-                if ((c >= 97) && (c <= 122)) //[a-z]
-                    continue;
-
-                if ((c >= 65) && (c <= 90)) //[A-Z]
-                    continue;
-
-                if ((c >= 48) && (c <= 57)) //[0-9]
-                    continue;
-
-                throw new ArgumentException("Invalid NAPTR record: invalid flag was found [" + c + "]", nameof(flags));
-            }
+            ValidateFlags(flags);
 
             if (DnsClient.IsDomainNameUnicode(replacement))
                 replacement = DnsClient.ConvertDomainNameToAscii(replacement);
@@ -120,6 +108,25 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             }
         }
 
+        static void ValidateFlags(string flags)
+        {
+            ArgumentNullException.ThrowIfNull(flags);
+
+            foreach (char c in flags)
+            {
+                if ((c >= 97) && (c <= 122)) //[a-z]
+                    continue;
+
+                if ((c >= 65) && (c <= 90)) //[A-Z]
+                    continue;
+
+                if ((c >= 48) && (c <= 57)) //[0-9]
+                    continue;
+
+                throw new ArgumentException("Invalid NAPTR record: invalid flag was found [" + c + "]", nameof(flags));
+            }
+        }
+
         #endregion
 
         #region protected
@@ -128,7 +135,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             _order = DnsDatagram.ReadUInt16NetworkOrder(s);
             _preference = DnsDatagram.ReadUInt16NetworkOrder(s);
-            _flags = s.ReadShortString(Encoding.ASCII);
+            //Use Latin1 so non-ASCII octets are preserved for fail-closed flag validation.
+            _flags = s.ReadShortString(Encoding.Latin1);
+            ValidateFlags(_flags);
             _services = s.ReadShortString(Encoding.Latin1);
             _regexp = s.ReadShortString(Encoding.Latin1);
             _replacement = DnsDatagram.DeserializeDomainName(s);

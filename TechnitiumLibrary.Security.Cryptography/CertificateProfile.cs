@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Net.Mail;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -147,7 +148,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "CP")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "CP")
                 throw new CryptoException("Invalid CertificateProfile format.");
 
             _version = bR.ReadByte();
@@ -158,34 +159,34 @@ namespace TechnitiumLibrary.Security.Cryptography
                     _verified = (CertificateProfileFlags)bR.ReadUInt32();
 
                     if ((_flags & CertificateProfileFlags.Name) > 0)
-                        _name = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _name = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.Type) > 0)
                         _type = (CertificateProfileType)bR.ReadByte();
 
                     if ((_flags & CertificateProfileFlags.EmailAddress) > 0)
-                        _emailAddress = new MailAddress(Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte())));
+                        _emailAddress = new MailAddress(Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte())));
 
                     if ((_flags & CertificateProfileFlags.Website) > 0)
-                        _website = new Uri(Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte())));
+                        _website = new Uri(Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte())));
 
                     if ((_flags & CertificateProfileFlags.PhoneNumber) > 0)
-                        _phoneNumber = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _phoneNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.StreetAddress) > 0)
-                        _streetAddress = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _streetAddress = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.City) > 0)
-                        _city = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _city = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.State) > 0)
-                        _state = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _state = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.Country) > 0)
-                        _country = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _country = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     if ((_flags & CertificateProfileFlags.PostalCode) > 0)
-                        _postalCode = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _postalCode = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
 
                     break;
 

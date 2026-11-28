@@ -36,6 +36,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
     {
         #region variables
 
+        const int MaxNestingDepth = 64;
+        const int MaxStringLength = 8 * 1024 * 1024;
+
         readonly BencodingType _type;
         readonly object _value;
 
@@ -166,6 +169,12 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 stringLength = (stringLength * 10) + (c - '0');
             }
 
+            if (stringLength > MaxStringLength)
+                throw new FormatException("Bencoded string length exceeds the allowed maximum.");
+
+            if (s.CanSeek && (stringLength > (s.Length - s.Position)))
+                throw new EndOfStreamException();
+
             byte[] buffer = new byte[stringLength];
             int offset = 0;
 
@@ -191,13 +200,13 @@ namespace TechnitiumLibrary.Net.BitTorrent
             s.WriteByte(101); //e
         }
 
-        private static List<Bencoding> DecodeList(Stream s)
+        private static List<Bencoding> DecodeList(Stream s, int depth)
         {
             List<Bencoding> list = new List<Bencoding>();
 
             while (true)
             {
-                Bencoding b = Bencoding.Decode(s);
+                Bencoding b = Decode(s, depth);
 
                 if (b == null)
                     break;
@@ -224,13 +233,13 @@ namespace TechnitiumLibrary.Net.BitTorrent
             s.WriteByte(101); //e
         }
 
-        private static Dictionary<string, Bencoding> DecodeDictionary(Stream s)
+        private static Dictionary<string, Bencoding> DecodeDictionary(Stream s, int depth)
         {
             Dictionary<string, Bencoding> dict = new Dictionary<string, Bencoding>();
 
             while (true)
             {
-                Bencoding b = Bencoding.Decode(s);
+                Bencoding b = Decode(s, depth);
 
                 if (b == null)
                     break;
@@ -238,7 +247,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if (b.Type != BencodingType.String)
                     throw new Exception("Invalid bencoded dictionary format.");
 
-                Bencoding value = Decode(s);
+                Bencoding value = Decode(s, depth);
                 if (value is null)
                     throw new Exception("Invalid bencoded dictionary format.");
 
@@ -250,6 +259,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         public static Bencoding Decode(Stream s)
         {
+            return Decode(s, 0);
+        }
+
+        static Bencoding Decode(Stream s, int depth)
+        {
+            if (depth > MaxNestingDepth)
+                throw new FormatException("Bencoded nesting depth exceeds the allowed maximum.");
+
             int b = s.ReadByte();
 
             switch (b)
@@ -261,10 +278,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     return new Bencoding(BencodingType.Integer, DecodeInteger(s));
 
                 case 108: //l = list
-                    return new Bencoding(BencodingType.List, DecodeList(s));
+                    return new Bencoding(BencodingType.List, DecodeList(s, depth + 1));
 
                 case 100: //d = dictionary
-                    return new Bencoding(BencodingType.Dictionary, DecodeDictionary(s));
+                    return new Bencoding(BencodingType.Dictionary, DecodeDictionary(s, depth + 1));
 
                 case 101: //e = end
                     return null;

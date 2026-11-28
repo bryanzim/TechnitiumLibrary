@@ -67,7 +67,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 BinaryReader bR = new BinaryReader(mS);
 
-                if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "DH")
+                if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "DH")
                     throw new InvalidDataException("Invalid DiffieHellmanPublicKey data format.");
 
                 switch (bR.ReadByte()) //version

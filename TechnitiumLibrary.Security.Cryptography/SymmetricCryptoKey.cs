@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -82,7 +83,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "SK")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "SK")
                 throw new CryptoException("Invalid SymmetricCryptoKey format.");
 
             byte version = bR.ReadByte();
@@ -96,10 +97,10 @@ namespace TechnitiumLibrary.Security.Cryptography
                     _symAlgo = CreateAlgorithm(_cryptoAlgo);
 
                     //key
-                    _symAlgo.Key = bR.ReadBytes(bR.ReadByte());
+                    _symAlgo.Key = bR.ReadExactBytes(bR.ReadByte());
 
                     //IV
-                    _symAlgo.IV = bR.ReadBytes(bR.ReadByte());
+                    _symAlgo.IV = bR.ReadExactBytes(bR.ReadByte());
 
                     //padding
                     if (version == 1)

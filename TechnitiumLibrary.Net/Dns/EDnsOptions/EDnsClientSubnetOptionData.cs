@@ -106,6 +106,18 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
                 buffer[count - 1] &= (byte)(0xFF << unusedBits);
         }
 
+        static void EnsureAddressBitsBeyondPrefixAreZero(ReadOnlySpan<byte> buffer, int count, int prefixLength)
+        {
+            //RFC 7871 section 6: ADDRESS bits beyond SOURCE PREFIX-LENGTH MUST be zero.
+            int unusedBits = (count * 8) - prefixLength;
+            if ((unusedBits > 0) && (count > 0))
+            {
+                byte mask = (byte)((1 << unusedBits) - 1);
+                if ((buffer[count - 1] & mask) != 0)
+                    throw new DnsClientException("EDNS Client Subnet ADDRESS has non-zero bits beyond SOURCE PREFIX-LENGTH.");
+            }
+        }
+
         #endregion
 
         #region protected
@@ -123,6 +135,9 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
             if ((count * 8) < _sourcePrefixLength)
                 count++;
 
+            if (_length != 4 + count)
+                throw new DnsClientException("EDNS Client Subnet ADDRESS length does not match SOURCE PREFIX-LENGTH.");
+
             switch (_family)
             {
                 case EDnsClientSubnetAddressFamily.IPv4:
@@ -136,7 +151,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
                         Span<byte> buffer = stackalloc byte[4];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
-                        MaskAddressToPrefix(buffer, count, _sourcePrefixLength);
+                        EnsureAddressBitsBeyondPrefixAreZero(buffer, count, _sourcePrefixLength);
                         _address = new IPAddress(buffer);
                     }
                     break;
@@ -152,7 +167,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
                         Span<byte> buffer = stackalloc byte[16];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
-                        MaskAddressToPrefix(buffer, count, _sourcePrefixLength);
+                        EnsureAddressBitsBeyondPrefixAreZero(buffer, count, _sourcePrefixLength);
                         _address = new IPAddress(buffer);
                     }
                     break;

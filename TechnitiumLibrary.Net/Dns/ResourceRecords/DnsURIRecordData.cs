@@ -63,7 +63,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             _priority = DnsDatagram.ReadUInt16NetworkOrder(s);
             _weight = DnsDatagram.ReadUInt16NetworkOrder(s);
-            _target = Encoding.UTF8.GetString(s.ReadExactly(_rdLength - 4));
+            //RFC 7553: Target is a URI encoded as UTF-8. Reject invalid sequences instead of replacing them.
+            byte[] targetBytes = s.ReadExactly(_rdLength - 4);
+            _target = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(targetBytes);
             Uri.TryCreate(_target, UriKind.Absolute, out _uri);
         }
 

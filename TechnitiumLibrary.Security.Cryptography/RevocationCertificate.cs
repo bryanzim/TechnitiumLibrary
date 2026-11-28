@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Security.Cryptography
@@ -163,25 +164,25 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "RC")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "RC")
                 throw new InvalidCertificateException("Invalid RevocationCertificate format.");
 
             switch (bR.ReadByte()) //version
             {
                 case 1:
                     _formatVersion = 1;
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _revokedOnUTC = DateTime.FromBinary(bR.ReadInt64());
-                    _signature = bR.ReadBytes(bR.ReadUInt16());
-                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _signature = bR.ReadExactBytes(bR.ReadUInt16());
+                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     break;
 
                 case 2:
                     _formatVersion = 2;
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _revokedOnUTC = _epoch.AddSeconds(bR.ReadUInt64());
-                    _signature = bR.ReadBytes(bR.ReadUInt16());
-                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _signature = bR.ReadExactBytes(bR.ReadUInt16());
+                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     break;
 
                 default:

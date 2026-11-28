@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -72,14 +73,14 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "AK")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "AK")
                 throw new CryptoException("Invalid AsymmetricCryptoKey format.");
 
             switch (bR.ReadByte()) //version
             {
                 case 1:
                     AsymmetricEncryptionAlgorithm cryptoAlgo = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
-                    string privateKey = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadUInt16()));
+                    string privateKey = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadUInt16()));
 
                     switch (cryptoAlgo)
                     {

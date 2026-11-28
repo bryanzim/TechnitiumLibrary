@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.IO;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -56,18 +57,24 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "SN") //format
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "SN") //format
                 throw new CryptoException("Invalid signature format.");
 
             switch (bR.ReadByte()) //version 
             {
                 case 1:
-                    _signedHash = bR.ReadBytes(bR.ReadUInt16());
-                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _signedHash = bR.ReadExactBytes(bR.ReadUInt16());
+                    _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _signAlgo = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
 
-                    if (s.ReadByte() == 1)
+                    int certificateFlag = s.ReadByte();
+                    if (certificateFlag < 0)
+                        throw new EndOfStreamException();
+
+                    if (certificateFlag == 1)
                         _signingCert = new Certificate(s);
+                    else if (certificateFlag != 0)
+                        throw new CryptoException("Invalid signature certificate flag.");
 
                     break;
 

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Text;
 using TechnitiumLibrary.Net.BitTorrent;
 using Xunit;
@@ -36,6 +37,14 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Equal("spam", new Bencoding(BencodingType.String, "spam").ValueString);
             Assert.Equal(3, new Bencoding(BencodingType.Integer, 3).ValueInteger);
+        }
+
+        [Fact]
+        public void NestingDepthAndOversizedStringsAreRejected()
+        {
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes(new string('l', 65) + new string('e', 65))));
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("999999999:")));
+            Assert.Throws<EndOfStreamException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("4:sp")));
         }
     }
 }

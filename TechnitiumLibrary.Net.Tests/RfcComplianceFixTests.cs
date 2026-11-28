@@ -349,6 +349,38 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void EdnsClientSubnetRejectsNonZeroBitsBeyondThePrefix()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)EDnsOptionCode.EDNS_CLIENT_SUBNET, stream);
+                DnsDatagram.WriteUInt16NetworkOrder(7, stream);
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)EDnsClientSubnetAddressFamily.IPv4, stream);
+                stream.WriteByte(20); // source prefix
+                stream.WriteByte(0); // scope
+                stream.Write(new byte[] { 192, 0, 0x2F }); // 0x2F has bits set below /20
+
+                stream.Position = 0;
+                Assert.Throws<DnsClientException>(() => new EDnsOption(stream));
+            }
+        }
+
+        [Fact]
+        public void NaptrFlagsRejectNonAlphanumericOctets()
+        {
+            // order, preference, flags="u\x80", empty services/regexp, replacement=root
+            byte[] rdata = new byte[] { 0, 1, 0, 1, 2, (byte)'u', 0x80, 0, 0, 0 };
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.NAPTR, rdata)).ParsingException);
+        }
+
+        [Fact]
+        public void UriTargetRejectsInvalidUtf8()
+        {
+            byte[] rdata = new byte[] { 0, 1, 0, 1, 0xFF, 0xFE };
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.URI, rdata)).ParsingException);
+        }
+
+        [Fact]
         public void RrsigRdataShorterThanFixedFieldsIsRejected()
         {
             Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.RRSIG, new byte[17])).ParsingException);

@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Proxy;
 
@@ -96,7 +97,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "CE")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "CE")
                 throw new InvalidCertificateException("Invalid certificate format.");
 
             _version = bR.ReadByte();
@@ -105,7 +106,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 case 1:
                     _type = (CertificateType)bR.ReadByte();
 
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _issuedTo = new CertificateProfile(s);
                     _capability = (CertificateCapability)bR.ReadByte();
 
@@ -113,14 +114,20 @@ namespace TechnitiumLibrary.Security.Cryptography
                     _expiresOnUTC = bR.ReadUInt64();
 
                     _publicKeyEncryptionAlgorithm = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
-                    _publicKeyXML = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadUInt16()));
+                    _publicKeyXML = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadUInt16()));
 
                     byte rUriLen = bR.ReadByte();
                     if (rUriLen > 0)
-                        _revocationUri = new Uri(Encoding.UTF8.GetString(bR.ReadBytes(rUriLen)));
+                        _revocationUri = new Uri(Encoding.UTF8.GetString(bR.ReadExactBytes(rUriLen)));
 
-                    if (s.ReadByte() == 1)
+                    int signatureFlag = s.ReadByte();
+                    if (signatureFlag < 0)
+                        throw new EndOfStreamException();
+
+                    if (signatureFlag == 1)
                         _issuerSignature = new Signature(s);
+                    else if (signatureFlag != 0)
+                        throw new InvalidCertificateException("Invalid certificate signature flag.");
 
                     break;
 
