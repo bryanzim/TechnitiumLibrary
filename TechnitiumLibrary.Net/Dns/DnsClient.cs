@@ -3000,6 +3000,27 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        //RFC 4035 §5.3.3: TTL of a validated RRset is min(received, Original TTL, time until RRSIG expires)
+        internal static void CapValidatedRrsetTtl(IReadOnlyList<DnsResourceRecord> rrset, DnsResourceRecord rrsigRecord, DnsRRSIGRecordData rrsig)
+        {
+            uint utc = unchecked((uint)(long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+            uint remaining;
+
+            if (DnsSOARecordData.IsZoneUpdateAvailable(rrsig.SignatureExpiration, utc))
+                remaining = 0;
+            else
+                remaining = unchecked(rrsig.SignatureExpiration - utc);
+
+            uint cap = rrsig.OriginalTtl;
+            if (remaining < cap)
+                cap = remaining;
+
+            foreach (DnsResourceRecord record in rrset)
+                record.CapTtl(cap);
+
+            rrsigRecord.CapTtl(cap);
+        }
+
         //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
         //A plain NoData DS proof means the name is not a cut — a referral claiming otherwise is Bogus.
         internal static void ApplyReferralDsProof(DnsDatagram response, string qname, DnssecProofOfNonExistence proofOfNonExistence)
@@ -3237,6 +3258,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 foundValidSignature = true;
 
                                 rrsigRecord.SetDnssecStatus(DnssecStatus.Secure);
+                                CapValidatedRrsetTtl(rrset.Value, rrsigRecord, rrsig);
                             }
                             else
                             {

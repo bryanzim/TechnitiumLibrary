@@ -464,6 +464,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 _dnssecStatus = dnssecStatus;
         }
 
+        //RFC 4035 §5.3.3: after validation, never keep a TTL above the RRSIG Original TTL or remaining signature lifetime
+        internal void CapTtl(uint maxTtl)
+        {
+            if (_ttl > maxTtl)
+                _ttl = maxTtl;
+        }
+
+
         internal void FixNameForNSEC(string wildcardName)
         {
             if (_type != DnsResourceRecordType.NSEC)
