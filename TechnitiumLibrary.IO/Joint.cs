@@ -88,6 +88,7 @@ namespace TechnitiumLibrary.IO
             try
             {
                 await src.CopyToAsync(dst);
+                await dst.FlushAsync();
             }
             catch
             {
