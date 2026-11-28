@@ -565,11 +565,11 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (isDnssecBadCache)
             {
-                //cache as bad cache record with failure TTL
+                //cache as bad cache record with failure TTL; RFC 8767 serve-stale does not apply to failure/bad cache
                 foreach (DnsQuestionRecord question in response.Question)
                 {
                     DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, _failureRecordTtl, new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.BadCache, response));
-                    record.SetExpiry(FAILURE_RECORD_TTL_MIN, FAILURE_RECORD_TTL_MAX, _serveStaleTtl, _serveStaleAnswerTtl);
+                    record.SetExpiry(FAILURE_RECORD_TTL_MIN, FAILURE_RECORD_TTL_MAX, 0, 0);
 
                     InternalCacheRecords(new DnsResourceRecord[] { record }, eDnsClientSubnet, response.Metadata);
                 }
@@ -613,11 +613,11 @@ namespace TechnitiumLibrary.Net.Dns
                     break;
 
                 default:
-                    //cache as failure record
+                    //cache as failure record; RFC 8767 serve-stale does not apply to failure/bad cache
                     foreach (DnsQuestionRecord question in response.Question)
                     {
                         DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, _failureRecordTtl, new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.FailureCache, response));
-                        record.SetExpiry(FAILURE_RECORD_TTL_MIN, FAILURE_RECORD_TTL_MAX, _serveStaleTtl, _serveStaleAnswerTtl);
+                        record.SetExpiry(FAILURE_RECORD_TTL_MIN, FAILURE_RECORD_TTL_MAX, 0, 0);
 
                         InternalCacheRecords(new DnsResourceRecord[] { record }, eDnsClientSubnet, response.Metadata);
                     }
