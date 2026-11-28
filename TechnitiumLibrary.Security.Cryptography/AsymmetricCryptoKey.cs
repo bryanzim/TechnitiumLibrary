@@ -153,6 +153,58 @@ namespace TechnitiumLibrary.Security.Cryptography
             return obj;
         }
 
+        static string CanonicalHashAlgorithmName(string hashAlgo)
+        {
+            if (hashAlgo == null)
+                throw new ArgumentNullException(nameof(hashAlgo));
+
+            switch (hashAlgo.ToUpperInvariant())
+            {
+                case "MD5":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.MD5":
+                    return "MD5";
+
+                case "SHA":
+                case "SHA1":
+                case "SHA-1":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA1":
+                    return "SHA1";
+
+                case "SHA256":
+                case "SHA-256":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA256":
+                    return "SHA256";
+
+                case "SHA384":
+                case "SHA-384":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA384":
+                    return "SHA384";
+
+                case "SHA512":
+                case "SHA-512":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA512":
+                    return "SHA512";
+
+                default:
+                    return hashAlgo;
+            }
+        }
+
+        static string HashAlgorithmOid(string hashAlgo)
+        {
+            string oid = CryptoConfig.MapNameToOID(CanonicalHashAlgorithmName(hashAlgo));
+            if (oid == null)
+                throw new CryptoException("Hash algorithm not supported.");
+
+            return oid;
+        }
+
+        static void EnsureDsaSupportsHashAlgorithm(string hashAlgo)
+        {
+            if (CanonicalHashAlgorithmName(hashAlgo) != "SHA1")
+                throw new CryptoException("DSA signatures only support the SHA1 hash algorithm.");
+        }
+
         public static byte[] Encrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKey)
         {
             switch (cryptoAlgo)
@@ -217,16 +269,18 @@ namespace TechnitiumLibrary.Security.Cryptography
                     {
                         RSA.FromXmlString(publicKey);
 
-                        return RSA.VerifyHash(hash, CryptoConfig.MapNameToOID(hashAlgo), signedHash);
+                        return RSA.VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
                     }
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
+
                     using (DSACryptoServiceProvider DSA = new DSACryptoServiceProvider())
                     {
                         DSA.FromXmlString(publicKey);
 
                         DSASignatureDeformatter DSADeformatter = new DSASignatureDeformatter(DSA);
-                        DSADeformatter.SetHashAlgorithm(hashAlgo);
+                        DSADeformatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
 
                         return DSADeformatter.VerifySignature(hash, signedHash);
                     }
@@ -253,16 +307,18 @@ namespace TechnitiumLibrary.Security.Cryptography
                     {
                         RSA.FromXmlString(privateKey);
 
-                        return RSA.SignHash(hash, CryptoConfig.MapNameToOID(hashAlgo));
+                        return RSA.SignHash(hash, HashAlgorithmOid(hashAlgo));
                     }
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
+
                     using (DSACryptoServiceProvider DSA = new DSACryptoServiceProvider())
                     {
                         DSA.FromXmlString(privateKey);
 
                         DSASignatureFormatter DSAFormatter = new DSASignatureFormatter(DSA);
-                        DSAFormatter.SetHashAlgorithm(hashAlgo);
+                        DSAFormatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
 
                         return DSAFormatter.CreateSignature(hash);
                     }
@@ -344,11 +400,12 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
-                    return (_asymAlgo as RSACryptoServiceProvider).VerifyHash(hash, CryptoConfig.MapNameToOID(hashAlgo), signedHash);
+                    return (_asymAlgo as RSACryptoServiceProvider).VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
                     DSASignatureDeformatter DSADeformatter = new DSASignatureDeformatter(_asymAlgo);
-                    DSADeformatter.SetHashAlgorithm(hashAlgo);
+                    DSADeformatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
                     return DSADeformatter.VerifySignature(hash, signedHash);
 
                 default:
@@ -369,12 +426,13 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
                     DSASignatureFormatter DSAFormatter = new DSASignatureFormatter(_asymAlgo);
-                    DSAFormatter.SetHashAlgorithm(hashAlgo);
+                    DSAFormatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
                     return DSAFormatter.CreateSignature(hash);
 
                 case AsymmetricEncryptionAlgorithm.RSA:
-                    return (_asymAlgo as RSACryptoServiceProvider).SignHash(hash, CryptoConfig.MapNameToOID(hashAlgo));
+                    return (_asymAlgo as RSACryptoServiceProvider).SignHash(hash, HashAlgorithmOid(hashAlgo));
 
                 default:
                     throw new NotImplementedException("Feature not implemented for specified algorithm.");
