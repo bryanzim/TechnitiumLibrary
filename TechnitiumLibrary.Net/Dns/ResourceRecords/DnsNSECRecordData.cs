@@ -168,8 +168,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region private
 
-        internal static DnssecProofOfNonExistence GetValidatedProofOfNonExistence(IReadOnlyList<DnsResourceRecord> nsecRecords, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation)
+        internal static DnssecProofOfNonExistence GetValidatedProofOfNonExistence(IReadOnlyList<DnsResourceRecord> nsecRecords, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation, string wildcardNextCloserName = null)
         {
+            if (wildcardAnswerValidation)
+            {
+                // RFC 4035 §5.3.4: prove the next closer name is absent. Covering the expanded owner is not enough.
+                return GetValidatedWildcardExpansionProof(nsecRecords, wildcardNextCloserName, type);
+            }
+
             bool foundProofOfCover = false;
             string wildcardDomain = null;
 
@@ -202,9 +208,6 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                     if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + domain))
                         return DnssecProofOfNonExistence.NoData; //domain is empty non-terminal (ENT) so proves NO DATA
-
-                    if (wildcardAnswerValidation)
-                        return DnssecProofOfNonExistence.NxDomain; //since wildcard was already validated; the domain does not exists
 
                     foundProofOfCover = true;
                     wildcardDomain = GetWildcardFor(nsecRecord, domain);
@@ -254,6 +257,36 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             }
 
             //found no proof
+            return DnssecProofOfNonExistence.NoProof;
+        }
+
+        private static DnssecProofOfNonExistence GetValidatedWildcardExpansionProof(IReadOnlyList<DnsResourceRecord> nsecRecords, string nextCloserName, DnsResourceRecordType type)
+        {
+            // RFC 4035 §5.3.4: a wildcard expansion is authentic only when an NSEC covers the next closer name.
+            if (string.IsNullOrEmpty(nextCloserName))
+                return DnssecProofOfNonExistence.NoProof;
+
+            foreach (DnsResourceRecord nsecRecord in nsecRecords)
+            {
+                if (nsecRecord.Type != DnsResourceRecordType.NSEC)
+                    continue;
+
+                DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
+
+                // A parent NSEC at a zone cut covers names below the cut, but it cannot prove them.
+                if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, nextCloserName, type))
+                    continue;
+
+                if (!IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, nextCloserName))
+                    continue;
+
+                // The next domain is a child of the next closer name, so that name exists as an empty non-terminal.
+                if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + nextCloserName))
+                    return DnssecProofOfNonExistence.NoProof;
+
+                return DnssecProofOfNonExistence.NxDomain;
+            }
+
             return DnssecProofOfNonExistence.NoProof;
         }
 

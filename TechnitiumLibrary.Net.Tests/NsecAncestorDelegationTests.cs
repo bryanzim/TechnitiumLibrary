@@ -37,7 +37,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             DnsResourceRecord delegation = Nsec("child.example.com", "d.example.com", DnsResourceRecordType.NS);
 
-            DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new DnsResourceRecord[] { delegation }, "a.child.example.com", DnsResourceRecordType.A, true);
+            DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new DnsResourceRecord[] { delegation }, "a.child.example.com", DnsResourceRecordType.A, true, "a.child.example.com");
 
             Assert.Equal(DnssecProofOfNonExistence.NoProof, proof);
             Assert.NotEqual(DnssecProofOfNonExistence.NxDomain, proof);

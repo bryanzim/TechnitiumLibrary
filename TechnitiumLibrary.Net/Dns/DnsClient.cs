@@ -3911,7 +3911,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (hasNSEC)
             {
-                DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(response.Authority, domain, type, wildcardAnswerValidation);
+                DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(response.Authority, domain, type, wildcardAnswerValidation, wildcardNextCloserName);
                 if (proof != DnssecProofOfNonExistence.NoProof)
                     return proof;
             }
