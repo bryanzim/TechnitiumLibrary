@@ -131,10 +131,10 @@ namespace TechnitiumLibrary.IO
 
             if (_writeBufferPosition > 0)
             {
-                _baseStream.Write(_writeBuffer, 0, _writeBufferPosition);
-                _baseStream.Flush();
-
+                int pending = _writeBufferPosition;
+                _baseStream.Write(_writeBuffer, 0, pending);
                 _writeBufferPosition = 0;
+                _baseStream.Flush();
             }
         }
 
@@ -144,10 +144,10 @@ namespace TechnitiumLibrary.IO
 
             if (_writeBufferPosition > 0)
             {
-                await _baseStream.WriteAsync(_writeBuffer.AsMemory(0, _writeBufferPosition), cancellationToken);
-                await _baseStream.FlushAsync(cancellationToken);
-
+                int pending = _writeBufferPosition;
+                await _baseStream.WriteAsync(_writeBuffer.AsMemory(0, pending), cancellationToken);
                 _writeBufferPosition = 0;
+                await _baseStream.FlushAsync(cancellationToken);
             }
         }
 
