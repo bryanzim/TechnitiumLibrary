@@ -46,16 +46,24 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void CustomGroupAcceptsA2048BitOddModulus()
+        public void CustomGroupRejectsACompositeModulus()
         {
-            BigInteger modulus = UnsignedOddModulus(2048);
-            DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(2048, modulus, new BigInteger(2), new BigInteger(3));
-            DiffieHellman agreement = new DiffieHellman(publicKey, KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256);
+            BigInteger composite = UnsignedOddModulus(2048);
 
-            Assert.Equal(DiffieHellmanGroupType.None, agreement.Group);
-            Assert.Equal(2048, agreement.KeySize);
-            Assert.Equal(modulus, agreement.P);
-            Assert.False(agreement.P.IsEven);
+            Assert.Equal(2048, composite.GetBitLength());
+            Assert.False(composite.IsEven);
+            Assert.Equal(BigInteger.Zero, composite % 3);
+
+            CryptoException error = Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(2048, composite, new BigInteger(2), new BigInteger(4)));
+            Assert.Contains("safe prime", error.Message);
+        }
+
+        [Fact]
+        public void EncodedCustomGroupRejectsACompositeModulus()
+        {
+            byte[] publicKey = EncodeCustomPublicKey(2048, UnsignedOddModulus(2048), new BigInteger(2), new BigInteger(4));
+
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(publicKey));
         }
 
         [Theory]
@@ -64,7 +72,8 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData(DiffieHellmanGroupType.RFC3526_GROUP16_4096BIT, 4096)]
         public void NamedGroupsStillAcceptAPublicValue(DiffieHellmanGroupType group, int keySize)
         {
-            DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(group, new BigInteger(5));
+            // 4 is a square, so it lies in the subgroup of order (p-1)/2.
+            DiffieHellmanPublicKey publicKey = new DiffieHellmanPublicKey(group, new BigInteger(4));
 
             Assert.Equal(group, publicKey.Group);
             Assert.Equal(keySize, publicKey.KeySize);

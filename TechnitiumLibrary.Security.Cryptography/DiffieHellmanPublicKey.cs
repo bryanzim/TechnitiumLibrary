@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.IO;
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text;
 using TechnitiumLibrary.IO;
 
@@ -58,7 +59,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             _g = g;
             _x = x;
 
-            EnsureStrongCustomModulus(_keySize, _p);
+            EnsureStrongCustomModulus(_keySize, _p, _g);
             VerifyPublicKey(_keySize, _p, _g, _x);
         }
 
@@ -82,7 +83,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                             _p = ReadPositiveNumber(bR.ReadBuffer());
                             _g = ReadPositiveNumber(bR.ReadBuffer());
                             _x = ReadPositiveNumber(bR.ReadBuffer());
-                            EnsureStrongCustomModulus(_keySize, _p);
+                            EnsureStrongCustomModulus(_keySize, _p, _g);
                         }
                         else
                         {
@@ -117,10 +118,21 @@ namespace TechnitiumLibrary.Security.Cryptography
             return new BigInteger(buffer2);
         }
 
-        internal static void EnsureStrongCustomModulus(int keySize, BigInteger p)
+        internal static void EnsureStrongCustomModulus(int keySize, BigInteger p, BigInteger g)
         {
             if ((keySize < 2048) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
                 throw new CryptoException("DiffieHellman custom group modulus must be an odd integer of at least 2048 bits.");
+
+            BigInteger pm2 = p - 2;
+            if ((g < 2) || (g > pm2))
+                throw new CryptoException("DiffieHellman invalid public key parameter.");
+
+            BigInteger q = (p - 1) >> 1;
+            if (!IsProbablePrime(p) || !IsProbablePrime(q))
+                throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
+
+            if (BigInteger.ModPow(g, q, p) != BigInteger.One)
+                throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
         }
 
         private static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
@@ -135,6 +147,96 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if ((g < 2) || (g > pm2))
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
+
+            BigInteger q = (p - 1) >> 1;
+            if (BigInteger.ModPow(x, q, p) != BigInteger.One)
+                throw new CryptoException("DiffieHellman public key is not in the prime-order subgroup.");
+        }
+
+        static readonly int[] SmallPrimes = new int[]
+        {
+            3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47,
+            53, 59, 61, 67, 71, 73, 79, 83, 89, 97,
+            101, 103, 107, 109, 113, 127, 131, 137, 139, 149,
+            151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199,
+            211, 223, 227, 229, 233, 239, 241, 251
+        };
+
+        static bool IsProbablePrime(BigInteger n)
+        {
+            if (n < 2)
+                return false;
+
+            if (n.IsEven)
+                return n == 2;
+
+            foreach (int prime in SmallPrimes)
+            {
+                if (n == prime)
+                    return true;
+
+                if ((n % prime) == 0)
+                    return false;
+            }
+
+            BigInteger d = n - 1;
+            int s = 0;
+
+            while (d.IsEven)
+            {
+                d >>= 1;
+                s++;
+            }
+
+            for (int round = 0; round < 32; round++)
+            {
+                BigInteger a = NextWitness(n);
+                BigInteger x = BigInteger.ModPow(a, d, n);
+
+                if ((x == BigInteger.One) || (x == (n - 1)))
+                    continue;
+
+                bool witnessPassed = false;
+
+                for (int r = 1; r < s; r++)
+                {
+                    x = BigInteger.ModPow(x, 2, n);
+
+                    if (x == (n - 1))
+                    {
+                        witnessPassed = true;
+                        break;
+                    }
+
+                    if (x == BigInteger.One)
+                        return false;
+                }
+
+                if (!witnessPassed)
+                    return false;
+            }
+
+            return true;
+        }
+
+        static BigInteger NextWitness(BigInteger n)
+        {
+            BigInteger range = n - 3;
+            int byteLength = range.GetByteCount(true);
+            int excessBits = (byteLength * 8) - (int)range.GetBitLength();
+            byte[] buffer = new byte[byteLength];
+
+            while (true)
+            {
+                RandomNumberGenerator.Fill(buffer);
+
+                if (excessBits > 0)
+                    buffer[0] &= (byte)(0xFF >> excessBits);
+
+                BigInteger candidate = new BigInteger(buffer, true, true);
+                if (candidate < range)
+                    return candidate + 2;
+            }
         }
 
         #endregion

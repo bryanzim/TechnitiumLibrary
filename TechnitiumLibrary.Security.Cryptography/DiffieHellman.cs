@@ -56,7 +56,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             _keySize = publicKey.KeySize;
             _p = publicKey.P;
             _g = publicKey.G;
-            DiffieHellmanPublicKey.EnsureStrongCustomModulus(_keySize, _p);
+            DiffieHellmanPublicKey.EnsureStrongCustomModulus(_keySize, _p, _g);
             _privateKey = GeneratePrivateKey(_p);
         }
 
