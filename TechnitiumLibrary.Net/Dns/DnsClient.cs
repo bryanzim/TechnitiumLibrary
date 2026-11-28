@@ -2922,22 +2922,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         //validate if DS records are really missing
                                         DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, question.Name, DnsResourceRecordType.DS, context);
-                                        switch (proofOfNonExistence)
-                                        {
-                                            case DnssecProofOfNonExistence.InsecureDelegation:
-                                            case DnssecProofOfNonExistence.OptOut:
-                                            case DnssecProofOfNonExistence.NoData:
-                                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                                //proved that DS is missing and the zone is unsigned
-                                                //mark NS records as Insecure as a signal to identify the unsigned zone cut
-                                                foreach (DnsResourceRecord record in response.Authority)
-                                                {
-                                                    if (record.Type == DnsResourceRecordType.NS)
-                                                        record.SetDnssecStatus(DnssecStatus.Insecure, true);
-                                                }
-
-                                                break;
-                                        }
+                                        ApplyReferralDsProof(response, question.Name, proofOfNonExistence);
                                     }
                                     break;
 
@@ -3012,6 +2997,34 @@ namespace TechnitiumLibrary.Net.Dns
                     //Opt-Out is not accepted here: it does not prove the expanded name is absent.
                     response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (Wildcard) for " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString());
                     throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (Wildcard) for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
+        //A plain NoData DS proof means the name is not a cut — a referral claiming otherwise is Bogus.
+        internal static void ApplyReferralDsProof(DnsDatagram response, string qname, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.InsecureDelegation:
+                case DnssecProofOfNonExistence.OptOut:
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    //proved that DS is missing and the zone is unsigned
+                    //mark NS records as Insecure as a signal to identify the unsigned zone cut
+                    foreach (DnsResourceRecord record in response.Authority)
+                    {
+                        if (record.Type == DnsResourceRecordType.NS)
+                            record.SetDnssecStatus(DnssecStatus.Insecure, true);
+                    }
+                    break;
+
+                case DnssecProofOfNonExistence.NoData:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Referral DS proof lacks the NS bit for " + qname);
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as a referral DS NoData proof does not show an NS bit for owner name: " + qname, response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing insecure-delegation proof for " + qname);
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove an insecure delegation for owner name: " + qname, response);
             }
         }
 
