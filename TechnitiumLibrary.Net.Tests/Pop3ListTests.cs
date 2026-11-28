@@ -1,6 +1,8 @@
+using System;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Mail;
@@ -156,6 +158,81 @@ namespace TechnitiumLibrary.Net.Tests
                 }
 
                 Assert.Equal("USER user\nPASS p\u00E9", await server);
+            }
+        }
+
+        [Theory]
+        [InlineData("+OK POP3 ready <123.456@host>", "<123.456@host>")]
+        [InlineData("+OK POP3 ready <123.456@host> extra > text", "<123.456@host>")]
+        [InlineData("+OK <first> <second>", "<first>")]
+        [InlineData("+OK > before <ts@host> after", "<ts@host>")]
+        [InlineData("+OK <>", "<>")]
+        [InlineData("+OK POP3 ready", null)]
+        [InlineData("+OK <unterminated", null)]
+        [InlineData("+OK only > here", null)]
+        [InlineData("", null)]
+        [InlineData(null, null)]
+        public void ApopTimestampIsTheFirstBracketPair(string banner, string timestamp)
+        {
+            Assert.Equal(timestamp, Pop3Client.ExtractApopTimestamp(banner));
+        }
+
+        [Fact]
+        public async Task ConnectRejectsApopWhenTheGreetingHasNoTimestamp()
+        {
+            using (TcpListener listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                Task server = Task.Run(async () =>
+                {
+                    using (TcpClient client = await listener.AcceptTcpClientAsync())
+                    using (NetworkStream stream = client.GetStream())
+                    using (StreamWriter writer = new StreamWriter(stream, Encoding.ASCII) { AutoFlush = true })
+                    {
+                        await writer.WriteLineAsync("+OK POP3 ready");
+                    }
+                });
+
+                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", "secret", false, false, true))
+                {
+                    Pop3Exception ex = Assert.Throws<Pop3Exception>(() => pop.Connect());
+                    Assert.Equal("Server greeting did not include an APOP timestamp.", ex.Message);
+                }
+
+                await server;
+            }
+        }
+
+        [Fact]
+        public async Task ApopDigestUsesTheFirstTimestampPair()
+        {
+            string timestamp = "<ts@host>";
+            string password = "secret";
+            string digest = Convert.ToHexString(MD5.HashData(Encoding.Latin1.GetBytes(timestamp + password))).ToLowerInvariant();
+
+            using (TcpListener listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                Task<string> server = Task.Run(async () =>
+                {
+                    using (TcpClient client = await listener.AcceptTcpClientAsync())
+                    using (NetworkStream stream = client.GetStream())
+                    using (StreamWriter writer = new StreamWriter(stream, Encoding.Latin1) { AutoFlush = true })
+                    using (StreamReader reader = new StreamReader(stream, Encoding.Latin1))
+                    {
+                        await writer.WriteLineAsync("+OK ready <ts@host> trail>");
+                        string command = await reader.ReadLineAsync();
+                        await writer.WriteLineAsync("+OK");
+                        return command;
+                    }
+                });
+
+                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", password, false, false, true))
+                {
+                    pop.Connect();
+                }
+
+                Assert.Equal("APOP user " + digest, await server);
             }
         }
     }

@@ -159,13 +159,12 @@ namespace TechnitiumLibrary.Net.Mail
                     throw new Pop3Exception("No response from server.");
                 EnsurePop3Ok(response);
 
-                int i = response.IndexOf('<');
-                int j = response.LastIndexOf('>');
-                bool secureAuthAvailable = ((i > -1) && (j > i));
-
-                if (_preferSecureAuth && secureAuthAvailable)
+                if (_preferSecureAuth)
                 {
-                    string timestamp = response.Substring(i, j - i + 1);
+                    string timestamp = ExtractApopTimestamp(response);
+                    if (timestamp == null)
+                        throw new Pop3Exception("Server greeting did not include an APOP timestamp.");
+
                     string digest = Convert.ToHexString(MD5.HashData(Encoding.Latin1.GetBytes(timestamp + _password))).ToLowerInvariant();
 
                     writer.WriteLine("APOP " + _username + " " + digest);
@@ -374,6 +373,22 @@ namespace TechnitiumLibrary.Net.Mail
         static bool HasPop3LineBreak(string value)
         {
             return (value != null) && (value.IndexOfAny(new char[] { '\r', '\n' }) >= 0);
+        }
+
+        internal static string ExtractApopTimestamp(string banner)
+        {
+            if (string.IsNullOrEmpty(banner))
+                return null;
+
+            int start = banner.IndexOf('<');
+            if (start < 0)
+                return null;
+
+            int end = banner.IndexOf('>', start + 1);
+            if (end < 0)
+                return null;
+
+            return banner.Substring(start, end - start + 1);
         }
 
         internal static bool IsPop3Ok(string response)
