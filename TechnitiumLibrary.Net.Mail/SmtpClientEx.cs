@@ -27,6 +27,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
+using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Proxy;
 
@@ -47,6 +48,7 @@ namespace TechnitiumLibrary.Net.Mail
         string _host;
         int _port = 25;
         bool _ignoreCertificateErrors;
+        string _smtpTargetHost;
 
         TunnelProxy _tunnelProxy;
         bool _tunnelUsesSsl;
@@ -123,17 +125,17 @@ namespace TechnitiumLibrary.Net.Mail
 
                 bool currentTunnel = IsCurrentSmtpTunnel(smtpClient, sender);
 
-                switch (sslPolicyErrors)
-                {
-                    case SslPolicyErrors.None:
-                        return true;
+                if (AcceptSmtpCertificate(sslPolicyErrors, currentTunnel, smtpClient._smtpTargetHost, certificate))
+                    return true;
 
-                    case SslPolicyErrors.RemoteCertificateNameMismatch:
-                        return currentTunnel;
+                if (!currentTunnel || !_ignoreCertificateErrorsForProxy)
+                    return false;
 
-                    default:
-                        return _ignoreCertificateErrorsForProxy && currentTunnel;
-                }
+                // Chain errors stay optional. A certificate that does not name the SMTP host does not.
+                if ((sslPolicyErrors == SslPolicyErrors.None) || (sslPolicyErrors == SslPolicyErrors.RemoteCertificateNameMismatch))
+                    return false;
+
+                return CertificateMatchesHost(certificate, smtpClient._smtpTargetHost);
             }
 
             if (_existingServerCertificateValidationCallback != null)
@@ -151,6 +153,46 @@ namespace TechnitiumLibrary.Net.Mail
                 return false;
 
             return address.Equals(smtpClient._tunnelProxy.TunnelEndPoint.Address);
+        }
+
+        internal static bool AcceptSmtpCertificate(SslPolicyErrors errors, bool isTunnel, string targetHost, X509Certificate cert)
+        {
+            if (!isTunnel)
+                return errors == SslPolicyErrors.None;
+
+            if ((errors != SslPolicyErrors.None) && (errors != SslPolicyErrors.RemoteCertificateNameMismatch))
+                return false;
+
+            return CertificateMatchesHost(cert, targetHost);
+        }
+
+        static bool CertificateMatchesHost(X509Certificate cert, string targetHost)
+        {
+            if ((cert is null) || string.IsNullOrEmpty(targetHost))
+                return false;
+
+            X509Certificate2 certificate = cert as X509Certificate2;
+            bool owned = false;
+
+            if (certificate is null)
+            {
+                certificate = X509CertificateLoader.LoadCertificate(cert.GetRawCertData());
+                owned = true;
+            }
+
+            try
+            {
+                return certificate.MatchesHostname(targetHost);
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (owned)
+                    certificate.Dispose();
+            }
         }
 
         #endregion
@@ -345,6 +387,8 @@ namespace TechnitiumLibrary.Net.Mail
 
         async Task DeliverAsync(MailMessage message, string host, int port)
         {
+            _smtpTargetHost = host;
+
             if ((_proxy == null) && !_smtpOverTls)
             {
                 base.Host = host;
@@ -384,6 +428,12 @@ namespace TechnitiumLibrary.Net.Mail
                 _tunnelIgnoresCertificateErrors = ignoreCertificateErrors;
                 _tunnelProxyOwner = proxy;
             }
+
+            // SmtpClient connects to the tunnel address, so keep the SMTP hostname for the certificate check.
+            if (remoteEP is DomainEndPoint domainEndPoint)
+                _smtpTargetHost = domainEndPoint.Address;
+            else if (remoteEP is IPEndPoint ipEndPoint)
+                _smtpTargetHost = ipEndPoint.Address.ToString();
 
             base.Host = _tunnelProxy.TunnelEndPoint.Address.ToString();
             base.Port = _tunnelProxy.TunnelEndPoint.Port;
