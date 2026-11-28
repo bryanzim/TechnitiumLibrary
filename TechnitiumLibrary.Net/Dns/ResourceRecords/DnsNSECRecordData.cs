@@ -107,8 +107,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public static int CanonicalComparison(string domain1, string domain2)
         {
-            string[] labels1 = DnsDatagram.ToLowerInvariantAscii(domain1).Split('.');
-            string[] labels2 = DnsDatagram.ToLowerInvariantAscii(domain2).Split('.');
+            string[] labels1 = GetCanonicalLabels(domain1);
+            string[] labels2 = GetCanonicalLabels(domain2);
 
             int minLength = labels1.Length;
 
@@ -129,6 +129,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return 1;
 
             return 0;
+        }
+
+        static string[] GetCanonicalLabels(string domain)
+        {
+            if (string.IsNullOrEmpty(domain))
+                return [];
+
+            return DnsDatagram.ToLowerInvariantAscii(domain).Split('.');
         }
 
         public static int CanonicalComparison(byte[] x, byte[] y)

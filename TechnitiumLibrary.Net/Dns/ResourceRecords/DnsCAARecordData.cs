@@ -41,8 +41,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsCAARecordData(byte flags, string tag, string value)
         {
-            if (tag.Length < 1)
-                throw new InvalidDataException("CAA tag length must be at least 1.");
+            ValidateTag(tag);
 
             _flags = flags;
             _tag = tag.ToLowerInvariant();
@@ -80,7 +79,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     throw new DnsClientException("CAA tag must be US-ASCII.");
             }
 
-            _tag = Encoding.ASCII.GetString(tag).ToLowerInvariant();
+            string tagText = Encoding.ASCII.GetString(tag);
+            ValidateTag(tagText);
+
+            _tag = tagText.ToLowerInvariant();
             _value = Encoding.Latin1.GetString(s.ReadExactly(_rdLength - tagLength - 2));
         }
 
@@ -90,6 +92,42 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             s.WriteByte(Convert.ToByte(_tag.Length));
             s.Write(Encoding.ASCII.GetBytes(_tag));
             s.Write(GetCharacterStringOctets(_value));
+        }
+
+        static void ValidateTag(string tag)
+        {
+            if ((tag is null) || (tag.Length < 1))
+                throw new InvalidDataException("CAA tag length must be at least 1.");
+
+            bool hasLetter = false;
+
+            for (int i = 0; i < tag.Length; i++)
+            {
+                char c = tag[i];
+
+                if ((c >= 'a') && (c <= 'z'))
+                {
+                    hasLetter = true;
+                    continue;
+                }
+
+                if ((c >= 'A') && (c <= 'Z'))
+                {
+                    hasLetter = true;
+                    continue;
+                }
+
+                if ((c >= '0') && (c <= '9'))
+                    continue;
+
+                if (c == '-')
+                    continue;
+
+                throw new DnsClientException("CAA tag must contain only ASCII letters, digits, and hyphens.");
+            }
+
+            if (!hasLetter)
+                throw new DnsClientException("CAA tag must contain at least one ASCII letter.");
         }
 
         static byte[] GetCharacterStringOctets(string value)

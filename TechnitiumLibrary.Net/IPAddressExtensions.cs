@@ -159,6 +159,7 @@ namespace TechnitiumLibrary.Net
                             throw new InvalidOperationException();
 
                         Span<byte> networkAddress = stackalloc byte[4];
+                        networkAddress.Clear();
                         int copyBytes = prefixLength / 8;
                         int balanceBits = prefixLength - (copyBytes * 8);
 
@@ -183,6 +184,7 @@ namespace TechnitiumLibrary.Net
                             throw new InvalidOperationException();
 
                         Span<byte> networkAddress = stackalloc byte[16];
+                        networkAddress.Clear();
                         int copyBytes = prefixLength / 8;
                         int balanceBits = prefixLength - (copyBytes * 8);
 

@@ -254,7 +254,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 {
                     case IanaAddressFamily.IPv4:
                         {
+                            if (_prefix > 32)
+                                throw new DnsClientException("APL IPv4 prefix length cannot exceed 32.");
+
+                            if (_afdPart.Length > 4)
+                                throw new DnsClientException("APL IPv4 address family dependent part cannot exceed 4 octets.");
+
                             Span<byte> buffer = stackalloc byte[4];
+                            buffer.Clear();
                             _afdPart.CopyTo(buffer);
                             _networkAddress = new NetworkAddress(new IPAddress(buffer), _prefix);
                         }
@@ -262,7 +269,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                     case IanaAddressFamily.IPv6:
                         {
+                            if (_prefix > 128)
+                                throw new DnsClientException("APL IPv6 prefix length cannot exceed 128.");
+
+                            if (_afdPart.Length > 16)
+                                throw new DnsClientException("APL IPv6 address family dependent part cannot exceed 16 octets.");
+
                             Span<byte> buffer = stackalloc byte[16];
+                            buffer.Clear();
                             _afdPart.CopyTo(buffer);
                             _networkAddress = new NetworkAddress(new IPAddress(buffer), _prefix);
                         }

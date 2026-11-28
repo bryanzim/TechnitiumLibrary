@@ -400,6 +400,7 @@ namespace TechnitiumLibrary.Net.Dns
         internal static ulong ReadUInt48NetworkOrder(Stream s)
         {
             Span<byte> b = stackalloc byte[8];
+            b.Clear();
             s.ReadExactly(b.Slice(2, 6));
             return BinaryPrimitives.ReadUInt64BigEndian(b);
         }

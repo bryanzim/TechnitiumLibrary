@@ -50,10 +50,22 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
             switch (address.AddressFamily)
             {
                 case AddressFamily.InterNetwork:
+                    if (sourcePrefixLength > 32)
+                        throw new ArgumentOutOfRangeException(nameof(sourcePrefixLength));
+
+                    if (scopePrefixLength > 32)
+                        throw new ArgumentOutOfRangeException(nameof(scopePrefixLength));
+
                     _family = EDnsClientSubnetAddressFamily.IPv4;
                     break;
 
                 case AddressFamily.InterNetworkV6:
+                    if (sourcePrefixLength > 128)
+                        throw new ArgumentOutOfRangeException(nameof(sourcePrefixLength));
+
+                    if (scopePrefixLength > 128)
+                        throw new ArgumentOutOfRangeException(nameof(scopePrefixLength));
+
                     _family = EDnsClientSubnetAddressFamily.IPv6;
                     break;
 
@@ -112,6 +124,12 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
             {
                 case EDnsClientSubnetAddressFamily.IPv4:
                     {
+                        if (_sourcePrefixLength > 32)
+                            throw new DnsClientException("EDNS Client Subnet IPv4 source prefix length cannot exceed 32.");
+
+                        if (_scopePrefixLength > 32)
+                            throw new DnsClientException("EDNS Client Subnet IPv4 scope prefix length cannot exceed 32.");
+
                         Span<byte> buffer = stackalloc byte[4];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
@@ -122,6 +140,12 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
                 case EDnsClientSubnetAddressFamily.IPv6:
                     {
+                        if (_sourcePrefixLength > 128)
+                            throw new DnsClientException("EDNS Client Subnet IPv6 source prefix length cannot exceed 128.");
+
+                        if (_scopePrefixLength > 128)
+                            throw new DnsClientException("EDNS Client Subnet IPv6 scope prefix length cannot exceed 128.");
+
                         Span<byte> buffer = stackalloc byte[16];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
@@ -247,7 +271,16 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
         { get { return _address; } }
 
         public override int UncompressedLength
-        { get { return 2 + 1 + 1 + (_family == EDnsClientSubnetAddressFamily.IPv4 ? 4 : 16); } }
+        {
+            get
+            {
+                int count = _sourcePrefixLength / 8;
+                if ((count * 8) < _sourcePrefixLength)
+                    count++;
+
+                return 2 + 1 + 1 + count;
+            }
+        }
 
         public bool AdvancedForwardingClientSubnet { get; set; }
 
