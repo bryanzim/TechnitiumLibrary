@@ -495,20 +495,29 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public byte[] GetHash(string hashAlgorithm)
         {
-            if (hashAlgorithm == _lastHashAlgo)
-                return _lastHash;
+            if ((hashAlgorithm == _lastHashAlgo) && (_lastHash != null))
+                return CopyBuffer(_lastHash);
 
             using (MemoryStream mS = new MemoryStream())
             {
                 WriteCertificateTo(mS);
                 mS.Position = 0;
 
-                _lastHashAlgo = hashAlgorithm;
+                byte[] hashBytes;
                 using (HashAlgorithm hash = HashAlgorithms.Create(hashAlgorithm))
-                    _lastHash = hash.ComputeHash(mS);
+                    hashBytes = CopyBuffer(hash.ComputeHash(mS));
 
-                return _lastHash;
+                _lastHash = hashBytes;
+                _lastHashAlgo = hashAlgorithm;
+                return CopyBuffer(hashBytes);
             }
+        }
+
+        static byte[] CopyBuffer(byte[] buffer)
+        {
+            byte[] copy = new byte[buffer.Length];
+            Buffer.BlockCopy(buffer, 0, copy, 0, copy.Length);
+            return copy;
         }
 
         public void WriteTo(Stream s)
