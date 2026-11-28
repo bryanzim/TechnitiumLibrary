@@ -323,14 +323,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             string strSignatureExpiration = await zoneFile.PopItemAsync();
             uint signatureExpiration;
             if (strSignatureExpiration.Length == 14)
-                signatureExpiration = Convert.ToUInt32((DateTime.ParseExact(strSignatureExpiration, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
+                signatureExpiration = unchecked((uint)(long)(DateTime.ParseExact(strSignatureExpiration, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
             else
                 signatureExpiration = uint.Parse(strSignatureExpiration);
 
             string strSignatureInception = await zoneFile.PopItemAsync();
             uint signatureInception;
             if (strSignatureInception.Length == 14)
-                signatureInception = Convert.ToUInt32((DateTime.ParseExact(strSignatureInception, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
+                signatureInception = unchecked((uint)(long)(DateTime.ParseExact(strSignatureInception, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
             else
                 signatureInception = uint.Parse(strSignatureInception);
 
@@ -379,7 +379,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return false;
             }
 
-            uint utc = Convert.ToUInt32((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds % uint.MaxValue);
+            // RRSIG times are uint32 and compared with serial arithmetic, so wall-clock seconds truncate modulo 2^32.
+            uint utc = unchecked((uint)(long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
 
             //The validator's notion of the current time MUST be less than or equal to the time listed in the RRSIG RR's Expiration field.
             if (DnsSOARecordData.IsZoneUpdateAvailable(_signatureExpiration, utc)) //using Serial number arithmetic

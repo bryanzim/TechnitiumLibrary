@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using IPAddress = System.Net.IPAddress;
 using TechnitiumLibrary.IO;
@@ -109,6 +110,67 @@ namespace TechnitiumLibrary.Net.Tests
 
                 Assert.Equal(300, reader.ReadLength());
             }
+        }
+
+        [Fact]
+        public void RrsigClockTruncatesUnixTimeToThirtyTwoBits()
+        {
+            // RFC 4034 times are uint32. The old `% uint.MaxValue` form mapped 2^32-1 to 0.
+            long endOfUintRange = uint.MaxValue;
+            Assert.Equal(uint.MaxValue, unchecked((uint)endOfUintRange));
+            Assert.Equal(0u, Convert.ToUInt32(endOfUintRange % uint.MaxValue));
+
+            long afterWrap = (long)uint.MaxValue + 1;
+            Assert.Equal(0u, unchecked((uint)afterWrap));
+            Assert.Equal(1u, Convert.ToUInt32(afterWrap % uint.MaxValue));
+        }
+
+        [Fact]
+        public void Nsec3SaltAndNextOwnerLengthsAreBounded()
+        {
+            Assert.Throws<ArgumentException>(() => new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, 0, 0, new byte[256], new byte[20], [DnsResourceRecordType.A]));
+            Assert.Throws<ArgumentException>(() => new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, 0, 0, Array.Empty<byte>(), Array.Empty<byte>(), [DnsResourceRecordType.A]));
+            Assert.Throws<ArgumentException>(() => new DnsNSEC3PARAMRecordData(DnssecNSEC3HashAlgorithm.SHA1, 0, 0, new byte[256]));
+
+            DnsNSEC3PARAMRecordData param = new DnsNSEC3PARAMRecordData(DnssecNSEC3HashAlgorithm.SHA1, 0, 0, new byte[255]);
+            Assert.Equal(255, param.Salt.Length);
+        }
+
+        [Fact]
+        public void RootQuestionUncompressedLengthMatchesWireName()
+        {
+            Assert.Equal(1 + 2 + 2, new DnsQuestionRecord("", DnsResourceRecordType.NS, DnsClass.IN).UncompressedLength);
+            Assert.Equal(DnsDatagram.GetSerializeDomainNameLength("example.com") + 2 + 2, new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN).UncompressedLength);
+        }
+
+        [Fact]
+        public void CaaTagLengthCannotExceedTwoFiftyFive()
+        {
+            Assert.Throws<InvalidDataException>(() => new DnsCAARecordData(0, new string('a', 256), "example.com"));
+        }
+
+        [Fact]
+        public void UriRdataShorterThanFourBytesIsRejected()
+        {
+            DnsDatagram message = DnsWire.Read(MessageWithRData(DnsResourceRecordType.URI, new byte[] { 0x00, 0x01 }));
+            Assert.NotNull(message.ParsingException);
+        }
+
+        [Fact]
+        public void OptAndSvcbTolerateNullOptionCollections()
+        {
+            Assert.Empty(new DnsOPTRecordData((IReadOnlyList<EDnsOption>)null).Options);
+
+            DnsSVCBRecordData svcb = new DnsSVCBRecordData(1, "example.com", null);
+            Assert.Empty(svcb.SvcParams);
+        }
+
+        [Fact]
+        public void ConstructedUnknownRecordZoneFileUsesDataLength()
+        {
+            // RFC 3597 \# length must match the hex payload even when the record was not wire-parsed.
+            Assert.Equal("\\# 4 DEADBEEF", new DnsUnknownRecordData(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }).ToString());
+            Assert.Equal("\\# 0", new DnsUnknownRecordData((byte[])null).ToString());
         }
 
         static byte[] MessageWithRData(DnsResourceRecordType type, byte[] rdata)

@@ -44,7 +44,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsOPTRecordData(IReadOnlyList<EDnsOption> options)
         {
-            _options = options;
+            _options = options ?? Array.Empty<EDnsOption>();
         }
 
         public DnsOPTRecordData(Stream s)

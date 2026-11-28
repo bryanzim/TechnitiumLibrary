@@ -38,7 +38,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsUnknownRecordData(byte[] data)
         {
-            _data = data;
+            _data = data ?? Array.Empty<byte>();
         }
 
         public DnsUnknownRecordData(Stream s)
@@ -77,7 +77,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal override string ToZoneFileEntry(string originDomain = null)
         {
-            return "\\# " + _rdLength + (_data.Length > 0 ? " " + Convert.ToHexString(_data) : "");
+            // RFC 3597: length is the RDATA octet count. Prefer _data.Length so
+            // constructed records (where _rdLength stays 0) still serialize correctly.
+            return "\\# " + _data.Length + (_data.Length > 0 ? " " + Convert.ToHexString(_data) : "");
         }
 
         #endregion

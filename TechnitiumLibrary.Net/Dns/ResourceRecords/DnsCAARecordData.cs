@@ -41,6 +41,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsCAARecordData(byte flags, string tag, string value)
         {
+            ArgumentNullException.ThrowIfNull(value);
             ValidateTag(tag);
 
             _flags = flags;
@@ -98,6 +99,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             if ((tag is null) || (tag.Length < 1))
                 throw new InvalidDataException("CAA tag length must be at least 1.");
+
+            if (tag.Length > 255)
+                throw new InvalidDataException("CAA tag length cannot exceed 255.");
 
             bool hasLetter = false;
 

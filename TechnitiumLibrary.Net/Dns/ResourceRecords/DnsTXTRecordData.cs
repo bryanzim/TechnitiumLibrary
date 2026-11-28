@@ -41,6 +41,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsTXTRecordData(IReadOnlyList<ArraySegment<byte>> characterStrings)
         {
+            ArgumentNullException.ThrowIfNull(characterStrings);
+
             foreach (ArraySegment<byte> characterString in characterStrings)
             {
                 if (characterString.Count > 255)
@@ -54,6 +56,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsTXTRecordData(IReadOnlyList<string> characterStrings)
         {
+            ArgumentNullException.ThrowIfNull(characterStrings);
+
             List<ArraySegment<byte>> cs = new List<ArraySegment<byte>>(characterStrings.Count);
 
             foreach (string characterString in characterStrings)

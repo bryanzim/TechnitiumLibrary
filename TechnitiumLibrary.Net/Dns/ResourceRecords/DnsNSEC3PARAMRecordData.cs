@@ -43,6 +43,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsNSEC3PARAMRecordData(DnssecNSEC3HashAlgorithm hashAlgorithm, DnssecNSEC3Flags flags, ushort iterations, byte[] salt)
         {
+            if (salt is null)
+                throw new ArgumentNullException(nameof(salt));
+
+            if (salt.Length > 255)
+                throw new ArgumentException("NSEC3PARAM salt length cannot exceed 255 octets.", nameof(salt));
+
             _hashAlgorithm = hashAlgorithm;
             _flags = flags;
             _iterations = iterations;

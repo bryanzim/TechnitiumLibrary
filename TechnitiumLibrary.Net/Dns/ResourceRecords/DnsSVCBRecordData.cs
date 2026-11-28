@@ -67,9 +67,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsSVCBRecordData(ushort svcPriority, string targetName, IReadOnlyDictionary<DnsSvcParamKey, DnsSvcParamValue> svcParams)
         {
+            ArgumentNullException.ThrowIfNull(targetName);
+
             _svcPriority = svcPriority;
             _targetName = targetName;
-            _svcParams = svcParams;
+            _svcParams = svcParams ?? new Dictionary<DnsSvcParamKey, DnsSvcParamValue>();
         }
 
         public DnsSVCBRecordData(Stream s)

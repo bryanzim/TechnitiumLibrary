@@ -69,6 +69,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm hashAlgorithm, DnssecNSEC3Flags flags, ushort iterations, byte[] salt, byte[] nextHashedOwnerName, IReadOnlyList<DnsResourceRecordType> types)
         {
+            if (salt is null)
+                throw new ArgumentNullException(nameof(salt));
+
+            if (salt.Length > 255)
+                throw new ArgumentException("NSEC3 salt length cannot exceed 255 octets.", nameof(salt));
+
+            if (nextHashedOwnerName is null)
+                throw new ArgumentNullException(nameof(nextHashedOwnerName));
+
+            if ((nextHashedOwnerName.Length < 1) || (nextHashedOwnerName.Length > 255))
+                throw new ArgumentException("NSEC3 next hashed owner name length must be between 1 and 255 octets.", nameof(nextHashedOwnerName));
+
             _hashAlgorithm = hashAlgorithm;
             _flags = flags;
             _iterations = iterations;

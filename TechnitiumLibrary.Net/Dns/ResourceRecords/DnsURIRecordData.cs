@@ -58,6 +58,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 4)
+                throw new InvalidDataException("URI RDATA must be at least 4 bytes.");
+
             _priority = DnsDatagram.ReadUInt16NetworkOrder(s);
             _weight = DnsDatagram.ReadUInt16NetworkOrder(s);
             _target = Encoding.UTF8.GetString(s.ReadExactly(_rdLength - 4));
