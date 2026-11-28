@@ -43,5 +43,127 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(new byte[] { 7, 6, 5 }, rest);
             Assert.Equal(0, pipe.Stream2.Read(rest, 0, 3));
         }
+
+        [Fact]
+        public void DisposeStillFlushesBufferedBytes()
+        {
+            FlushProbeStream probe = new FlushProbeStream();
+
+            using (WriteBufferedStream stream = new WriteBufferedStream(probe, 16))
+            {
+                stream.Write(new byte[] { 4, 5, 6 }, 0, 3);
+            }
+
+            Assert.Equal(new byte[] { 4, 5, 6 }, probe.Written);
+            Assert.True(probe.Disposed);
+        }
+
+        [Fact]
+        public void DisposeSurfacesFlushFailure()
+        {
+            FlushProbeStream probe = new FlushProbeStream();
+            probe.ThrowOnFlush = true;
+            WriteBufferedStream stream = new WriteBufferedStream(probe, 8);
+            stream.Write(new byte[] { 1, 2, 3 }, 0, 3);
+
+            IOException ex = Assert.Throws<IOException>(() => stream.Dispose());
+
+            Assert.Equal("flush failed", ex.Message);
+            Assert.Equal(new byte[] { 1, 2, 3 }, probe.Written);
+            Assert.True(probe.Disposed);
+            stream.Dispose();
+        }
+
+        [Fact]
+        public void DisposeKeepsTheFlushFailureWhenTheBaseStreamAlsoFails()
+        {
+            FlushProbeStream probe = new FlushProbeStream();
+            probe.ThrowOnFlush = true;
+            probe.ThrowOnDispose = true;
+            WriteBufferedStream stream = new WriteBufferedStream(probe, 8);
+            stream.Write(new byte[] { 9 }, 0, 1);
+
+            IOException ex = Assert.Throws<IOException>(() => stream.Dispose());
+
+            Assert.Equal("flush failed", ex.Message);
+            Assert.True(probe.Disposed);
+        }
+
+        [Fact]
+        public void ConstructorRejectsANonPositiveBufferSize()
+        {
+            using (MemoryStream baseStream = new MemoryStream())
+            {
+                ArgumentOutOfRangeException zero = Assert.Throws<ArgumentOutOfRangeException>(() => new WriteBufferedStream(baseStream, 0));
+                ArgumentOutOfRangeException negative = Assert.Throws<ArgumentOutOfRangeException>(() => new WriteBufferedStream(baseStream, -1));
+
+                Assert.Equal("bufferSize", zero.ParamName);
+                Assert.Equal("bufferSize", negative.ParamName);
+            }
+        }
+
+        sealed class FlushProbeStream : Stream
+        {
+            readonly MemoryStream _written = new MemoryStream();
+
+            public bool ThrowOnFlush;
+            public bool ThrowOnDispose;
+            public bool Disposed;
+
+            public byte[] Written
+            { get { return _written.ToArray(); } }
+
+            public override bool CanRead
+            { get { return false; } }
+
+            public override bool CanSeek
+            { get { return false; } }
+
+            public override bool CanWrite
+            { get { return true; } }
+
+            public override long Length
+            { get { return _written.Length; } }
+
+            public override long Position
+            {
+                get { return _written.Position; }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override void Flush()
+            {
+                if (ThrowOnFlush)
+                    throw new IOException("flush failed");
+            }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                _written.Write(buffer, offset, count);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Disposed = true;
+
+                if (ThrowOnDispose)
+                    throw new IOException("dispose failed");
+            }
+        }
     }
 }

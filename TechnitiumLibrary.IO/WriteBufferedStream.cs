@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -41,6 +42,8 @@ namespace TechnitiumLibrary.IO
             if (!baseStream.CanWrite)
                 throw new NotSupportedException("baseStream is not writeable.");
 
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bufferSize);
+
             _baseStream = baseStream;
             _writeBuffer = new byte[bufferSize];
         }
@@ -56,21 +59,42 @@ namespace TechnitiumLibrary.IO
             if (_disposed)
                 return;
 
-            if (disposing)
-            {
-                try
-                {
-                    Flush();
-                }
-                catch
-                { }
+            Exception? flushFailure = null;
 
-                _baseStream?.Dispose();
+            try
+            {
+                if (disposing)
+                {
+                    try
+                    {
+                        Flush();
+                    }
+                    catch (Exception ex)
+                    {
+                        flushFailure = ex;
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            _baseStream?.Dispose();
+                        }
+                        catch (Exception ex)
+                        {
+                            if (flushFailure == null)
+                                flushFailure = ex;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _disposed = true;
+                base.Dispose(disposing);
             }
 
-            _disposed = true;
-
-            base.Dispose(disposing);
+            if (flushFailure != null)
+                ExceptionDispatchInfo.Throw(flushFailure);
         }
 
         #endregion
