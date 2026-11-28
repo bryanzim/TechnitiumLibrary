@@ -173,16 +173,26 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         private static bool IsValid(Certificate certToCheck, DateTime revokedOnUTC, byte[] signature, string hashAlgo, byte version)
         {
-            Certificate signingCert;
-
-            if (certToCheck.Type == CertificateType.RootCA)
-                signingCert = certToCheck;
-            else if (certToCheck.IssuerSignature == null)
-                throw new InvalidCertificateException("Certificate is not signed.");
-            else
-                signingCert = certToCheck.IssuerSignature.SigningCertificate;
+            Certificate signingCert = GetSigningCertificate(certToCheck);
 
             return AsymmetricCryptoKey.Verify(GetHash(version, hashAlgo, certToCheck.SerialNumber, revokedOnUTC), signature, hashAlgo, signingCert);
+        }
+
+        static Certificate GetSigningCertificate(Certificate certToCheck)
+        {
+            if (certToCheck.IssuerSignature == null)
+                throw new InvalidCertificateException("Certificate is not signed.");
+
+            Certificate signingCert = certToCheck.IssuerSignature.SigningCertificate;
+            if (signingCert != null)
+                return signingCert;
+
+            // A self-signed certificate has no embedded issuer. Its own key is the revocation signer.
+            // Any other certificate with a missing issuer fails closed instead of dereferencing a null signer.
+            if (certToCheck.IssuerSignature.Verify(certToCheck.GetHash(certToCheck.IssuerSignature.HashAlgorithm), certToCheck))
+                return certToCheck;
+
+            throw new InvalidCertificateException("Certificate is missing a signing certificate.");
         }
 
         private static byte[] GetHash(byte version, string hashAlgorithm, string serialNumber, DateTime revokedOnUTC)

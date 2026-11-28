@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,6 +87,56 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void IsValidRejectsANullSigningCertificateThatIsNotSelfSigned()
+        {
+            using (AsymmetricCryptoKey userKey = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            using (AsymmetricCryptoKey otherKey = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            {
+                Certificate user = CreateCertificate(CertificateType.User, "user-null-signer", userKey);
+                RevocationCertificate revocation = new RevocationCertificate(user, "SHA256", userKey);
+                Signature foreign = new Signature(user.GetHash("SHA256"), "SHA256", null, otherKey);
+                typeof(Certificate).GetField("_issuerSignature", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(user, foreign);
+
+                Assert.Null(user.IssuerSignature.SigningCertificate);
+                InvalidCertificateException error = Assert.Throws<InvalidCertificateException>(() => revocation.IsValid(user));
+                Assert.Contains("signing certificate", error.Message);
+            }
+        }
+
+        [Fact]
+        public void IsValidVerifiesASelfSignedCertificateWithItsOwnKey()
+        {
+            using (AsymmetricCryptoKey key = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            using (AsymmetricCryptoKey otherKey = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            {
+                Certificate root = CreateCertificate(CertificateType.RootCA, "root-self", key);
+                root.SelfSign("SHA256", key, null);
+                Assert.Null(root.IssuerSignature.SigningCertificate);
+                Assert.True(new RevocationCertificate(root, "SHA256", key).IsValid(root));
+                Assert.False(new RevocationCertificate(root, "SHA256", otherKey).IsValid(root));
+
+                Certificate user = CreateCertificate(CertificateType.User, "user-self", key);
+                user.SelfSign("SHA256", key, null);
+                Assert.Null(user.IssuerSignature.SigningCertificate);
+                Assert.True(new RevocationCertificate(user, "SHA256", key).IsValid(user));
+                Assert.False(new RevocationCertificate(user, "SHA256", otherKey).IsValid(user));
+            }
+        }
+
+        [Fact]
+        public void IsValidRejectsAnUnsignedRoot()
+        {
+            using (AsymmetricCryptoKey key = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+            {
+                Certificate root = CreateCertificate(CertificateType.RootCA, "root-unsigned", key);
+                RevocationCertificate revocation = new RevocationCertificate(root, "SHA256", key);
+
+                Assert.Null(root.IssuerSignature);
+                Assert.Throws<InvalidCertificateException>(() => revocation.IsValid(root));
+            }
+        }
+
+        [Fact]
         public void Version1WritePreservesTheBinaryTimestamp()
         {
             DateTime revoked = new DateTime(2024, 3, 4, 5, 6, 7, DateTimeKind.Utc).AddTicks(1234567);
@@ -146,6 +197,19 @@ namespace TechnitiumLibrary.Net.Tests
                 Assert.Equal(0, revocation.RevokedOnUTC.Millisecond);
                 Assert.Equal(DateTimeKind.Utc, revocation.RevokedOnUTC.Kind);
             }
+        }
+
+        static Certificate CreateCertificate(CertificateType type, string serialNumber, AsymmetricCryptoKey key)
+        {
+            return new Certificate(
+                type,
+                serialNumber,
+                new CertificateProfile("Revocation Test"),
+                type == CertificateType.RootCA ? CertificateCapability.SignCACertificate : CertificateCapability.UserAuthentication,
+                new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+                AsymmetricEncryptionAlgorithm.RSA,
+                key.GetPublicKey());
         }
 
         static byte[] WriteRevocation(RevocationCertificate revocation)
