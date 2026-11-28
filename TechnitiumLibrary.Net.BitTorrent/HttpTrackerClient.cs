@@ -39,8 +39,11 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         #region private
 
-        private static void ParseCompactPeersIPv4(byte[] data, List<IPEndPoint> peers)
+        internal static void ParseCompactPeersIPv4(byte[] data, List<IPEndPoint> peers)
         {
+            if ((data == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[4];
             byte[] portBuffer = new byte[2];
 
@@ -50,22 +53,15 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(data, i + 4, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "0.0.0.0":
-                    case "127.0.0.1":
-                        break;
-
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
-                }
+                AddCompactPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
             }
         }
 
-        private static void ParseCompactPeersIPv6(byte[] data, List<IPEndPoint> peers)
+        internal static void ParseCompactPeersIPv6(byte[] data, List<IPEndPoint> peers)
         {
+            if ((data == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[16];
             byte[] portBuffer = new byte[2];
 
@@ -75,18 +71,84 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(data, i + 16, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "::":
-                    case "::1":
-                        break;
+                AddCompactPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
+            }
+        }
 
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
+        internal static bool TryAddPeer(string ip, long port, List<IPEndPoint> peers)
+        {
+            if ((peers == null) || (ip == null) || (port < 1) || (port > 65535))
+                return false;
+
+            if (!IPAddress.TryParse(ip, out IPAddress address))
+                return false;
+
+            if (IsDiscardedPeerAddress(address))
+                return false;
+
+            peers.Add(new IPEndPoint(address, (int)port));
+            return true;
+        }
+
+        internal static void AddDictionaryPeers(List<Bencoding> peerList, List<IPEndPoint> peers)
+        {
+            if ((peerList == null) || (peers == null))
+                return;
+
+            foreach (Bencoding peerObj in peerList)
+            {
+                try
+                {
+                    if ((peerObj == null) || (peerObj.Type != BencodingType.Dictionary))
+                        continue;
+
+                    Dictionary<string, Bencoding> peer = peerObj.ValueDictionary;
+                    if (peer == null)
+                        continue;
+
+                    if (!peer.TryGetValue("ip", out Bencoding ip) || (ip == null) || (ip.Type != BencodingType.String))
+                        continue;
+
+                    if (!peer.TryGetValue("port", out Bencoding port) || (port == null) || (port.Type != BencodingType.Integer))
+                        continue;
+
+                    TryAddPeer(ip.ValueString, port.ValueInteger, peers);
+                }
+                catch
+                {
+                    continue;
                 }
             }
+        }
+
+        static void AddCompactPeer(IPAddress address, int port, List<IPEndPoint> peers)
+        {
+            if (IsDiscardedPeerAddress(address))
+                return;
+
+            peers.Add(new IPEndPoint(address, port));
+        }
+
+        static bool IsDiscardedPeerAddress(IPAddress address)
+        {
+            if (address == null)
+                return true;
+
+            // IsLoopback rejects ::ffff:127.0.0.1 but not the rest of the mapped 127/8 range.
+            if (address.IsIPv4MappedToIPv6)
+                return IsDiscardedPeerAddress(address.MapToIPv4());
+
+            if (IPAddress.IsLoopback(address))
+                return true;
+
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+                return true;
+
+            byte[] bytes = address.GetAddressBytes();
+            if ((bytes.Length == 4) && (bytes[0] == 127))
+                return true;
+
+            return false;
         }
 
         #endregion
@@ -182,12 +244,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                                         break;
 
                                     case BencodingType.List:
-                                        foreach (var peerObj in item.Value.ValueList)
-                                        {
-                                            var peer = peerObj.ValueDictionary;
-
-                                            _peers.Add(new IPEndPoint(IPAddress.Parse(peer["ip"].ValueString), Convert.ToInt32(peer["port"].ValueInteger)));
-                                        }
+                                        AddDictionaryPeers(item.Value.ValueList, _peers);
                                         break;
                                 }
                                 break;
