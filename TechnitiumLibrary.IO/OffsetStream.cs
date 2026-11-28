@@ -41,6 +41,9 @@ namespace TechnitiumLibrary.IO
 
         public OffsetStream(Stream stream, long offset = 0, long length = 0, bool readOnly = false, bool ownsStream = false)
         {
+            if ((offset != 0) && ((stream == null) || !stream.CanSeek))
+                throw new ArgumentException("A non-zero offset requires a seekable base stream.", nameof(offset));
+
             _stream = stream;
             _offset = offset;
             _length = length;
