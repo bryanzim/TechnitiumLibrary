@@ -197,16 +197,25 @@ namespace TechnitiumLibrary.Net.BitTorrent
             throw new TrackerClientException(message);
         }
 
-        static bool AnnouncePeersAreIPv6(Socket udpSocket, SocksProxyUdpAssociateHandler proxyHandler)
+        internal static int ClampInterval(int interval)
         {
-            if (proxyHandler != null)
-                return (proxyHandler.LastRemoteEndPoint is IPEndPoint trackerEndPoint) && (trackerEndPoint.AddressFamily == AddressFamily.InterNetworkV6);
+            if (interval < 1)
+                return 1;
 
-            return (udpSocket != null) && (udpSocket.AddressFamily == AddressFamily.InterNetworkV6);
+            return interval;
         }
 
-        private static void ParsePeersIPv4(byte[] response, int responseLength, List<IPEndPoint> peers)
+        internal static void ParseAnnouncePeers(byte[] response, int responseLength, List<IPEndPoint> peers)
         {
+            // BEP 15 action 1 peers are 6-byte IPv4 even when the tracker was reached over IPv6.
+            ParsePeersIPv4(response, responseLength, peers);
+        }
+
+        internal static void ParsePeersIPv4(byte[] response, int responseLength, List<IPEndPoint> peers)
+        {
+            if ((response == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[4];
             byte[] portBuffer = new byte[2];
             int n = 0;
@@ -217,24 +226,16 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(response, 24 + 6 * n, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "0.0.0.0":
-                    case "127.0.0.1":
-                        break;
-
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
-                }
-
+                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
                 n++;
             }
         }
 
-        private static void ParsePeersIPv6(byte[] response, int responseLength, List<IPEndPoint> peers)
+        internal static void ParsePeersIPv6(byte[] response, int responseLength, List<IPEndPoint> peers)
         {
+            if ((response == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[16];
             byte[] portBuffer = new byte[2];
             int n = 0;
@@ -245,20 +246,39 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(response, 36 + 18 * n, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "::":
-                    case "::1":
-                        break;
-
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
-                }
-
+                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
                 n++;
             }
+        }
+
+        static void AddPeer(IPAddress address, int port, List<IPEndPoint> peers)
+        {
+            if (IsDiscardedPeerAddress(address))
+                return;
+
+            peers.Add(new IPEndPoint(address, port));
+        }
+
+        static bool IsDiscardedPeerAddress(IPAddress address)
+        {
+            if (address == null)
+                return true;
+
+            // IsLoopback rejects ::ffff:127.0.0.1 but not the rest of the mapped 127/8 range.
+            if (address.IsIPv4MappedToIPv6)
+                return IsDiscardedPeerAddress(address.MapToIPv4());
+
+            if (IPAddress.IsLoopback(address))
+                return true;
+
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+                return true;
+
+            byte[] bytes = address.GetAddressBytes();
+            if ((bytes.Length == 4) && (bytes[0] == 127))
+                return true;
+
+            return false;
         }
 
         #endregion
@@ -314,7 +334,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                         Buffer.BlockCopy(announceResponse, 8, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _interval = BitConverter.ToInt32(buffer, 0);
+                        _interval = ClampInterval(BitConverter.ToInt32(buffer, 0));
 
                         Buffer.BlockCopy(announceResponse, 12, buffer, 0, 4);
                         Array.Reverse(buffer);
@@ -326,10 +346,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                         _peers.Clear();
 
-                        if (AnnouncePeersAreIPv6(udpSocket, proxyHandler))
-                            ParsePeersIPv6(announceResponse, announceResponse.Length, _peers);
-                        else
-                            ParsePeersIPv4(announceResponse, announceResponse.Length, _peers);
+                        ParseAnnouncePeers(announceResponse, announceResponse.Length, _peers);
 
                         return;
                     }

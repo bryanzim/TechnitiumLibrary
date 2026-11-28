@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using TechnitiumLibrary.Net.BitTorrent;
 using Xunit;
@@ -155,6 +156,86 @@ namespace TechnitiumLibrary.Net.Tests
             }
 
             return data;
+        }
+
+        [Fact]
+        public void AnnouncePeersStayIpv4WhenTheLengthMatchesOneIpv6Peer()
+        {
+            byte[] response = AnnounceResponse(
+                ("1.2.3.4", 6881),
+                ("5.6.7.8", 6882),
+                ("9.10.11.12", 6883));
+
+            Assert.Equal(38, response.Length);
+
+            List<IPEndPoint> misread = new List<IPEndPoint>();
+            UdpTrackerClient.ParsePeersIPv6(response, response.Length, misread);
+            Assert.Single(misread);
+            Assert.Equal(AddressFamily.InterNetworkV6, misread[0].AddressFamily);
+
+            List<IPEndPoint> peers = new List<IPEndPoint>();
+            UdpTrackerClient.ParseAnnouncePeers(response, response.Length, peers);
+
+            Assert.Equal(3, peers.Count);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("1.2.3.4"), 6881), peers[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("5.6.7.8"), 6882), peers[1]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("9.10.11.12"), 6883), peers[2]);
+        }
+
+        [Fact]
+        public void UdpPeersSkipLoopbackAndUnspecifiedAddresses()
+        {
+            byte[] ipv4 = AnnounceResponse(
+                ("0.0.0.0", 6881),
+                ("127.0.0.1", 6881),
+                ("127.0.0.2", 6881),
+                ("203.0.113.9", 6881));
+
+            List<IPEndPoint> peers = new List<IPEndPoint>();
+            UdpTrackerClient.ParsePeersIPv4(ipv4, ipv4.Length, peers);
+
+            Assert.Single(peers);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.9"), 6881), peers[0]);
+
+            byte[] ipv6 = new byte[20 + (18 * 5)];
+            CopyIpv6Peer(ipv6, 0, "::", 6881);
+            CopyIpv6Peer(ipv6, 1, "::1", 6881);
+            CopyIpv6Peer(ipv6, 2, "::ffff:127.0.0.2", 6881);
+            CopyIpv6Peer(ipv6, 3, "::ffff:0.0.0.0", 6881);
+            CopyIpv6Peer(ipv6, 4, "2001:db8::10", 6881);
+
+            List<IPEndPoint> ipv6Peers = new List<IPEndPoint>();
+            UdpTrackerClient.ParsePeersIPv6(ipv6, ipv6.Length, ipv6Peers);
+
+            Assert.Single(ipv6Peers);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:db8::10"), 6881), ipv6Peers[0]);
+        }
+
+        [Fact]
+        public void AnnounceIntervalIsAtLeastOneSecond()
+        {
+            Assert.Equal(1, UdpTrackerClient.ClampInterval(0));
+            Assert.Equal(1, UdpTrackerClient.ClampInterval(-1));
+            Assert.Equal(1, UdpTrackerClient.ClampInterval(int.MinValue));
+            Assert.Equal(1, UdpTrackerClient.ClampInterval(1));
+            Assert.Equal(1800, UdpTrackerClient.ClampInterval(1800));
+        }
+
+        static byte[] AnnounceResponse(params (string ip, int port)[] peers)
+        {
+            byte[] body = CompactIPv4(peers);
+            byte[] response = new byte[20 + body.Length];
+            response[3] = 1;
+            body.CopyTo(response, 20);
+            return response;
+        }
+
+        static void CopyIpv6Peer(byte[] response, int index, string ip, int port)
+        {
+            int offset = 20 + (index * 18);
+            IPAddress.Parse(ip).GetAddressBytes().CopyTo(response, offset);
+            response[offset + 16] = (byte)(port >> 8);
+            response[offset + 17] = (byte)port;
         }
     }
 }
