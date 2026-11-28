@@ -122,10 +122,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region public
 
-        public Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
+        public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
             if ((_relayEP == null) || _acceptAnyRelayPort)
-                return Task.FromResult(0); //relay ep not known yet
+                return 0; //relay ep not known yet
+
+            EndPoint relayEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(_relayEP, _udpSocket.AddressFamily, cancellationToken);
+            if (!ReferenceEquals(relayEP, _relayEP))
+                _relayEP = relayEP;
 
             //get type, address bytes & port bytes
             SocksAddressType type;
@@ -183,7 +187,7 @@ namespace TechnitiumLibrary.Net.Proxy
             buffer.CopyTo(datagram, 4 + address.Length + 2);
 
             //send datagram
-            return _udpSocket.SendToAsync(datagram, SocketFlags.None, _relayEP, cancellationToken).AsTask();
+            return await _udpSocket.SendToAsync(datagram, SocketFlags.None, relayEP, cancellationToken);
         }
 
         public async Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)

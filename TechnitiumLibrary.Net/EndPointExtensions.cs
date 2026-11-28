@@ -203,28 +203,49 @@ namespace TechnitiumLibrary.Net
                     else
                         ipAddresses = await System.Net.Dns.GetHostAddressesAsync(dep.Address, cancellationToken);
 
-                    if (ipAddresses.Count == 0)
-                        throw new SocketException((int)SocketError.HostNotFound);
-
-                    switch (family)
-                    {
-                        case AddressFamily.InterNetwork:
-                        case AddressFamily.InterNetworkV6:
-                            foreach (IPAddress ipAddress in ipAddresses)
-                            {
-                                if (ipAddress.AddressFamily == family)
-                                    return new IPEndPoint(ipAddress, dep.Port);
-                            }
-
-                            throw new SocketException((int)SocketError.NetworkUnreachable);
-
-                        default:
-                            return new IPEndPoint(ipAddresses[0], dep.Port);
-                    }
+                    return SelectResolvedEndPoint(ipAddresses, dep.Port, family);
 
                 default:
                     throw new NotSupportedException("Address Family not supported.");
             }
+        }
+
+        internal static bool MatchesAddressFamily(IPAddress address, AddressFamily family)
+        {
+            if ((family != AddressFamily.InterNetwork) && (family != AddressFamily.InterNetworkV6))
+                return true;
+
+            return (address != null) && (address.AddressFamily == family);
+        }
+
+        internal static IPEndPoint SelectResolvedEndPoint(IReadOnlyList<IPAddress> ipAddresses, int port, AddressFamily family)
+        {
+            if ((ipAddresses == null) || (ipAddresses.Count == 0))
+                throw new SocketException((int)SocketError.HostNotFound);
+
+            switch (family)
+            {
+                case AddressFamily.InterNetwork:
+                case AddressFamily.InterNetworkV6:
+                    foreach (IPAddress ipAddress in ipAddresses)
+                    {
+                        if (MatchesAddressFamily(ipAddress, family))
+                            return new IPEndPoint(ipAddress, port);
+                    }
+
+                    throw new SocketException((int)SocketError.NetworkUnreachable);
+
+                default:
+                    return new IPEndPoint(ipAddresses[0], port);
+            }
+        }
+
+        internal static async Task<EndPoint> ResolveUdpSendEndPointAsync(EndPoint remoteEP, AddressFamily socketFamily, CancellationToken cancellationToken = default)
+        {
+            if (remoteEP is not DomainEndPoint)
+                return remoteEP;
+
+            return await remoteEP.GetIPEndPointAsync(socketFamily, cancellationToken: cancellationToken);
         }
 
         public static EndPoint GetEndPoint(string address, int port)

@@ -245,6 +245,11 @@ namespace TechnitiumLibrary.Net.Proxy
             await s.WriteAsync(portBytes.AsMemory(0, 2), cancellationToken);
         }
 
+        internal static bool IsDroppedUdpDatagram(Exception exception)
+        {
+            return (exception is SocketException) || (exception is NotImplementedException);
+        }
+
         #endregion
 
         #region properties
@@ -335,7 +340,15 @@ namespace TechnitiumLibrary.Net.Proxy
                     while (true)
                     {
                         SocketReceiveFromResult result = await src.ReceiveFromAsync(buffer);
-                        await dst.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), result.RemoteEndPoint);
+
+                        try
+                        {
+                            await dst.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), result.RemoteEndPoint);
+                        }
+                        catch (Exception ex) when (IsDroppedUdpDatagram(ex))
+                        {
+                            // DNS failure or an address the socket cannot send: drop this datagram only.
+                        }
                     }
                 }
                 finally

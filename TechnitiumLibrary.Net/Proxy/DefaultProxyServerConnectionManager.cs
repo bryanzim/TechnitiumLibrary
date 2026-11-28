@@ -326,9 +326,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region public
 
-            public Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
+            public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
             {
-                return _socket.SendToAsync(buffer, SocketFlags.None, remoteEP, cancellationToken).AsTask();
+                // Socket.SendTo does not implement DomainEndPoint. Resolve it to an address this socket can send.
+                remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
+                return await _socket.SendToAsync(buffer, SocketFlags.None, remoteEP, cancellationToken);
             }
 
             public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
