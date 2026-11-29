@@ -1268,6 +1268,9 @@ namespace TechnitiumLibrary.Net.Dns
             return null;
         }
 
+        internal int WireSize
+        { get { return _size >= 0 ? _size : GetUncompressedSize(); } }
+
         public int GetUncompressedSize()
         {
             int uncompressedSize = 12;
@@ -1559,6 +1562,8 @@ namespace TechnitiumLibrary.Net.Dns
             return first;
         }
 
+        // Stateless helper that re-walks the message chain on every call (O(n^2) over a transfer) and
+        // enforces no limits. Client connections use DnsZoneTransferTracker, which is incremental and capped.
         public static bool IsFinalZoneTransferMessage(DnsDatagram request, DnsDatagram firstResponse, DnsDatagram lastResponse, bool isFirstResponse)
         {
             if ((request is null) || (firstResponse is null) || (lastResponse is null) || !request.IsZoneTransfer)

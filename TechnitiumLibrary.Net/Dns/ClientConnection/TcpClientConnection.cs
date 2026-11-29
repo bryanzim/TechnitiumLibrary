@@ -412,6 +412,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             DnsDatagram? _firstResponse;
             DnsDatagram? _lastResponse;
+            readonly DnsZoneTransferTracker? _zoneTransferTracker;
 
             #endregion
 
@@ -420,6 +421,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             public Transaction(DnsDatagram request)
             {
                 _request = request;
+
+                if (request.IsZoneTransfer)
+                    _zoneTransferTracker = new DnsZoneTransferTracker(request);
 
                 _stopwatch.Start();
             }
@@ -457,20 +461,15 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             {
                 if (_request.IsZoneTransfer)
                 {
-                    bool isFirstResponse = false;
+                    //limits are enforced by the tracker; a violation throws and the read loop tears down the connection and fails the transaction
+                    bool isLastResponse = _zoneTransferTracker!.Add(response);
+
                     if (_firstResponse is null)
-                    {
                         _firstResponse = response;
-                        isFirstResponse = true;
-                    }
                     else
-                    {
                         _lastResponse!.NextDatagram = response;
-                    }
 
                     _lastResponse = response;
-
-                    bool isLastResponse = DnsDatagram.IsFinalZoneTransferMessage(_request, _firstResponse, _lastResponse, isFirstResponse);
 
                     if (isLastResponse)
                     {

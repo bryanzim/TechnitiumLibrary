@@ -251,26 +251,22 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     DnsDatagram? firstResponse = null;
                     DnsDatagram? lastResponse = null;
                     MemoryStream sharedBuffer = new MemoryStream(4096);
-                    bool isFirstResponse = false;
+                    DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request);
 
                     while (true)
                     {
                         DnsDatagram response = await DnsDatagram.ReadFromTcpAsync(quicStream, sharedBuffer, cancellationToken);
 
+                        bool isFinal = tracker.Add(response); //throws when message/byte/empty/duration limits are exceeded
+
                         if (firstResponse is null)
-                        {
                             firstResponse = response;
-                            isFirstResponse = true;
-                        }
                         else
-                        {
-                            lastResponse.NextDatagram = response;
-                            isFirstResponse = false;
-                        }
+                            lastResponse!.NextDatagram = response;
 
                         lastResponse = response;
 
-                        if (DnsDatagram.IsFinalZoneTransferMessage(request, firstResponse, lastResponse, isFirstResponse))
+                        if (isFinal)
                             break;
                     }
 
