@@ -113,7 +113,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
 
-                    _tunnelRemoteEP = result.RemoteEndPoint; //client EP may change in case of HTTP/3 SocketsHttpHandler
+                    if (!TryPinTunnelRemote(result.RemoteEndPoint))
+                        continue;
 
                     await _proxyUdpHandler.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
                 }
@@ -172,7 +173,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
 
-                    _tunnelRemoteEP = result.RemoteEndPoint; //client EP may change in case of HTTP/3 SocketsHttpHandler
+                    if (!TryPinTunnelRemote(result.RemoteEndPoint))
+                        continue;
 
                     await _remoteSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
                 }
@@ -225,6 +227,22 @@ namespace TechnitiumLibrary.Net.Proxy
             return AddressFamily.InterNetwork;
         }
 
+        // Pin the first local tunnel peer so another process cannot hijack the return path.
+        bool TryPinTunnelRemote(EndPoint remoteEndPoint)
+        {
+            if (remoteEndPoint is null)
+                return false;
+
+            EndPoint current = _tunnelRemoteEP;
+            if (current is null)
+            {
+                _tunnelRemoteEP = remoteEndPoint;
+                return true;
+            }
+
+            return IsExpectedRemote(current, remoteEndPoint);
+        }
+
         internal static bool IsExpectedRemote(EndPoint expected, EndPoint actual)
         {
             if ((expected == null) || (actual == null))
@@ -232,6 +250,15 @@ namespace TechnitiumLibrary.Net.Proxy
 
             if ((expected is IPEndPoint expectedIp) && (actual is IPEndPoint actualIp))
                 return (expectedIp.Port == actualIp.Port) && expectedIp.Address.Equals(actualIp.Address);
+
+            // Domain destinations are matched by port only at this layer; the SOCKS/UDP handler
+            // already resolved or demuxed the packet. Requiring DomainEndPoint.Equals(IPEndPoint)
+            // drops every reply (DoQ/DoH3 via SOCKS).
+            if ((expected is DomainEndPoint expectedDomain) && (actual is IPEndPoint actualFromDomain))
+                return (expectedDomain.Port == 0) || (expectedDomain.Port == actualFromDomain.Port);
+
+            if ((actual is DomainEndPoint actualDomain) && (expected is IPEndPoint expectedToDomain))
+                return (actualDomain.Port == 0) || (actualDomain.Port == expectedToDomain.Port);
 
             return expected.Equals(actual);
         }
