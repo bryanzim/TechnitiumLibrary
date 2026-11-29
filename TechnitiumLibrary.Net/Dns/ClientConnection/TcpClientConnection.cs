@@ -144,77 +144,86 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 _tcpStream.Dispose();
             }
 
-            Socket socket;
-
-            if (_proxy is null)
-            {
-                if (_server.IsIPEndPointStale)
-                    await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
-
-                socket = new Socket(_server.IPEndPoint!.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-
-                switch (_server.IPEndPoint.AddressFamily)
-                {
-                    case AddressFamily.InterNetwork:
-                        Tuple<IPEndPoint, byte[]?>? ipv4SourceEP = IPAddress.IsLoopback(_server.IPEndPoint.Address) ? null : GetIPv4SourceEP();
-                        if (ipv4SourceEP is not null)
-                        {
-                            if (ipv4SourceEP.Item2 is not null)
-                                socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv4SourceEP.Item2);
-
-                            //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
-                            if (OperatingSystem.IsLinux())
-                                socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
-
-                            socket.Bind(ipv4SourceEP.Item1);
-                        }
-
-                        break;
-
-                    case AddressFamily.InterNetworkV6:
-                        Tuple<IPEndPoint, byte[]?>? ipv6SourceEP = IPAddress.IsLoopback(_server.IPEndPoint.Address) ? null : GetIPv6SourceEP();
-                        if (ipv6SourceEP is not null)
-                        {
-                            if (ipv6SourceEP.Item2 is not null)
-                                socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv6SourceEP.Item2);
-
-                            //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
-                            if (OperatingSystem.IsLinux())
-                                socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
-
-                            socket.Bind(ipv6SourceEP.Item1);
-                        }
-
-                        break;
-                }
-
-                await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken1)
-                {
-                    await socket.ConnectAsync(_server.IPEndPoint, cancellationToken1);
-                }, 30000, cancellationToken);
-            }
-            else
-            {
-                socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
-                {
-                    return _proxy.ConnectAsync(_server.EndPoint, cancellationToken1);
-                }, 30000, cancellationToken);
-            }
-
-            socket.NoDelay = true;
+            Socket? socket = null;
 
             try
             {
-                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 2);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3); //IPPROTO_TCP.TCP_KEEPCNT - supported with Windows 10, version 1703 and above
+                if (_proxy is null)
+                {
+                    if (_server.IsIPEndPointStale)
+                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+
+                    socket = new Socket(_server.IPEndPoint!.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+
+                    switch (_server.IPEndPoint.AddressFamily)
+                    {
+                        case AddressFamily.InterNetwork:
+                            Tuple<IPEndPoint, byte[]?>? ipv4SourceEP = IPAddress.IsLoopback(_server.IPEndPoint.Address) ? null : GetIPv4SourceEP();
+                            if (ipv4SourceEP is not null)
+                            {
+                                if (ipv4SourceEP.Item2 is not null)
+                                    socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv4SourceEP.Item2);
+
+                                //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
+                                if (OperatingSystem.IsLinux())
+                                    socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
+
+                                socket.Bind(ipv4SourceEP.Item1);
+                            }
+
+                            break;
+
+                        case AddressFamily.InterNetworkV6:
+                            Tuple<IPEndPoint, byte[]?>? ipv6SourceEP = IPAddress.IsLoopback(_server.IPEndPoint.Address) ? null : GetIPv6SourceEP();
+                            if (ipv6SourceEP is not null)
+                            {
+                                if (ipv6SourceEP.Item2 is not null)
+                                    socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv6SourceEP.Item2);
+
+                                //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
+                                if (OperatingSystem.IsLinux())
+                                    socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
+
+                                socket.Bind(ipv6SourceEP.Item1);
+                            }
+
+                            break;
+                    }
+
+                    await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken1)
+                    {
+                        await socket!.ConnectAsync(_server.IPEndPoint, cancellationToken1);
+                    }, 30000, cancellationToken);
+                }
+                else
+                {
+                    socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                    {
+                        return _proxy.ConnectAsync(_server.EndPoint, cancellationToken1);
+                    }, 30000, cancellationToken);
+                }
+
+                socket.NoDelay = true;
+
+                try
+                {
+                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 2);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3); //IPPROTO_TCP.TCP_KEEPCNT - supported with Windows 10, version 1703 and above
+                }
+                catch
+                { }
+
+                _socket = socket;
+                _tcpStream = await GetNetworkStreamAsync(socket, cancellationToken);
             }
             catch
-            { }
-
-            _socket = socket;
-            _tcpStream = await GetNetworkStreamAsync(socket, cancellationToken);
+            {
+                _socket = null;
+                socket?.Dispose();
+                throw;
+            }
 
             _ = ReadDnsDatagramAsync(_tcpStream);
 

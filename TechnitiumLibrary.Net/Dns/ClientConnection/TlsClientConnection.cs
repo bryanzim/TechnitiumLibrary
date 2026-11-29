@@ -48,10 +48,19 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         {
             SslStream tlsStream = new SslStream(new NetworkStream(socket, true));
 
-            await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+            try
             {
-                return tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _server.Host }, cancellationToken1);
-            }, TLS_WAIT_TIMEOUT, cancellationToken);
+                await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                {
+                    return tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _server.Host }, cancellationToken1);
+                }, TLS_WAIT_TIMEOUT, cancellationToken);
+            }
+            catch
+            {
+                //a failed handshake must not leave the connected socket open
+                await tlsStream.DisposeAsync();
+                throw;
+            }
 
             return tlsStream;
         }
