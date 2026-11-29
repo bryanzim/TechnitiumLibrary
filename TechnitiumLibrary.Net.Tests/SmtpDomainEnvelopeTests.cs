@@ -45,8 +45,8 @@ namespace TechnitiumLibrary.Net.Tests
                 }
 
                 Assert.Equal(2, message.To.Count);
-                Assert.Equal(1, message.CC.Count);
-                Assert.Equal(1, message.Bcc.Count);
+                Assert.Equal("c@a.example", Assert.Single(message.CC).Address);
+                Assert.Equal("d@b.example", Assert.Single(message.Bcc).Address);
             }
         }
 

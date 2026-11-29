@@ -299,7 +299,8 @@ namespace TechnitiumLibrary.Net.Mail
                     {
                         try
                         {
-                            await DeliverToDomainAsync(message, item.Key);
+                            int envelopeRecipients = item.Value.To.Count + item.Value.Cc.Count + item.Value.Bcc.Count;
+                            await DeliverToDomainAsync(message, item.Key, envelopeRecipients);
                         }
                         catch (Exception ex)
                         {
@@ -360,13 +361,19 @@ namespace TechnitiumLibrary.Net.Mail
             }
         }
 
-        async Task DeliverToDomainAsync(MailMessage message, string domain)
+        async Task DeliverToDomainAsync(MailMessage message, string domain, int envelopeRecipients)
         {
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
                 await DeliverAsync(message, domain, _directDeliveryPort);
                 return;
+            }
+
+            foreach (string mxDomain in mxDomains)
+            {
+                if (IsNullMailExchanger(mxDomain))
+                    throw new SmtpException("The domain does not accept mail: " + domain);
             }
 
             Exception lastError = null;
@@ -380,11 +387,47 @@ namespace TechnitiumLibrary.Net.Mail
                 }
                 catch (Exception ex)
                 {
+                    if (!ShouldTryNextMailExchanger(ex, envelopeRecipients))
+                        throw;
+
                     lastError = ex;
                 }
             }
 
             throw lastError;
+        }
+
+        internal static bool IsNullMailExchanger(string exchange)
+        {
+            if (string.IsNullOrWhiteSpace(exchange))
+                return true;
+
+            string name = exchange.Trim().TrimEnd('.');
+            return name.Length == 0;
+        }
+
+        internal static bool ShouldTryNextMailExchanger(Exception exception, int recipientCount)
+        {
+            if (exception == null)
+                return false;
+
+            int rejected = RejectedRecipientCount(exception);
+            if (rejected > 0)
+                return (recipientCount > 0) && (rejected >= recipientCount);
+
+            return true;
+        }
+
+        static int RejectedRecipientCount(Exception exception)
+        {
+            SmtpFailedRecipientsException many = exception as SmtpFailedRecipientsException;
+            if (many != null)
+                return ((many.InnerExceptions == null) || (many.InnerExceptions.Length == 0)) ? 1 : many.InnerExceptions.Length;
+
+            if (exception is SmtpFailedRecipientException)
+                return 1;
+
+            return 0;
         }
 
         async Task DeliverAsync(MailMessage message, string host, int port)
