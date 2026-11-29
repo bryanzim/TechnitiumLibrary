@@ -65,9 +65,18 @@ namespace TechnitiumLibrary.Net.Proxy
                 bindEP = new IPEndPoint(IPAddress.Loopback, 0);
 
             _tunnelListener = new Socket(bindEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            _tunnelListener.NoDelay = true;
-            _tunnelListener.Bind(bindEP);
-            _tunnelListener.Listen(1);
+
+            try
+            {
+                _tunnelListener.NoDelay = true;
+                _tunnelListener.Bind(bindEP);
+                _tunnelListener.Listen(1);
+            }
+            catch
+            {
+                _tunnelListener.Dispose();
+                throw;
+            }
 
             _tunnelEP = (_tunnelListener.LocalEndPoint as IPEndPoint)!;
 

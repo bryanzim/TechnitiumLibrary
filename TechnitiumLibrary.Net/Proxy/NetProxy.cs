@@ -337,7 +337,17 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, CancellationToken cancellationToken = default)
         {
-            return new TunnelProxy(await ConnectAsync(remoteEP, cancellationToken), remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost);
+            Socket socket = await ConnectAsync(remoteEP, cancellationToken);
+
+            try
+            {
+                return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
 
         public virtual Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool>? isResponseValid = null, CancellationToken cancellationToken = default)
