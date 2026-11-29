@@ -114,7 +114,16 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 while (true)
                 {
-                    Socket socket = await _listener.AcceptAsync();
+                    Socket socket;
+
+                    try
+                    {
+                        socket = await _listener.AcceptAsync();
+                    }
+                    catch (Exception ex) when (SocksProxyServer.ShouldContinueAcceptLoop(ex, _disposed))
+                    {
+                        continue;
+                    }
 
                     ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
 
@@ -143,12 +152,21 @@ namespace TechnitiumLibrary.Net.Proxy
             if ((destination is null) || (proxyLocalEP is null))
                 return false;
 
-            if (destination is not IPEndPoint ip)
+            if (destination is DomainEndPoint domain)
             {
-                if (!EndPointExtensions.TryParse(destination.ToString(), out EndPoint? parsed) || parsed is not IPEndPoint parsedIp)
+                if (domain.Port != proxyLocalEP.Port)
                     return false;
 
-                ip = parsedIp;
+                // Hostnames that resolve only to this host still recurse through the proxy.
+                return IsLoopbackHostName(domain.Address);
+            }
+
+            if (destination is not IPEndPoint ip)
+            {
+                if (!EndPointExtensions.TryParse(destination.ToString(), out EndPoint? parsed))
+                    return false;
+
+                return IsSelfDestination(parsed, proxyLocalEP);
             }
 
             if (ip.Port != proxyLocalEP.Port)
@@ -165,6 +183,29 @@ namespace TechnitiumLibrary.Net.Proxy
                 return proxyLocalEP.Address.Equals(IPAddress.Loopback) || proxyLocalEP.Address.Equals(IPAddress.IPv6Loopback) || proxyLocalEP.Address.Equals(IPAddress.Any) || proxyLocalEP.Address.Equals(IPAddress.IPv6Any);
 
             return false;
+        }
+
+        internal static bool IsLoopbackHostName(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string DecodeAsciiCredential(byte[] bytes)
+        {
+            if (bytes is null)
+                throw new ArgumentNullException(nameof(bytes));
+
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (bytes[i] > 0x7F)
+                    throw new HttpProxyServerException("Proxy credentials must be ASCII.");
+            }
+
+            return Encoding.ASCII.GetString(bytes);
         }
 
         internal readonly struct ForwardBodyFraming
@@ -439,6 +480,24 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (IsSelfDestination(ep, _proxyLocalEP))
                     throw new HttpProxyServerException("CONNECT destination must not target this proxy.");
 
+                // Drop any prior keep-alive origin copy before switching to a CONNECT tunnel.
+                await _originCopy.StopAndWaitAsync(delegate
+                {
+                    if (_remoteSocket != null)
+                    {
+                        try
+                        {
+                            if (_remoteSocket.Connected)
+                                _remoteSocket.Shutdown(SocketShutdown.Both);
+                        }
+                        catch
+                        { }
+
+                        _remoteSocket.Dispose();
+                        _remoteSocket = null;
+                    }
+                });
+
                 //connect to remote server
                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
                     _remoteSocket = await extendedConnectionManager.ConnectAsync(ep, username);
@@ -564,7 +623,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                     return;
                                 }
 
-                                string[] credParts = Encoding.ASCII.GetString(Convert.FromBase64String(parts[1])).Split(colonSeparator, 2);
+                                string[] credParts = DecodeAsciiCredential(Convert.FromBase64String(parts[1])).Split(colonSeparator, 2);
                                 if (credParts.Length != 2)
                                 {
                                     await SendResponseAsync(407, "<h1>Proxy Authentication Required</h1><p>Proxy authentication method is not supported.</p>");
