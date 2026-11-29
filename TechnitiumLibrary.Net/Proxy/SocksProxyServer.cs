@@ -190,7 +190,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         await s.ReadExactlyAsync(buffer, 0, 1, cancellationToken);
                         byte[] addressBytes = new byte[buffer[0]];
                         await s.ReadExactlyAsync(addressBytes, 0, addressBytes.Length, cancellationToken);
-                        string domain = Encoding.ASCII.GetString(addressBytes);
+                        string domain = DecodeAsciiDomainName(addressBytes);
 
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
                         Array.Reverse(buffer, 0, 2);
@@ -257,6 +257,21 @@ namespace TechnitiumLibrary.Net.Proxy
             await s.WriteAsync(new byte[] { (byte)addressType }, cancellationToken);
             await s.WriteAsync(address, cancellationToken);
             await s.WriteAsync(portBytes.AsMemory(0, 2), cancellationToken);
+        }
+
+        // SOCKS domain names are DNS labels and must be 7-bit ASCII (RFC 1928).
+        internal static string DecodeAsciiDomainName(byte[] addressBytes)
+        {
+            if (addressBytes is null)
+                throw new ArgumentNullException(nameof(addressBytes));
+
+            for (int i = 0; i < addressBytes.Length; i++)
+            {
+                if (addressBytes[i] > 0x7F)
+                    throw new SocksProxyException("SOCKS domain name must be ASCII.");
+            }
+
+            return Encoding.ASCII.GetString(addressBytes);
         }
 
         internal static bool IsMalformedUdpDatagram(Exception exception)
