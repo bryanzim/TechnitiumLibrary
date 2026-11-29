@@ -38,6 +38,7 @@ namespace TechnitiumLibrary.Net.Proxy
         #region variables
 
         const int CLIENT_REQUEST_TIMEOUT = 30000;
+        const int MAX_PROXY_CONTENT_LENGTH = 64 * 1024 * 1024;
 
         readonly IPEndPoint _localEP;
         readonly IProxyServerConnectionManager _connectionManager;
@@ -286,6 +287,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             Socket _remoteSocket;
             int _originGeneration;
+            Task _remoteCopy;
 
             #endregion
 
@@ -422,7 +424,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         HttpRequest httpRequest;
                         {
-                            Task<HttpRequest> task = HttpRequest.ReadRequestAsync(localStream);
+                            Task<HttpRequest> task = HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH);
 
                             if (remoteStream is null)
                             {
@@ -515,6 +517,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             if (!ep.IsEquals(lastEP) || !_remoteSocket.Connected)
                             {
                                 int originGeneration = Interlocked.Increment(ref _originGeneration);
+                                Task previousCopy = _remoteCopy;
 
                                 if (_remoteSocket != null)
                                 {
@@ -531,6 +534,16 @@ namespace TechnitiumLibrary.Net.Proxy
                                     _remoteSocket.Dispose();
                                 }
 
+                                if (previousCopy is not null)
+                                {
+                                    try
+                                    {
+                                        await previousCopy;
+                                    }
+                                    catch
+                                    { }
+                                }
+
                                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
                                     _remoteSocket = await extendedConnectionManager.ConnectAsync(ep, username);
                                 else
@@ -540,8 +553,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                 lastEP = ep;
 
-                                //copy remote socket to local socket
-                                _ = _remoteSocket.CopyToAsync(_localSocket).ContinueWith(delegate (Task prevTask)
+                                _remoteCopy = _remoteSocket.CopyToAsync(_localSocket).ContinueWith(delegate (Task prevTask)
                                 {
                                     if (Volatile.Read(ref _originGeneration) != originGeneration)
                                         return;
