@@ -184,12 +184,22 @@ namespace TechnitiumLibrary.Net.Proxy
             allowedRemotes[key] = 0;
         }
 
-        internal static async Task RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, CancellationToken cancellationToken = default)
+        internal static async Task RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default)
         {
+            if ((allowedRemotes is null) || (destination is null))
+                return;
+
+            // The domain key stays in the allow-list once seen, so its resolution runs only on first sight of (domain,port);
+            // a destination rejected by the cap is never recorded, so it must not trigger a lookup per datagram either.
+            string? key = UdpPeerKey(destination);
+            if ((key is null) || allowedRemotes.ContainsKey(key))
+                return;
+
             RememberUdpDestination(allowedRemotes, destination);
 
             // Resolve domain destinations once so replies must match a concrete IP:port (no port-only fallback).
-            if (destination is not DomainEndPoint domain)
+            // Chained/Tor managers resolve remotely, so a local lookup would only leak the name.
+            if ((destination is not DomainEndPoint domain) || !resolveDomains || !allowedRemotes.ContainsKey(key))
                 return;
 
             IPAddress[] addresses;
@@ -517,7 +527,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         if (allowedRemotes is not null)
                         {
                             if (recordDestinations == true)
-                                await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint);
+                                await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, _connectionManager.ResolvesDestinationsLocally);
                             else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
                                 continue;
                         }

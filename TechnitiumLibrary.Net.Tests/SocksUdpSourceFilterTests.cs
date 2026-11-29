@@ -39,6 +39,47 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task DomainDestinationIsResolvedOnlyOnFirstSight()
+        {
+            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            DomainEndPoint destination = new DomainEndPoint("localhost", 5300);
+
+            await SocksProxyServer.RememberUdpDestinationAsync(allowed, destination);
+            Assert.True(allowed.Count > 1); //domain key plus resolved IP keys
+
+            allowed.Clear();
+            allowed["localhost:5300"] = 0;
+
+            //already seen: no further lookup, so no resolved IP is added back
+            await SocksProxyServer.RememberUdpDestinationAsync(allowed, destination);
+            Assert.Single(allowed);
+        }
+
+        [Fact]
+        public async Task DomainDestinationIsNotResolvedLocallyWhenManagerResolvesRemotely()
+        {
+            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+
+            await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("localhost", 5300), resolveDomains: false);
+
+            Assert.Single(allowed);
+            Assert.True(allowed.ContainsKey("localhost:5300"));
+        }
+
+        [Fact]
+        public async Task DomainDestinationRejectedByCapIsNotResolved()
+        {
+            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < SocksProxyServer.MaxUdpAllowedRemotes; i++)
+                allowed["10.0.0.1:" + (10000 + i)] = 0;
+
+            await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("localhost", 5300));
+
+            Assert.Equal(SocksProxyServer.MaxUdpAllowedRemotes, allowed.Count);
+            Assert.False(allowed.ContainsKey("localhost:5300"));
+        }
+
+        [Fact]
         public void UdpAllowListIsCapped()
         {
             Assert.Equal(256, SocksProxyServer.MaxUdpAllowedRemotes);
