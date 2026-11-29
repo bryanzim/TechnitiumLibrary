@@ -49,10 +49,13 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region variables
 
         const int MaxNestingDepth = 8;
+        const byte FormatVersion1 = 1;
+        const byte FormatVersion2 = 2;
+        const int MaxIssuerDigestLength = 64;
 
         static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        readonly byte _version;
+        byte _version;
         readonly CertificateType _type;
 
         readonly string _serialNumber;
@@ -66,6 +69,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         readonly string _publicKeyXML;
 
         Uri _revocationUri;
+
+        // Digest of the issuer certificate's canonical encoding. Empty input for a self-signed certificate.
+        // Present only in format version 2, which is what Sign and SelfSign emit.
+        byte[] _issuerDigest;
 
         Signature _issuerSignature;
 
@@ -81,7 +88,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (issuedOnUTC > expiresOnUTC)
                 throw new CryptoException("Invalid issue or expiry date. Issue date is greater than expiry date.");
 
-            _version = 1;
+            _version = FormatVersion1;
             _type = type;
 
             _serialNumber = serialNumber;
@@ -112,7 +119,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             _version = bR.ReadByte();
             switch (_version)
             {
-                case 1:
+                case FormatVersion1:
+                case FormatVersion2:
                     _type = (CertificateType)bR.ReadByte();
 
                     _serialNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
@@ -128,6 +136,15 @@ namespace TechnitiumLibrary.Security.Cryptography
                     byte rUriLen = bR.ReadByte();
                     if (rUriLen > 0)
                         _revocationUri = new Uri(Encoding.UTF8.GetString(bR.ReadExactBytes(rUriLen)));
+
+                    if (_version == FormatVersion2)
+                    {
+                        int digestLength = bR.ReadUInt16();
+                        if ((digestLength < 1) || (digestLength > MaxIssuerDigestLength))
+                            throw new InvalidCertificateException("Invalid certificate issuer digest.");
+
+                        _issuerDigest = bR.ReadExactBytes(digestLength);
+                    }
 
                     int signatureFlag = s.ReadByte();
                     if (signatureFlag < 0)
@@ -157,6 +174,40 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 throw new CryptoException(message);
             }
+        }
+
+        internal static byte[] ComputeIssuerDigest(Certificate issuer, string hashAlgorithm)
+        {
+            using (MemoryStream canonical = new MemoryStream())
+            {
+                if (issuer != null)
+                    issuer.WriteTo(canonical);
+
+                canonical.Position = 0;
+
+                using (HashAlgorithm hash = HashAlgorithms.Create(hashAlgorithm))
+                    return hash.ComputeHash(canonical);
+            }
+        }
+
+        static bool DigestEquals(byte[] left, byte[] right)
+        {
+            if (ReferenceEquals(left, right))
+                return true;
+
+            if ((left == null) || (right == null) || (left.Length != right.Length))
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(left, right);
+        }
+
+        void EnsureAttachedIssuerDigestMatches(Certificate issuerCert)
+        {
+            // Recompute from the attached issuer (empty encoding for a self-signed certificate) before trusting it.
+            byte[] recomputed = ComputeIssuerDigest(issuerCert, _issuerSignature.HashAlgorithm);
+
+            if ((_issuerDigest == null) || !DigestEquals(_issuerDigest, recomputed))
+                throw new InvalidCertificateException("Attached issuer certificate does not match the signed issuer digest.");
         }
 
         private void WriteCertificateTo(Stream s)
@@ -189,6 +240,15 @@ namespace TechnitiumLibrary.Security.Cryptography
                 byte[] buffer = Encoding.UTF8.GetBytes(_revocationUri.AbsoluteUri);
                 s.WriteByte(Convert.ToByte(buffer.Length));
                 s.Write(buffer, 0, buffer.Length);
+            }
+
+            if (_version >= FormatVersion2)
+            {
+                if ((_issuerDigest == null) || (_issuerDigest.Length < 1) || (_issuerDigest.Length > MaxIssuerDigestLength))
+                    throw new InvalidCertificateException("Invalid certificate issuer digest.");
+
+                s.Write(BitConverter.GetBytes(Convert.ToUInt16(_issuerDigest.Length)), 0, 2);
+                s.Write(_issuerDigest, 0, _issuerDigest.Length);
             }
         }
 
@@ -242,6 +302,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
 
             _revocationUri = revocationUri;
+            _version = FormatVersion2;
+            _issuerDigest = ComputeIssuerDigest(signingCert, hashAlgo);
             _lastHashAlgo = null;
             _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, signingCert, privateKey);
         }
@@ -249,6 +311,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         public void SelfSign(string hashAlgo, AsymmetricCryptoKey privateKey, Uri revocationUri)
         {
             _revocationUri = revocationUri;
+            _version = FormatVersion2;
+            _issuerDigest = ComputeIssuerDigest(null, hashAlgo);
             _lastHashAlgo = null;
             _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, null, privateKey);
         }
@@ -262,6 +326,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if ((_type != CertificateType.RootCA) && (issuerCert == null))
                 throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' is missing a signing certificate.");
+
+            // Version 1 covers the certificate body only. Its attached issuer cannot be bound after the fact.
+            if (_version >= FormatVersion2)
+                EnsureAttachedIssuerDigestMatches(issuerCert);
 
             #region verify signature
 
@@ -468,6 +536,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (_publicKeyXML != cert._publicKeyXML)
                 return false;
 
+            if (!DigestEquals(_issuerDigest, cert._issuerDigest))
+                return false;
+
             if (_issuerSignature == cert._issuerSignature)
                 return true;
 
@@ -489,6 +560,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             hash.Add(_expiresOnUTC);
             hash.Add(_publicKeyEncryptionAlgorithm);
             hash.Add(_publicKeyXML);
+            if (_issuerDigest != null)
+                hash.AddBytes(_issuerDigest);
             hash.Add(_issuerSignature);
             return hash.ToHashCode();
         }

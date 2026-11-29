@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using TechnitiumLibrary.IO;
 
@@ -29,7 +30,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region variables
 
         const int MaxNestingDepth = 8;
+        const byte FormatVersion1 = 1;
+        const byte FormatVersion2 = 2;
 
+        readonly byte _version;
         readonly byte[] _signedHash;
         readonly string _hashAlgo;
         readonly AsymmetricEncryptionAlgorithm _signAlgo;
@@ -41,18 +45,25 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public Signature(byte[] hash, string hashAlgo, Certificate signingCert, AsymmetricCryptoKey privateKey)
         {
-            _signedHash = privateKey.Sign(hash, hashAlgo);
+            _version = FormatVersion2;
             _hashAlgo = hashAlgo;
             _signAlgo = privateKey.Algorithm;
             _signingCert = signingCert;
+            _signedHash = privateKey.Sign(BindHash(hash, signingCert, hashAlgo), hashAlgo);
         }
 
         public Signature(Stream data, string hashAlgo, Certificate signingCert, AsymmetricCryptoKey privateKey)
         {
-            _signedHash = privateKey.Sign(data, hashAlgo);
+            _version = FormatVersion2;
             _hashAlgo = hashAlgo;
             _signAlgo = privateKey.Algorithm;
             _signingCert = signingCert;
+
+            byte[] hash;
+            using (HashAlgorithm hasher = HashAlgorithms.Create(hashAlgo))
+                hash = hasher.ComputeHash(data);
+
+            _signedHash = privateKey.Sign(BindHash(hash, signingCert, hashAlgo), hashAlgo);
         }
 
         public Signature(Stream s)
@@ -69,9 +80,12 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "SN") //format
                 throw new CryptoException("Invalid signature format.");
 
-            switch (bR.ReadByte()) //version 
+            byte version = bR.ReadByte();
+            switch (version) //version 
             {
-                case 1:
+                case FormatVersion1:
+                case FormatVersion2:
+                    _version = version;
                     _signedHash = bR.ReadExactBytes(bR.ReadUInt16());
                     _hashAlgo = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _signAlgo = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
@@ -94,11 +108,35 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #endregion
 
+        #region private
+
+        static byte[] BindHash(byte[] hash, Certificate signingCert, string hashAlgo)
+        {
+            byte[] issuerDigest = Certificate.ComputeIssuerDigest(signingCert, hashAlgo);
+            byte[] material = new byte[hash.Length + issuerDigest.Length];
+            Buffer.BlockCopy(hash, 0, material, 0, hash.Length);
+            Buffer.BlockCopy(issuerDigest, 0, material, hash.Length, issuerDigest.Length);
+
+            using (HashAlgorithm hasher = HashAlgorithms.Create(hashAlgo))
+                return hasher.ComputeHash(material);
+        }
+
+        byte[] SignedMaterial(byte[] hash)
+        {
+            // Version 1 signed the certificate hash alone, so an attached issuer cannot be bound after the fact.
+            if (_version == FormatVersion1)
+                return hash;
+
+            return BindHash(hash, _signingCert, _hashAlgo);
+        }
+
+        #endregion
+
         #region public
 
         public bool Verify(Stream data, Certificate[] trustedRootCAs)
         {
-            using (System.Security.Cryptography.HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
+            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
                 return Verify(hash.ComputeHash(data), trustedRootCAs);
         }
 
@@ -107,7 +145,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            if (AsymmetricCryptoKey.Verify(hash, _signedHash, _hashAlgo, _signingCert))
+            if (AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, _signingCert))
             {
                 _signingCert.Verify(trustedRootCAs);
 
@@ -124,13 +162,13 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            return AsymmetricCryptoKey.Verify(hash, _signedHash, _hashAlgo, signingCert);
+            return AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, signingCert);
         }
 
         public void WriteTo(Stream s)
         {
             s.Write(Encoding.ASCII.GetBytes("SN"), 0, 2); //format
-            s.WriteByte((byte)1);
+            s.WriteByte(_version);
 
             s.Write(BitConverter.GetBytes(Convert.ToUInt16(_signedHash.Length)), 0, 2);
             s.Write(_signedHash, 0, _signedHash.Length);
@@ -164,6 +202,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (s == null)
                 return false;
 
+            if (s._version != _version)
+                return false;
+
             if (s._hashAlgo != _hashAlgo)
                 return false;
 
@@ -186,6 +227,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         public override int GetHashCode()
         {
             HashCode hash = new HashCode();
+            hash.Add(_version);
             hash.Add(_hashAlgo);
             hash.AddBytes(_signedHash);
             hash.Add(_signingCert);
@@ -200,6 +242,9 @@ namespace TechnitiumLibrary.Security.Cryptography
         #endregion
 
         #region properties
+
+        public byte Version
+        { get { return _version; } }
 
         public string HashAlgorithm
         { get { return _hashAlgo; } }
