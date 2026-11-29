@@ -145,6 +145,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
+            HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
+            AsymmetricCryptoKey.EnsurePublicKeyStrength(_signingCert.PublicKeyEncryptionAlgorithm, _signingCert.PublicKeyXML);
+
             if (AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, _signingCert))
             {
                 _signingCert.Verify(trustedRootCAs);
@@ -161,6 +164,9 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
+            AsymmetricCryptoKey.EnsurePublicKeyStrength(signingCert.PublicKeyEncryptionAlgorithm, signingCert.PublicKeyXML);
 
             return AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, signingCert);
         }
