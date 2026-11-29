@@ -352,17 +352,17 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (_type)
             {
                 case CertificateType.RootCA:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), this))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), this))
                         throw new InvalidCertificateException("Root CA certificate issued to '" + _issuedTo.Name + "' by self has invalid signature.");
                     break;
 
                 case CertificateType.CA:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
                         throw new InvalidCertificateException("CA certificate issued to '" + _issuedTo.Name + "' by issuer '" + issuerCert._issuedTo.Name + "' has invalid signature.");
                     break;
 
                 default:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
                         throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' by issuer '" + issuerCert._issuedTo.Name + "' has invalid signature.");
                     break;
             }

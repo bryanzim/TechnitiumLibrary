@@ -130,21 +130,29 @@ namespace TechnitiumLibrary.Security.Cryptography
             return BindHash(hash, _signingCert, _hashAlgo);
         }
 
-        #endregion
-
-        #region public
-
-        public bool Verify(Stream data, Certificate[] trustedRootCAs)
+        static void EnsureCanSign(Certificate signingCert)
         {
-            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
-                return Verify(hash.ComputeHash(data), trustedRootCAs);
+            switch (signingCert.Capability)
+            {
+                case CertificateCapability.SignDocument:
+                case CertificateCapability.SignCACertificate:
+                case CertificateCapability.SignAnyUserCertificate:
+                case CertificateCapability.SignDomainUserCertificate:
+                    return;
+
+                default:
+                    throw new InvalidCertificateException("Signing certificate capability '" + signingCert.Capability + "' does not permit creating signatures.");
+            }
         }
 
-        public bool Verify(byte[] hash, Certificate[] trustedRootCAs)
+        static void EnsureCapability(Certificate signingCert, CertificateCapability required)
         {
-            if (_signingCert == null)
-                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+            if (signingCert.Capability != required)
+                throw new InvalidCertificateException("Signing certificate capability '" + signingCert.Capability + "' does not match the required capability '" + required + "'.");
+        }
 
+        bool VerifyWithTrustedRoots(byte[] hash, Certificate[] trustedRootCAs)
+        {
             HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
             AsymmetricCryptoKey.EnsurePublicKeyStrength(_signingCert.PublicKeyEncryptionAlgorithm, _signingCert.PublicKeyXML);
 
@@ -160,15 +168,105 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
+        bool VerifyWithCertificate(byte[] hash, Certificate signingCert)
+        {
+            HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
+            AsymmetricCryptoKey.EnsurePublicKeyStrength(signingCert.PublicKeyEncryptionAlgorithm, signingCert.PublicKeyXML);
+
+            return AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, signingCert);
+        }
+
+        #endregion
+
+        #region public
+
+        /// <summary>
+        /// Verifies the signature and the signing certificate chain. The signing certificate must be able to produce
+        /// signatures; certificates that only have <see cref="CertificateCapability.None"/> or
+        /// <see cref="CertificateCapability.UserAuthentication"/> are rejected. Use the overload that takes a
+        /// <see cref="CertificateCapability"/> to require an exact purpose such as <see cref="CertificateCapability.SignDocument"/>.
+        /// </summary>
+        public bool Verify(Stream data, Certificate[] trustedRootCAs)
+        {
+            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
+                return Verify(hash.ComputeHash(data), trustedRootCAs);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[])"/>
+        public bool Verify(byte[] hash, Certificate[] trustedRootCAs)
+        {
+            if (_signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            EnsureCanSign(_signingCert);
+
+            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+        }
+
+        /// <summary>
+        /// Verifies the signature and the signing certificate chain, and requires the signing certificate to have exactly
+        /// the <paramref name="required"/> capability (for example <see cref="CertificateCapability.SignDocument"/> for document signatures).
+        /// </summary>
+        public bool Verify(Stream data, Certificate[] trustedRootCAs, CertificateCapability required)
+        {
+            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
+                return Verify(hash.ComputeHash(data), trustedRootCAs, required);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], CertificateCapability)"/>
+        public bool Verify(byte[] hash, Certificate[] trustedRootCAs, CertificateCapability required)
+        {
+            if (_signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            EnsureCapability(_signingCert, required);
+
+            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+        }
+
+        /// <summary>
+        /// Verifies the signature against a certificate the caller already trusts. The certificate must be able to produce
+        /// signatures; see <see cref="Verify(byte[], Certificate[])"/>.
+        /// </summary>
         public bool Verify(byte[] hash, Certificate signingCert)
         {
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
-            AsymmetricCryptoKey.EnsurePublicKeyStrength(signingCert.PublicKeyEncryptionAlgorithm, signingCert.PublicKeyXML);
+            EnsureCanSign(signingCert);
 
-            return AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, signingCert);
+            return VerifyWithCertificate(hash, signingCert);
+        }
+
+        /// <summary>
+        /// Verifies the signature against a certificate the caller already trusts, requiring that certificate to have exactly
+        /// the <paramref name="required"/> capability.
+        /// </summary>
+        public bool Verify(byte[] hash, Certificate signingCert, CertificateCapability required)
+        {
+            if (signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            EnsureCapability(signingCert, required);
+
+            return VerifyWithCertificate(hash, signingCert);
+        }
+
+        // Used by Certificate.Verify, which validates issuer capabilities itself with certificate-specific rules.
+        internal bool VerifyIssuerSignature(byte[] hash, Certificate[] trustedRootCAs)
+        {
+            if (_signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+        }
+
+        internal bool VerifyIssuerSignature(byte[] hash, Certificate signingCert)
+        {
+            if (signingCert == null)
+                throw new InvalidCertificateException("Signature is missing a signing certificate.");
+
+            return VerifyWithCertificate(hash, signingCert);
         }
 
         public void WriteTo(Stream s)

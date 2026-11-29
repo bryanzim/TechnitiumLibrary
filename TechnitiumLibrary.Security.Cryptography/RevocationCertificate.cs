@@ -487,7 +487,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             // A self-signed certificate has no embedded issuer. Its own key is the revocation signer.
             // Any other certificate with a missing issuer fails closed instead of dereferencing a null signer.
-            if (certToCheck.IssuerSignature.Verify(certToCheck.GetHash(certToCheck.IssuerSignature.HashAlgorithm), certToCheck))
+            if (certToCheck.IssuerSignature.VerifyIssuerSignature(certToCheck.GetHash(certToCheck.IssuerSignature.HashAlgorithm), certToCheck))
                 return certToCheck;
 
             throw new InvalidCertificateException("Certificate is missing a signing certificate.");
