@@ -32,6 +32,9 @@ namespace TechnitiumLibrary.Net.Http
     {
         #region variables
 
+        const int MaxChunkExtensionLength = 4 * 1024;
+        const int MaxTrailerLength = 64 * 1024;
+
         readonly HttpContentStream _baseStream;
         readonly int _maxContentLength;
 
@@ -207,6 +210,7 @@ namespace TechnitiumLibrary.Net.Http
         void ReadTrailers()
         {
             byte[] one = new byte[1];
+            int trailerBytes = 0;
 
             while (true)
             {
@@ -216,6 +220,8 @@ namespace TechnitiumLibrary.Net.Http
                 {
                     if (_baseStream.Read(one, 0, 1) < 1)
                         throw new EndOfStreamException();
+
+                    EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
                         break;
@@ -232,6 +238,7 @@ namespace TechnitiumLibrary.Net.Http
         async Task ReadTrailersAsync(CancellationToken cancellationToken)
         {
             byte[] one = new byte[1];
+            int trailerBytes = 0;
 
             while (true)
             {
@@ -241,6 +248,8 @@ namespace TechnitiumLibrary.Net.Http
                 {
                     if (await _baseStream.ReadAsync(one, 0, 1, cancellationToken) < 1)
                         throw new EndOfStreamException();
+
+                    EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
                         break;
@@ -252,6 +261,12 @@ namespace TechnitiumLibrary.Net.Http
                 if (lineEmpty)
                     return;
             }
+        }
+
+        static void EnsureTrailerFits(int length)
+        {
+            if (length > MaxTrailerLength)
+                throw new HttpRequestException("Chunk trailers exceed the allowed maximum.");
         }
 
         int ReadChunkLength()
@@ -272,6 +287,7 @@ namespace TechnitiumLibrary.Net.Http
             int hexLength = 0;
             bool extension = false;
             bool carriageReturn = false;
+            int extensionLength = 0;
             byte[] one = new byte[1];
 
             while (true)
@@ -279,7 +295,7 @@ namespace TechnitiumLibrary.Net.Http
                 if (await _baseStream.ReadAsync(one, 0, 1, cancellationToken) < 1)
                     throw new EndOfStreamException();
 
-                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref carriageReturn))
+                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
                     break;
             }
 
@@ -292,17 +308,18 @@ namespace TechnitiumLibrary.Net.Http
             int hexLength = 0;
             bool extension = false;
             bool carriageReturn = false;
+            int extensionLength = 0;
 
             while (true)
             {
-                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref carriageReturn))
+                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
                     break;
             }
 
             return FinishChunkLength(hex, hexLength);
         }
 
-        static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool carriageReturn)
+        internal static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool carriageReturn, ref int extensionLength)
         {
             switch (value)
             {
@@ -323,6 +340,7 @@ namespace TechnitiumLibrary.Net.Http
                         throw new HttpRequestException("Chunk size line is not terminated.");
 
                     extension = true;
+                    EnsureChunkExtensionFits(++extensionLength);
                     return false;
 
                 default:
@@ -330,7 +348,10 @@ namespace TechnitiumLibrary.Net.Http
                         throw new HttpRequestException("Chunk size line is not terminated.");
 
                     if (extension)
+                    {
+                        EnsureChunkExtensionFits(++extensionLength);
                         return false;
+                    }
 
                     if (hexLength == hex.Length)
                         throw new HttpRequestException("Chunk size is too long.");
@@ -341,6 +362,12 @@ namespace TechnitiumLibrary.Net.Http
                     hex[hexLength++] = value;
                     return false;
             }
+        }
+
+        static void EnsureChunkExtensionFits(int length)
+        {
+            if (length > MaxChunkExtensionLength)
+                throw new HttpRequestException("Chunk extension exceeds the allowed maximum.");
         }
 
         static int FinishChunkLength(byte[] hex, int hexLength)
