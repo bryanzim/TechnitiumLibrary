@@ -35,9 +35,20 @@ namespace TechnitiumLibrary.Net
         #region constructor
 
         public InterfaceEndPoint(IPAddress address, int port, string? interfaceName = null)
-            : base(address, port)
+            : base(CloneAddress(address), port)
         {
             InterfaceName = interfaceName;
+        }
+
+        static IPAddress CloneAddress(IPAddress address)
+        {
+            if (address is null)
+                throw new ArgumentNullException(nameof(address));
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                return new IPAddress(address.GetAddressBytes(), address.ScopeId);
+
+            return new IPAddress(address.GetAddressBytes());
         }
 
         #endregion
@@ -192,19 +203,19 @@ namespace TechnitiumLibrary.Net
                     _interfaceName = null;
 
                     if (Address.AddressFamily == AddressFamily.InterNetworkV6)
-                        Address.ScopeId = 0;
+                        Address = new IPAddress(Address.GetAddressBytes(), 0);
                 }
                 else if ((Address.AddressFamily == AddressFamily.InterNetworkV6) && int.TryParse(value, out int scopeId))
                 {
                     _interfaceName = null;
-                    Address.ScopeId = scopeId;
+                    Address = new IPAddress(Address.GetAddressBytes(), scopeId);
                 }
                 else
                 {
                     _interfaceName = value;
 
                     if (Address.AddressFamily == AddressFamily.InterNetworkV6)
-                        Address.ScopeId = 0;
+                        Address = new IPAddress(Address.GetAddressBytes(), 0);
                 }
             }
         }
