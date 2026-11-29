@@ -3108,6 +3108,13 @@ namespace TechnitiumLibrary.Net.Dns
 
         //Same AD rule as the cache: every non-RRSIG answer Secure, or SOA plus the denial proof Secure for a negative.
         //Referrals, Insecure, and Indeterminate data leave AD clear.
+        // Unvalidated stub/forwarder answers must not keep an upstream AD bit.
+        internal static DnsDatagram AfterUnvalidatedResolve(DnsDatagram response)
+        {
+            response.SetDnssecStatusForAllRecords(DnssecStatus.Disabled);
+            return response.WithAuthenticData(false);
+        }
+
         internal static DnsDatagram WithValidatedAuthenticData(DnsDatagram response)
         {
             if (response is null)
@@ -5389,9 +5396,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             //dnssec validation is disabled
-            response.SetDnssecStatusForAllRecords(DnssecStatus.Disabled);
-
-            return response;
+            return AfterUnvalidatedResolve(response);
         }
 
         private async Task<DnsDatagram> InternalDnssecResolveAsync(DnsQuestionRecord question, CancellationToken cancellationToken = default)

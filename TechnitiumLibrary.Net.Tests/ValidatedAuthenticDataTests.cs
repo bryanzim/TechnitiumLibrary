@@ -95,6 +95,19 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(DnsClient.WithValidatedAuthenticData(response).AuthenticData);
         }
 
+        [Fact]
+        public void AnUnvalidatedResolveClearsAuthenticDataAndRecordStatus()
+        {
+            DnsQuestionRecord question = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN);
+            DnsResourceRecord answer = new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.10")));
+            DnsDatagram response = new DnsDatagram(1, true, DnsOpcode.StandardQuery, false, false, true, true, true, false, DnsResponseCode.NoError, [question], [answer]);
+
+            DnsDatagram unvalidated = DnsClient.AfterUnvalidatedResolve(response);
+
+            Assert.False(unvalidated.AuthenticData);
+            Assert.Equal(DnssecStatus.Disabled, unvalidated.Answer[0].DnssecStatus);
+        }
+
         static DnsDatagram Response(DnsResponseCode rcode, DnsResourceRecord[] answer, DnsResourceRecord[] authority, bool authenticData)
         {
             DnsQuestionRecord question = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN);
