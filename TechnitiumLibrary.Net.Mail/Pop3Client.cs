@@ -25,6 +25,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 
 namespace TechnitiumLibrary.Net.Mail
 {
@@ -35,6 +36,16 @@ namespace TechnitiumLibrary.Net.Mail
         private static readonly char[] spaceSeparator = new char[] { ' ' };
 
         internal const int DefaultTimeoutMilliseconds = 30000;
+
+        // Socket timeouts only bound a single read; these bound the whole phase so a server that trickles bytes cannot hold a caller indefinitely.
+        internal const int DefaultConnectTimeoutMilliseconds = 30000; // TCP connect
+        internal const int DefaultConnectDeadlineMilliseconds = 60000; // TCP connect + TLS handshake + greeting + login
+        internal const int DefaultCommandDeadlineMilliseconds = 300000; // one command and its complete response
+
+        internal int ConnectTimeoutMilliseconds = DefaultConnectTimeoutMilliseconds;
+        internal int ConnectDeadlineMilliseconds = DefaultConnectDeadlineMilliseconds;
+        internal int CommandDeadlineMilliseconds = DefaultCommandDeadlineMilliseconds;
+
         internal const int MaxLineLength = 64 * 1024;
         internal const int MaxMessageLength = 16 * 1024 * 1024;
         internal const int MaxListEntries = 100000;
@@ -122,6 +133,68 @@ namespace TechnitiumLibrary.Net.Mail
             return true; //ignore cert errors
         }
 
+        // Closes the socket when the deadline passes, which aborts any read or write blocked on it.
+        private sealed class OperationDeadline : IDisposable
+        {
+            readonly Timer _timer;
+            volatile bool _expired;
+
+            public OperationDeadline(TcpClient sock, int milliseconds)
+            {
+                _timer = new Timer(delegate (object? state)
+                {
+                    _expired = true;
+
+                    try
+                    {
+                        sock.Dispose();
+                    }
+                    catch
+                    { }
+                }, null, milliseconds, Timeout.Infinite);
+            }
+
+            public bool Expired
+            { get { return _expired; } }
+
+            public void Dispose()
+            {
+                _timer.Dispose();
+            }
+        }
+
+        private static bool IsDeadlineAbort(Exception ex)
+        {
+            return (ex is IOException) || (ex is SocketException) || (ex is ObjectDisposedException) || (ex is InvalidOperationException) || (ex is NullReferenceException);
+        }
+
+        private T RunCommand<T>(Func<T> command)
+        {
+            if (_sock is null)
+                throw new InvalidOperationException("Not connected.");
+
+            using (OperationDeadline deadline = new OperationDeadline(_sock, CommandDeadlineMilliseconds))
+            {
+                try
+                {
+                    return command();
+                }
+                catch (Exception ex) when (deadline.Expired && IsDeadlineAbort(ex))
+                {
+                    throw new Pop3Exception("POP3 command did not complete within the allowed time.", ex);
+                }
+            }
+        }
+
+        private void RunCommand(Action command)
+        {
+            RunCommand<object?>(delegate
+            {
+                command();
+                return null;
+            });
+        }
+
         #endregion
 
         #region public
@@ -137,12 +210,24 @@ namespace TechnitiumLibrary.Net.Mail
             TcpClient sock = new TcpClient();
             StreamReader reader = null;
             StreamWriter writer = null;
+            OperationDeadline deadline = new OperationDeadline(sock, ConnectDeadlineMilliseconds);
 
             try
             {
                 sock.ReceiveTimeout = DefaultTimeoutMilliseconds;
                 sock.SendTimeout = DefaultTimeoutMilliseconds;
-                sock.Connect(_hostname, _port);
+
+                using (CancellationTokenSource connectTimeout = new CancellationTokenSource(ConnectTimeoutMilliseconds))
+                {
+                    try
+                    {
+                        sock.ConnectAsync(_hostname, _port, connectTimeout.Token).AsTask().GetAwaiter().GetResult();
+                    }
+                    catch (OperationCanceledException ex) when (connectTimeout.IsCancellationRequested)
+                    {
+                        throw new Pop3Exception("POP3 connect timed out.", ex);
+                    }
+                }
 
                 Stream stream;
 
@@ -203,11 +288,14 @@ namespace TechnitiumLibrary.Net.Mail
                     EnsurePop3Ok(response, true);
                 }
 
+                if (deadline.Expired)
+                    throw new Pop3Exception("POP3 connect did not complete within the allowed time.");
+
                 _sock = sock;
                 _sR = reader;
                 _sW = writer;
             }
-            catch
+            catch (Exception ex)
             {
                 try
                 {
@@ -224,7 +312,15 @@ namespace TechnitiumLibrary.Net.Mail
                 { }
 
                 sock.Dispose();
+
+                if (deadline.Expired && IsDeadlineAbort(ex))
+                    throw new Pop3Exception("POP3 connect did not complete within the allowed time.", ex);
+
                 throw;
+            }
+            finally
+            {
+                deadline.Dispose();
             }
         }
 
@@ -249,111 +345,87 @@ namespace TechnitiumLibrary.Net.Mail
             }
         }
 
-        public void QUIT()
+        // Sends one command and returns its status line; the caller still holds the command deadline.
+        private string SendCommand(string command)
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("QUIT");
+            _sW!.WriteLine(command);
             string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
+            return response;
+        }
+
+        public void QUIT()
+        {
+            RunCommand(delegate
+            {
+                SendCommand("QUIT");
+            });
         }
 
         public Pop3Stats STAT()
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
+            return RunCommand(delegate
+            {
+                string response = SendCommand("STAT");
 
-            _sW!.WriteLine("STAT");
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
+                if (!TryParseStatResponse(response, out int totalMessages, out long totalSize))
+                    throw new Pop3Exception("Invalid STAT response.");
 
-            if (!TryParseStatResponse(response, out int totalMessages, out long totalSize))
-                throw new Pop3Exception("Invalid STAT response.");
-
-            return new Pop3Stats() { TotalMessages = totalMessages, TotalSize = totalSize > int.MaxValue ? int.MaxValue : (int)totalSize };
+                return new Pop3Stats() { TotalMessages = totalMessages, TotalSize = totalSize > int.MaxValue ? int.MaxValue : (int)totalSize };
+            });
         }
 
         public Pop3MessageInfo[] LIST()
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("LIST");
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
-
-            return ReadPop3List(_sR!, MaxListEntries);
+            return RunCommand(delegate
+            {
+                SendCommand("LIST");
+                return ReadPop3List(_sR!, MaxListEntries);
+            });
         }
 
         public byte[] RETR(int messageNumber)
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("RETR " + messageNumber);
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
-
-            return ReadPop3MessageBody(_sR!, MaxMessageLength);
+            return RunCommand(delegate
+            {
+                SendCommand("RETR " + messageNumber);
+                return ReadPop3MessageBody(_sR!, MaxMessageLength);
+            });
         }
 
         public byte[] TOP(int messageNumber, int lines)
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("TOP " + messageNumber + " " + lines);
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
-
-            return ReadPop3MessageBody(_sR!, MaxMessageLength);
+            return RunCommand(delegate
+            {
+                SendCommand("TOP " + messageNumber + " " + lines);
+                return ReadPop3MessageBody(_sR!, MaxMessageLength);
+            });
         }
 
         public void DELE(int messageNumber)
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("DELE " + messageNumber);
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
+            RunCommand(delegate
+            {
+                SendCommand("DELE " + messageNumber);
+            });
         }
 
         public void NOOP()
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("NOOP");
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
+            RunCommand(delegate
+            {
+                SendCommand("NOOP");
+            });
         }
 
         public void RSET()
         {
-            if (_sock is null)
-                throw new InvalidOperationException("Not connected.");
-
-            _sW!.WriteLine("RSET");
-            string? response = ReadPop3Line(_sR!);
-            if (response == null)
-                throw new Pop3Exception("No response from server.");
-            EnsurePop3Ok(response);
+            RunCommand(delegate
+            {
+                SendCommand("RSET");
+            });
         }
 
         static bool HasPop3LineBreak(string value)
