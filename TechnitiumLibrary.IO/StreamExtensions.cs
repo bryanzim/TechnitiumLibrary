@@ -82,7 +82,7 @@ namespace TechnitiumLibrary.IO
 
             s.ReadExactly(buffer);
 
-            return encoding.GetString(buffer);
+            return WithExceptionFallback(encoding).GetString(buffer);
         }
 
         public static Task<string> ReadShortStringAsync(this Stream s, CancellationToken cancellationToken = default)
@@ -92,7 +92,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task<string> ReadShortStringAsync(this Stream s, Encoding encoding, CancellationToken cancellationToken = default)
         {
-            return encoding.GetString(await s.ReadExactlyAsync(await s.ReadByteValueAsync(cancellationToken), cancellationToken));
+            return WithExceptionFallback(encoding).GetString(await s.ReadExactlyAsync(await s.ReadByteValueAsync(cancellationToken), cancellationToken));
         }
 
         public static void WriteShortString(this Stream s, string value)
@@ -104,7 +104,7 @@ namespace TechnitiumLibrary.IO
         {
             Span<byte> buffer = stackalloc byte[255];
 
-            if (!encoding.TryGetBytes(value, buffer, out int bytesWritten))
+            if (!WithExceptionFallback(encoding).TryGetBytes(value, buffer, out int bytesWritten))
                 throw new ArgumentOutOfRangeException(nameof(value), "Parameter 'value' exceeded max length of 255 bytes.");
 
             s.WriteByte((byte)bytesWritten);
@@ -118,7 +118,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task WriteShortStringAsync(this Stream s, string value, Encoding encoding, CancellationToken cancellationToken = default)
         {
-            byte[] buffer = encoding.GetBytes(value);
+            byte[] buffer = WithExceptionFallback(encoding).GetBytes(value);
             if (buffer.Length > 255)
                 throw new ArgumentOutOfRangeException(nameof(value), "Parameter 'value' exceeded max length of 255 bytes.");
 
@@ -253,6 +253,17 @@ namespace TechnitiumLibrary.IO
             {
                 ArrayPool<byte>.Shared.Return(buffer);
             }
+        }
+
+        static Encoding WithExceptionFallback(Encoding encoding)
+        {
+            if ((encoding.EncoderFallback is EncoderExceptionFallback) && (encoding.DecoderFallback is DecoderExceptionFallback))
+                return encoding;
+
+            Encoding strict = (Encoding)encoding.Clone();
+            strict.EncoderFallback = EncoderFallback.ExceptionFallback;
+            strict.DecoderFallback = DecoderFallback.ExceptionFallback;
+            return strict;
         }
     }
 }
