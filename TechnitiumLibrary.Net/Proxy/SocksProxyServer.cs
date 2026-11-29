@@ -152,6 +152,68 @@ namespace TechnitiumLibrary.Net.Proxy
             return ex is SocketException;
         }
 
+        internal static void RememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination)
+        {
+            if ((allowedRemotes is null) || (destination is null))
+                return;
+
+            string key = UdpPeerKey(destination);
+            if (key is not null)
+                allowedRemotes[key] = 0;
+        }
+
+        internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
+        {
+            if ((allowedRemotes is null) || (source is null))
+                return false;
+
+            string key = UdpPeerKey(source);
+            if (key is null)
+                return false;
+
+            if (allowedRemotes.ContainsKey(key))
+                return true;
+
+            // Domain destinations are remembered as "domain:port"; replies arrive as IP:port.
+            // Only fall back to port matching when a domain destination was recorded.
+            if (source is IPEndPoint ip)
+            {
+                string portSuffix = ":" + ip.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                foreach (string remembered in allowedRemotes.Keys)
+                {
+                    if (remembered.EndsWith(portSuffix, StringComparison.Ordinal) && !IsIpPeerKey(remembered))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool IsIpPeerKey(string key)
+        {
+            int colon = key.LastIndexOf(':');
+            if (colon <= 0)
+                return false;
+
+            return IPAddress.TryParse(key.Substring(0, colon), out _);
+        }
+
+        static string? UdpPeerKey(EndPoint endPoint)
+        {
+            switch (endPoint)
+            {
+                case IPEndPoint ip:
+                    IPAddress address = ip.Address.IsIPv4MappedToIPv6 ? ip.Address.MapToIPv4() : ip.Address;
+                    return address.ToString() + ":" + ip.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                case DomainEndPoint domain:
+                    return domain.Address.ToLowerInvariant() + ":" + domain.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                default:
+                    return endPoint.ToString();
+            }
+        }
+
         #endregion
 
         #region static
@@ -397,6 +459,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
             private async Task CopyToAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst)
             {
+                await CopyUdpAsync(src, dst, null, null);
+            }
+
+            // When allowedRemotes is set, client→remote traffic records destinations and remote→client
+            // traffic is dropped unless the source was previously recorded (or matches by port for domains).
+            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations)
+            {
                 try
                 {
                     byte[] buffer = new byte[64 * 1024];
@@ -412,6 +481,14 @@ namespace TechnitiumLibrary.Net.Proxy
                         catch (Exception ex) when (IsMalformedUdpDatagram(ex))
                         {
                             continue;
+                        }
+
+                        if (allowedRemotes is not null)
+                        {
+                            if (recordDestinations == true)
+                                RememberUdpDestination(allowedRemotes, result.RemoteEndPoint);
+                            else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
+                                continue;
                         }
 
                         try
@@ -708,8 +785,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                     using (IProxyServerUdpAssociateHandler udpLocalHandler = new SocksProxyUdpAssociateHandler(_localSocket, _udpRelaySocket, new IPEndPoint((_localSocket.RemoteEndPoint as IPEndPoint).Address, destinationPort)))
                                     {
-                                        _ = CopyToAsync(udpRemoteHandler, udpLocalHandler);
-                                        await CopyToAsync(udpLocalHandler, udpRemoteHandler);
+                                        var allowedRemotes = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+                                        _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false);
+                                        await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true);
                                     }
                                 }
                             }

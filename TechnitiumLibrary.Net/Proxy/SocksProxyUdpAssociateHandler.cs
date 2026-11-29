@@ -320,6 +320,21 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        internal static bool IsAcceptableUdpReplySource(EndPoint expected, EndPoint actual)
+        {
+            if ((expected is null) || (actual is null))
+                return false;
+
+            if (expected.Equals(actual))
+                return true;
+
+            // Domain query destinations come back as an IP; require the destination port.
+            if ((expected is DomainEndPoint expectedDomain) && (actual is IPEndPoint actualIp))
+                return (expectedDomain.Port == 0) || (expectedDomain.Port == actualIp.Port);
+
+            return false;
+        }
+
         bool IsFromRelay(EndPoint remoteEP)
         {
             if (_relayEP is null)
@@ -352,7 +367,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await this.ReceiveFromAsync(response, cancellationToken);
 
-                    if (((remoteEP is DomainEndPoint) || remoteEP.Equals(result.RemoteEndPoint)) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes))) //in case remoteEP is domain end point then returned response will contain the resolved IP address so cant compare it together
+                    // Domain destinations resolve to an IP in the reply; require at least the destination port.
+                    if (IsAcceptableUdpReplySource(remoteEP, result.RemoteEndPoint) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes)))
                         return result.ReceivedBytes; //got valid response
                 }
             }
