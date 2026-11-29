@@ -208,13 +208,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (string.IsNullOrWhiteSpace(host))
                 return false;
 
-            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+            host = host.Trim().TrimEnd('.');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
                 return false;
 
             if (!IPAddress.TryParse(host, out IPAddress address))
                 return true; // hostname; DNS resolution is left to HttpClient
 
-            if (IPAddress.IsLoopback(address))
+            if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
                 return false;
 
             if (address.IsIPv4MappedToIPv6)
@@ -231,7 +232,11 @@ namespace TechnitiumLibrary.Security.Cryptography
                     return false;
                 if ((bytes[0] == 169) && (bytes[1] == 254))
                     return false;
+                if ((bytes[0] == 100) && (bytes[1] >= 64) && (bytes[1] <= 127))
+                    return false; // CGNAT 100.64/10
                 if (bytes[0] == 127)
+                    return false;
+                if ((bytes[0] == 0) && (bytes[1] == 0) && (bytes[2] == 0) && (bytes[3] == 0))
                     return false;
             }
             else if (address.AddressFamily == AddressFamily.InterNetworkV6)
