@@ -56,6 +56,9 @@ namespace TechnitiumLibrary.IO
 
         public static byte[] ReadExactly(this Stream s, int count)
         {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
             byte[] buffer = new byte[count];
             s.ReadExactly(buffer, 0, count);
 
@@ -64,6 +67,9 @@ namespace TechnitiumLibrary.IO
 
         public static async Task<byte[]> ReadExactlyAsync(this Stream s, int count, CancellationToken cancellationToken = default)
         {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
             byte[] buffer = new byte[count];
             await s.ReadExactlyAsync(buffer, 0, count, cancellationToken);
 
