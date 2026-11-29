@@ -145,7 +145,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             switch (digestType)
             {
-                case DnssecDigestType.SHA1:
+                // SHA-1 DS digests are obsolete (RFC 8624); keep parsing SHA-1 records but do not trust them.
                 case DnssecDigestType.SHA256:
                 case DnssecDigestType.SHA384:
                     return true;
