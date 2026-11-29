@@ -243,6 +243,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 DEREncoding objVer = Decode(seqStream);
 
+                if ((objVer.Value is null) || (objVer.Value.Length < 1))
+                    throw new IOException("Invalid version number for RSA private key data.");
+
                 if (objVer.Value[0] != 0)
                     throw new IOException("Unknown version number for RSA private key data.");
 
