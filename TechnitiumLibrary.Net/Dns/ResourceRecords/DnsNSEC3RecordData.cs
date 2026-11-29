@@ -446,6 +446,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if ((checkType == DnsResourceRecordType.DS) && _isInsecureDelegation)
                 return DnssecProofOfNonExistence.InsecureDelegation;
 
+            // RFC 4035 §5.2 / RFC 6840 §4.4: an NSEC3 with the SOA bit is from the child and
+            // must not prove DS absence at the cut.
+            if ((checkType == DnsResourceRecordType.DS) && !_isAncestorDelegation && !_isInsecureDelegation)
+            {
+                foreach (DnsResourceRecordType type in _types)
+                {
+                    if (type == DnsResourceRecordType.SOA)
+                        return DnssecProofOfNonExistence.NoProof;
+                }
+            }
+
             //find if record set exists
             foreach (DnsResourceRecordType type in _types)
             {
