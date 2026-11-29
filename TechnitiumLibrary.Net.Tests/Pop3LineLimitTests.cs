@@ -33,6 +33,31 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(30000, Pop3Client.DefaultTimeoutMilliseconds);
             Assert.Equal(64 * 1024, Pop3Client.MaxLineLength);
             Assert.Equal(16 * 1024 * 1024, Pop3Client.MaxMessageLength);
+            Assert.Equal(100000, Pop3Client.MaxListEntries);
+        }
+
+        [Fact]
+        public void ADotTerminatedListIsParsed()
+        {
+            using (StringReader reader = new StringReader("1 10\r\n2 20\r\n.\r\n"))
+            {
+                Pop3MessageInfo[] list = Pop3Client.ReadPop3List(reader, 8);
+
+                Assert.Equal(2, list.Length);
+                Assert.Equal(1, list[0].MessageNumber);
+                Assert.Equal(10, list[0].MessageSize);
+                Assert.Equal(2, list[1].MessageNumber);
+                Assert.Equal(20, list[1].MessageSize);
+            }
+        }
+
+        [Fact]
+        public void AnOversizedListIsRejected()
+        {
+            using (StringReader reader = new StringReader("1 10\r\n2 20\r\n.\r\n"))
+            {
+                Assert.Throws<Pop3Exception>(() => Pop3Client.ReadPop3List(reader, 1));
+            }
         }
 
         [Fact]

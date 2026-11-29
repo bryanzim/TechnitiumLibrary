@@ -37,6 +37,7 @@ namespace TechnitiumLibrary.Net.Mail
         internal const int DefaultTimeoutMilliseconds = 30000;
         internal const int MaxLineLength = 64 * 1024;
         internal const int MaxMessageLength = 16 * 1024 * 1024;
+        internal const int MaxListEntries = 100000;
 
         TcpClient? _sock;
 
@@ -287,22 +288,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
 
-            List<Pop3MessageInfo> info = new List<Pop3MessageInfo>();
-
-            while (true)
-            {
-                string tmp = ReadPop3Line(_sR!);
-                if (tmp == null)
-                    throw new EndOfStreamException();
-                if (tmp == ".")
-                    break;
-
-                string[] tmp2 = tmp.Split(spaceSeparator);
-
-                info.Add(new Pop3MessageInfo() { MessageNumber = Convert.ToInt32(tmp2[0]), MessageSize = Convert.ToInt32(tmp2[1]) });
-            }
-
-            return info.ToArray();
+            return ReadPop3List(_sR!, MaxListEntries);
         }
 
         public byte[] RETR(int messageNumber)
@@ -372,6 +358,35 @@ namespace TechnitiumLibrary.Net.Mail
         static bool HasPop3LineBreak(string value)
         {
             return (value != null) && (value.IndexOfAny(new char[] { '\r', '\n' }) >= 0);
+        }
+
+        internal static Pop3MessageInfo[] ReadPop3List(TextReader reader, int maxEntries)
+        {
+            if (reader == null)
+                throw new ArgumentNullException(nameof(reader));
+
+            if (maxEntries < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxEntries));
+
+            List<Pop3MessageInfo> info = new List<Pop3MessageInfo>();
+
+            while (true)
+            {
+                string tmp = ReadPop3Line(reader);
+                if (tmp == null)
+                    throw new EndOfStreamException();
+                if (tmp == ".")
+                    break;
+
+                if (info.Count >= maxEntries)
+                    throw new Pop3Exception("POP3 list exceeds the allowed maximum.");
+
+                string[] tmp2 = tmp.Split(spaceSeparator);
+
+                info.Add(new Pop3MessageInfo() { MessageNumber = Convert.ToInt32(tmp2[0]), MessageSize = Convert.ToInt32(tmp2[1]) });
+            }
+
+            return info.ToArray();
         }
 
         internal static byte[] ReadPop3MessageBody(TextReader reader, int maxLength)
