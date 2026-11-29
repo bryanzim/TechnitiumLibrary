@@ -2993,7 +2993,11 @@ namespace TechnitiumLibrary.Net.Dns
 
                                 case DnsResourceRecordType.NS:
                                     {
-                                        //validate if DS records are really missing
+                                        // Only a true referral (empty answer, no DS) needs an insecure-delegation proof.
+                                        // A signed cut carries DS; a positive answer may still list NS in authority.
+                                        if (!RequiresInsecureDelegationProof(response))
+                                            break;
+
                                         DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, question.Name, DnsResourceRecordType.DS, context);
                                         ApplyReferralDsProof(response, question.Name, proofOfNonExistence);
                                     }
@@ -3092,6 +3096,19 @@ namespace TechnitiumLibrary.Net.Dns
                 record.CapTtl(cap);
 
             rrsigRecord.CapTtl(cap);
+        }
+
+        // True referrals have an empty answer and no DS in authority. Signed cuts and positive answers do not.
+        internal static bool RequiresInsecureDelegationProof(DnsDatagram response)
+        {
+            if ((response is null) || (response.Answer.Count > 0))
+                return false;
+
+            if (HasRecordType(response.Authority, DnsResourceRecordType.DS))
+                return false;
+
+            DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
+            return (firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS);
         }
 
         //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
