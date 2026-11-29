@@ -32,7 +32,18 @@ namespace TechnitiumLibrary.ByteTree
 
         protected override byte[] ConvertToByteKey(byte[] key, bool throwException = true)
         {
-            return key;
+            if (key is null)
+            {
+                if (throwException)
+                    throw new ArgumentNullException(nameof(key));
+
+                return null!;
+            }
+
+            // Clone so callers cannot mutate a key after it is stored in the tree.
+            byte[] copy = new byte[key.Length];
+            Buffer.BlockCopy(key, 0, copy, 0, key.Length);
+            return copy;
         }
     }
 
@@ -487,7 +498,11 @@ namespace TechnitiumLibrary.ByteTree
                     if (currentNode._children is null)
                         break;
 
-                    Node child = Volatile.Read(ref currentNode._children[key[currentNode._depth]]);
+                    int next = key[currentNode._depth];
+                    if (next >= currentNode._children.Length)
+                        return null; // key byte outside this tree's keySpace
+
+                    Node child = Volatile.Read(ref currentNode._children[next]);
                     if (child is null)
                         return null; //value not found
 
