@@ -269,7 +269,8 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         {
             return new HttpClientHandler()
             {
-                AllowAutoRedirect = false
+                AllowAutoRedirect = false,
+                UseProxy = false // LAN device traffic must not leave via a system/environment proxy
             };
         }
 
@@ -277,6 +278,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         {
             HttpClient client = (handler == null) ? new HttpClient(CreateHandler()) : new HttpClient(handler, disposeHandler: false);
             client.MaxResponseContentBufferSize = MaxResponseLength;
+            client.Timeout = TimeSpan.FromSeconds(15);
             return client;
         }
 
