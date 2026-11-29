@@ -53,6 +53,9 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             switch (algorithm)
             {
                 case DnssecAlgorithm.RSAMD5:
+                    // RFC 8624: MUST NOT validate RSAMD5 signatures.
+                    return new DnssecPublicKey(rawPublicKey);
+
                 case DnssecAlgorithm.RSASHA1:
                 case DnssecAlgorithm.RSASHA256:
                 case DnssecAlgorithm.RSASHA512:
