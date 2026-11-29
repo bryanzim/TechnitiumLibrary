@@ -127,16 +127,19 @@ namespace TechnitiumLibrary.Security.Cryptography
                         if (password == null)
                             throw new InvalidCryptoContainerException("Password required.");
 
-                        SymmetricEncryptionAlgorithm cryptoAlgo = (SymmetricEncryptionAlgorithm)s.ReadByte();
-                        int keySizeBytes = s.ReadByte();
+                        SymmetricEncryptionAlgorithm cryptoAlgo = (SymmetricEncryptionAlgorithm)ReadHeaderByte(s);
+                        int keySizeBytes = ReadHeaderByte(s);
 
-                        byte[] IV = new byte[s.ReadByte()];
+                        if ((keySizeBytes != 16) && (keySizeBytes != 24) && (keySizeBytes != 32))
+                            throw new InvalidCryptoContainerException("CryptoContainer key size is not supported.");
+
+                        byte[] IV = new byte[ReadHeaderByte(s)];
                         s.ReadExactly(IV, 0, IV.Length);
 
-                        byte[] salt = new byte[s.ReadByte()];
+                        byte[] salt = new byte[ReadHeaderByte(s)];
                         s.ReadExactly(salt, 0, salt.Length);
 
-                        byte[] HMAC = new byte[s.ReadByte()];
+                        byte[] HMAC = new byte[ReadHeaderByte(s)];
                         s.ReadExactly(HMAC, 0, HMAC.Length);
 
                         byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
@@ -160,6 +163,15 @@ namespace TechnitiumLibrary.Security.Cryptography
                 default:
                     throw new InvalidCryptoContainerException("CryptoContainer format version not supported.");
             }
+        }
+
+        static int ReadHeaderByte(Stream s)
+        {
+            int value = s.ReadByte();
+            if (value < 0)
+                throw new EndOfStreamException();
+
+            return value;
         }
 
         static byte[] ReadCipherText(Stream s, int maxLength)
