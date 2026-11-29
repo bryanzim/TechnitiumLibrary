@@ -327,8 +327,21 @@ namespace TechnitiumLibrary
 
         public static T? GetPropertyValue<T>(this JsonElement jsonElement, string propertyName, Func<string, T> parse, T? defaultValue)
         {
-            if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue) && (jsonValue.ValueKind == JsonValueKind.String))
-                return parse(jsonValue.ToString());
+            if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue))
+            {
+                switch (jsonValue.ValueKind)
+                {
+                    case JsonValueKind.String:
+                        return parse(jsonValue.ToString());
+
+                    case JsonValueKind.Null:
+                        return defaultValue; //explicit null is treated as not set
+
+                    default:
+                        // same failure type as GetBoolean/GetInt32 for a mistyped property; do not silently apply the default
+                        throw new InvalidOperationException("The JSON property '" + propertyName + "' must be a string but was " + jsonValue.ValueKind + ".");
+                }
+            }
 
             return defaultValue;
         }
