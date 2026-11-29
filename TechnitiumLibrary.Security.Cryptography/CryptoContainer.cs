@@ -29,6 +29,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region variables
 
         const int PBKDF2_ITERATION_COUNT = 200000;
+        const int MAX_CIPHERTEXT_LENGTH = 16 * 1024 * 1024;
+        const int MAX_CIPHER_TEXT_LENGTH = 16 * 1024 * 1024;
 
         SymmetricCryptoKey _containerKey;
         PBKDF2 _kdf;
@@ -105,6 +107,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (s.ReadByte()) //version
             {
                 case 0:
+                    if (password is not null)
+                        throw new InvalidCryptoContainerException("A password-protected CryptoContainer cannot be version 0 plaintext.");
+
                     ReadPlainTextFrom(s);
                     break;
 
@@ -135,12 +140,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         byte[] HMAC = new byte[s.ReadByte()];
                         s.ReadExactly(HMAC, 0, HMAC.Length);
 
-                        byte[] cipherText;
-                        using (MemoryStream cipherBuffer = new MemoryStream())
-                        {
-                            s.CopyTo(cipherBuffer);
-                            cipherText = cipherBuffer.ToArray();
-                        }
+                        byte[] cipherText = ReadBoundedCipherText(s);
 
                         _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
                         byte[] key = _kdf.GetBytes(keySizeBytes);
@@ -163,9 +163,68 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
+        static byte[] ReadCipherText(Stream s, int maxLength)
+        {
+            if (s.CanSeek)
+            {
+                long remaining = s.Length - s.Position;
+                if ((remaining < 0) || (remaining > maxLength))
+                    throw new InvalidCryptoContainerException("CryptoContainer ciphertext exceeds the allowed maximum.");
+
+                if (remaining == 0)
+                    return Array.Empty<byte>();
+
+                byte[] bounded = new byte[(int)remaining];
+                s.ReadExactly(bounded, 0, bounded.Length);
+                return bounded;
+            }
+
+            using (MemoryStream cipherBuffer = new MemoryStream())
+            {
+                byte[] buffer = new byte[81920];
+                int total = 0;
+
+                while (true)
+                {
+                    int want = maxLength - total + 1;
+                    if (want > buffer.Length)
+                        want = buffer.Length;
+
+                    int read = s.Read(buffer, 0, want);
+                    if (read == 0)
+                        return cipherBuffer.ToArray();
+
+                    if (total > (maxLength - read))
+                        throw new InvalidCryptoContainerException("CryptoContainer ciphertext exceeds the allowed maximum.");
+
+                    cipherBuffer.Write(buffer, 0, read);
+                    total += read;
+                }
+            }
+        }
+
         protected abstract void ReadPlainTextFrom(Stream s);
 
         protected abstract void WritePlainTextTo(Stream s);
+
+        static byte[] ReadBoundedCipherText(Stream s)
+        {
+            using (MemoryStream cipherBuffer = new MemoryStream())
+            {
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+
+                while ((read = s.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (cipherBuffer.Length + read > MAX_CIPHER_TEXT_LENGTH)
+                        throw new InvalidCryptoContainerException("CryptoContainer ciphertext exceeds the allowed maximum.");
+
+                    cipherBuffer.Write(buffer, 0, read);
+                }
+
+                return cipherBuffer.ToArray();
+            }
+        }
 
         static bool HmacEquals(byte[] stored, byte[] computed)
         {
@@ -206,6 +265,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public void WriteTo(Stream s)
         {
+            // The HMAC is written as a placeholder and patched by seeking back. A forward-only stream would keep that hole.
+            if ((_containerKey != null) && !s.CanSeek)
+                throw new NotSupportedException("CryptoContainer encryption requires a seekable stream so the HMAC can be written without leaving a MAC hole.");
+
             s.Write(Encoding.ASCII.GetBytes("CC"), 0, 2); //format
 
             if (_containerKey == null)
@@ -215,6 +278,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
             else
             {
+                if (!s.CanSeek)
+                    throw new NotSupportedException("A password-protected CryptoContainer can only be written to a seekable stream.");
+
                 byte[] iv = new byte[_containerKey.IV.Length];
                 RandomNumberGenerator.Fill(iv);
                 _containerKey.IV = iv;
@@ -250,6 +316,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 s.Position = hmacPosition;
                 s.Write(computedHMAC, 0, 32);
+                s.SetLength(endPosition);
                 s.Position = endPosition;
             }
         }

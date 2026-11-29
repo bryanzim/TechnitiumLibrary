@@ -63,6 +63,37 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void APasswordRejectsVersion0Plaintext()
+        {
+            using (CertificateStore store = CreateStore(null))
+            using (MemoryStream stream = new MemoryStream())
+            {
+                store.WriteTo(stream);
+                stream.Position = 0;
+
+                Assert.Throws<InvalidCryptoContainerException>(() => new CertificateStore(stream, "correct horse"));
+            }
+        }
+
+        [Fact]
+        public void WriteToTruncatesAStaleTail()
+        {
+            using (CertificateStore store = CreateStore("correct horse"))
+            {
+                byte[] buffer = new byte[10000];
+                using (MemoryStream stream = new MemoryStream(buffer, 0, buffer.Length, true, true))
+                {
+                    store.WriteTo(stream);
+                    Assert.True(stream.Length < 10000);
+
+                    stream.Position = 0;
+                    using (CertificateStore loaded = new CertificateStore(stream, "correct horse"))
+                        Assert.Equal("container-1", loaded.Certificate.SerialNumber);
+                }
+            }
+        }
+
         [Theory]
         [InlineData(1)]
         [InlineData(2)]
