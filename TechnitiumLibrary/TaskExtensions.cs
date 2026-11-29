@@ -37,6 +37,13 @@ namespace TechnitiumLibrary
                 cancellationToken.ThrowIfCancellationRequested();
 
                 timeoutCancellationTokenSource.Cancel(); //to stop running task
+                try
+                {
+                    await task;
+                }
+                catch (OperationCanceledException)
+                { }
+
                 throw new TimeoutException();
             }
 
@@ -57,6 +64,13 @@ namespace TechnitiumLibrary
                 cancellationToken.ThrowIfCancellationRequested();
 
                 timeoutCancellationTokenSource.Cancel(); //to stop running task
+                try
+                {
+                    await task;
+                }
+                catch (OperationCanceledException)
+                { }
+
                 throw new TimeoutException();
             }
 

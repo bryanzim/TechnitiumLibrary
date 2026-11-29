@@ -251,7 +251,7 @@ namespace TechnitiumLibrary.IO
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
         }
 
