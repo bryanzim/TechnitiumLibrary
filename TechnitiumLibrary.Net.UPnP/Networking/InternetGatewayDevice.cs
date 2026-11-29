@@ -39,7 +39,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                                                 "MAN:\"ssdp:discover\"\r\n" +
                                                                 "MX:3\r\n\r\n");
 
-        readonly static HttpClient _httpClient = new HttpClient(CreateHandler());
+        readonly static HttpClient _httpClient = CreateHttpClient();
 
         internal const int MaxResponseLength = 2 * 1024 * 1024;
 
@@ -252,6 +252,13 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 AllowAutoRedirect = false
             };
+        }
+
+        internal static HttpClient CreateHttpClient(HttpMessageHandler handler = null)
+        {
+            HttpClient client = (handler == null) ? new HttpClient(CreateHandler()) : new HttpClient(handler, disposeHandler: false);
+            client.MaxResponseContentBufferSize = MaxResponseLength;
+            return client;
         }
 
         // UPnP description and SOAP XML must not expand DTDs (billion laughs from a LAN device).
@@ -729,7 +736,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 try
                 {
-                    using (HttpResponseMessage response = _httpClient.Send(request))
+                    using (HttpResponseMessage response = _httpClient.Send(request, HttpCompletionOption.ResponseHeadersRead))
                     {
                         using (Stream stream = response.Content.ReadAsStream())
                         {
