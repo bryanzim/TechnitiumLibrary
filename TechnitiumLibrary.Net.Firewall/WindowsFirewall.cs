@@ -223,8 +223,16 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsTargetPort(rule.LocalPorts, port))
+                if ((rule.Protocol == (int)protocol)
+                    && FirewallRuleSelection.MatchesManagedPortRule(
+                        rule.LocalPorts,
+                        port,
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                {
                     removeRules.Add(rule);
+                }
             }
 
             foreach (INetFwRule rule in removeRules)
@@ -254,8 +262,16 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsTargetPort(rule.LocalPorts, port))
+                if ((rule.Protocol == (int)protocol)
+                    && FirewallRuleSelection.MatchesManagedPortRule(
+                        rule.LocalPorts,
+                        port,
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                {
                     return true;
+                }
             }
 
             return false;
