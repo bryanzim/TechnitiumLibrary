@@ -308,6 +308,8 @@ namespace TechnitiumLibrary.Net.Tor
                             catch
                             { }
 
+                            TryDeleteTorrc(_configPath);
+                            _configPath = null;
                             throw;
                         }
                     }
@@ -345,11 +347,11 @@ namespace TechnitiumLibrary.Net.Tor
                     _sR.Dispose();
                     _process.Dispose();
                     _process = null;
-
-                    // Remove torrc so hashed control password / proxy authenticator secrets are not left on disk.
-                    TryDeleteTorrc(_configPath);
-                    _configPath = null;
                 }
+
+                // Always clear torrc, including after a failed Start that never set _process.
+                TryDeleteTorrc(_configPath);
+                _configPath = null;
             }
         }
 
