@@ -1140,11 +1140,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         if (DnsDatagram.EqualsIgnoreCaseAscii(authority.Name, zoneCut))
                                         {
-                                            //empty response with authority name servers that match the zone cut; dont cache authority section with NS records
-                                            DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, _negativeRecordTtl, new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, response.RCODE, [question], Array.Empty<DnsResourceRecord>(), Array.Empty<DnsResourceRecord>(), Array.Empty<DnsResourceRecord>(), response.EDNS, response.DnsClientExtendedErrors));
-                                            record.SetExpiry(_minimumRecordTtl, _maximumRecordTtl, _serveStaleTtl, _serveStaleAnswerTtl);
-
-                                            InternalCacheRecords(new DnsResourceRecord[] { record }, eDnsClientSubnet, response.Metadata);
+                                            //RFC 2308 §5: empty NS answer at the zone cut has no SOA — do not invent a SOA-less NegativeCache
                                             isReferralResponse = false;
                                             break;
                                         }
