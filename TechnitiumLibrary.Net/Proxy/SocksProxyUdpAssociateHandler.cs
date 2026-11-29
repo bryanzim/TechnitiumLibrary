@@ -328,8 +328,35 @@ namespace TechnitiumLibrary.Net.Proxy
             if (expected.Equals(actual))
                 return true;
 
-            // Domain destinations must be resolved by the caller into IP keys; port-only matching is unsafe.
+            // Domain destinations are matched by the caller through TryPinDomainReplySource; port-only matching is unsafe.
             return false;
+        }
+
+        // A domain destination's reply carries an IP source, so it can never equal the DomainEndPoint.
+        // Pin the first reply source (port must match) and require every later reply to come from that same IP:port.
+        internal static bool TryPinDomainReplySource(ref IPEndPoint? pinned, EndPoint expected, EndPoint actual)
+        {
+            if ((expected is null) || (actual is null))
+                return false;
+
+            if (expected is not DomainEndPoint domain)
+                return IsAcceptableUdpReplySource(expected, actual);
+
+            if (actual is not IPEndPoint actualIp)
+                return false;
+
+            if ((domain.Port != 0) && (domain.Port != actualIp.Port))
+                return false;
+
+            IPAddress actualAddress = actualIp.Address.IsIPv4MappedToIPv6 ? actualIp.Address.MapToIPv4() : actualIp.Address;
+
+            if (pinned is null)
+            {
+                pinned = new IPEndPoint(actualAddress, actualIp.Port);
+                return true;
+            }
+
+            return (pinned.Port == actualIp.Port) && pinned.Address.Equals(actualAddress);
         }
 
         bool IsFromRelay(EndPoint remoteEP)
@@ -358,15 +385,22 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool>? isResponseValid = null, CancellationToken cancellationToken = default)
         {
+            IPEndPoint? pinnedReplySource = null;
+
             async Task<int> ReceiveFromAsync(CancellationToken cancellationToken)
             {
                 while (true)
                 {
                     SocketReceiveFromResult result = await this.ReceiveFromAsync(response, cancellationToken);
 
-                    // Domain destinations resolve to an IP in the reply; require at least the destination port.
-                    if (IsAcceptableUdpReplySource(remoteEP, result.RemoteEndPoint) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes)))
+                    // Domain destinations reply from an IP: the first matching reply source is pinned for the rest of the query.
+                    // A reply is only pinned once it also passes validation, so a forged datagram cannot claim the pin.
+                    IPEndPoint? candidatePin = pinnedReplySource;
+                    if (TryPinDomainReplySource(ref candidatePin, remoteEP, result.RemoteEndPoint) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes)))
+                    {
+                        pinnedReplySource = candidatePin;
                         return result.ReceivedBytes; //got valid response
+                    }
                 }
             }
 

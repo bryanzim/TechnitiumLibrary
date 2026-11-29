@@ -91,6 +91,35 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void DomainReplySourcePinsFirstIpAndRejectsOthers()
+        {
+            DomainEndPoint expected = new DomainEndPoint("tracker.example", 80);
+            IPEndPoint? pinned = null;
+
+            Assert.False(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("1.1.1.1"), 81))); //wrong port
+            Assert.Null(pinned);
+
+            Assert.True(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("1.1.1.1"), 80)));
+            Assert.NotNull(pinned);
+
+            Assert.True(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("1.1.1.1"), 80)));
+            Assert.True(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("::ffff:1.1.1.1"), 80)));
+            Assert.False(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("2.2.2.2"), 80)));
+            Assert.False(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new DomainEndPoint("tracker.example", 80)));
+        }
+
+        [Fact]
+        public void IpDestinationReplySourceStillRequiresExactMatch()
+        {
+            IPEndPoint? pinned = null;
+            IPEndPoint expected = new IPEndPoint(IPAddress.Parse("1.1.1.1"), 80);
+
+            Assert.True(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("1.1.1.1"), 80)));
+            Assert.False(SocksProxyUdpAssociateHandler.TryPinDomainReplySource(ref pinned, expected, new IPEndPoint(IPAddress.Parse("2.2.2.2"), 80)));
+            Assert.Null(pinned);
+        }
+
+        [Fact]
         public void DomainUdpQueryRepliesRequireExactEndpointMatch()
         {
             Assert.False(SocksProxyUdpAssociateHandler.IsAcceptableUdpReplySource(new DomainEndPoint("tracker.example", 80), new IPEndPoint(IPAddress.Parse("1.1.1.1"), 80)));
