@@ -18,6 +18,23 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task TransferEncodingWithContentLengthIsRejected()
+        {
+            byte[] request = Encoding.ASCII.GetBytes("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n");
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpRequest.ReadRequestAsync(new MemoryStream(request)));
+
+            byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n");
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
+        }
+
+        [Fact]
+        public async Task ResponseStatusCodeMustBeAnInteger()
+        {
+            byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 OK Broken\r\n\r\n");
+            await Assert.ThrowsAsync<InvalidDataException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
+        }
+
+        [Fact]
         public async Task ContentLengthReadsTheDigitCount()
         {
             byte[] request = Encoding.ASCII.GetBytes("POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcEXTRA");

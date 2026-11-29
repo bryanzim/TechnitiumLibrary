@@ -162,13 +162,25 @@ namespace TechnitiumLibrary.Net.Http
                     if (parts.Length != 2)
                         throw new InvalidDataException("Invalid HTTP request.");
 
-                    httpRequest._headers.Add(parts[0], parts[1]);
+                    try
+                    {
+                        httpRequest._headers.Add(parts[0], parts[1]);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        throw new InvalidDataException("Invalid HTTP request header.", ex);
+                    }
                 }
 
                 if (!sawBlankLine)
                     throw new InvalidDataException("Invalid HTTP request.");
 
                 string? strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
+                string strContentLength = httpRequest._headers[HttpRequestHeader.ContentLength];
+                // RFC 9112 §6.3: a message with both Transfer-Encoding and Content-Length must be rejected.
+                if (!string.IsNullOrEmpty(strTransferEncoding) && !string.IsNullOrEmpty(strContentLength))
+                    throw new HttpRequestException("Messages must not include both Transfer-Encoding and Content-Length.");
+
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))
@@ -178,7 +190,6 @@ namespace TechnitiumLibrary.Net.Http
                     return httpRequest;
                 }
 
-                string strContentLength = httpRequest._headers[HttpRequestHeader.ContentLength];
                 if (!string.IsNullOrEmpty(strContentLength))
                 {
                     if (!TryParseContentLength(strContentLength, out int contentLength))

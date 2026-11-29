@@ -109,7 +109,10 @@ namespace TechnitiumLibrary.Net.Http
                     throw new InvalidDataException("Invalid HTTP response.");
 
                 httpResponse._protocol = requestParts[0];
-                httpResponse._statusCode = int.Parse(requestParts[1]);
+                if (!int.TryParse(requestParts[1], out int statusCode) || (statusCode < 100) || (statusCode > 599))
+                    throw new InvalidDataException("Invalid HTTP response status code.");
+
+                httpResponse._statusCode = statusCode;
                 httpResponse._statusMessage = requestParts[2];
 
                 bool sawBlankLine = false;
@@ -126,7 +129,14 @@ namespace TechnitiumLibrary.Net.Http
                     if (parts.Length != 2)
                         throw new InvalidDataException("Invalid HTTP response.");
 
-                    httpResponse._headers.Add(parts[0], parts[1]);
+                    try
+                    {
+                        httpResponse._headers.Add(parts[0], parts[1]);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        throw new InvalidDataException("Invalid HTTP response header.", ex);
+                    }
                 }
 
                 if (!sawBlankLine)
@@ -143,6 +153,10 @@ namespace TechnitiumLibrary.Net.Http
                 }
 
                 string? strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
+                string strContentLength = httpResponse._headers[HttpRequestHeader.ContentLength];
+                if (!string.IsNullOrEmpty(strTransferEncoding) && !string.IsNullOrEmpty(strContentLength))
+                    throw new HttpRequestException("Messages must not include both Transfer-Encoding and Content-Length.");
+
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))
@@ -152,7 +166,6 @@ namespace TechnitiumLibrary.Net.Http
                     return httpResponse;
                 }
 
-                string strContentLength = httpResponse._headers[HttpRequestHeader.ContentLength];
                 if (!string.IsNullOrEmpty(strContentLength))
                 {
                     if (!HttpRequest.TryParseContentLength(strContentLength, out int contentLength))
