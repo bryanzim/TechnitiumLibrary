@@ -14,7 +14,7 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData("ED25519-V3:abc+/=def")]
         [InlineData("abcdefghijklmnopqrstuv234567")]
         [InlineData("p@ss:word")]
-        [InlineData("DOMAIN\\user")]
+        [InlineData("DOMAIN/user")]
         public void TorTokensAllowOrdinaryValues(string value)
         {
             TorController.ValidateTorToken(value, "value", true);
@@ -27,6 +27,8 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData("user\tname", "serviceId")]
         [InlineData("say\"quote", "clientBasicAuthUser")]
         [InlineData("has\u0000null", "clientBasicAuthCookie")]
+        [InlineData("hash#comment", "Password")]
+        [InlineData("line\\continue", "UserName")]
         public void TorTokensRejectControlInjection(string value, string paramName)
         {
             ArgumentException ex = Assert.Throws<ArgumentException>(() => TorController.ValidateTorToken(value, paramName, true));

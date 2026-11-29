@@ -186,8 +186,9 @@ namespace TechnitiumLibrary.Net.Tor
             for (int i = 0; i < value.Length; i++)
             {
                 char c = value[i];
-                if ((c == ' ') || (c == '"') || char.IsControl(c))
-                    throw new ArgumentException("Value contains a space, quote, or control character.", paramName);
+                // '#' starts a torrc comment; '\' continues a line. Both corrupt credential lines.
+                if ((c == ' ') || (c == '"') || (c == '#') || (c == '\\') || char.IsControl(c))
+                    throw new ArgumentException("Value contains a space, quote, comment, continuation, or control character.", paramName);
             }
         }
 
