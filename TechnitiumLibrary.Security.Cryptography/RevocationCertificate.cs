@@ -83,9 +83,94 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (certToCheck.RevocationURL == null)
                 throw new CryptoException("Certificate does not support revocation.");
 
-            using (SocketsHttpHandler handler = CreateSecureHandler(proxy))
+            using (HttpMessageHandler handler = CreateSecureMessageHandler(proxy))
             {
                 return IsRevoked(certToCheck, handler, out revokeCert, timeout, softFail);
+            }
+        }
+
+        // Without a proxy the SocketsHttpHandler.ConnectCallback resolves and filters the destination itself. With a proxy
+        // the callback only sees the proxy hop and the destination is resolved by the proxy, so the destination is also resolved
+        // locally (for filtering only) and every address must be allowed before the request is sent. The proxy may still resolve
+        // differently (DNS rebinding); the local check is a best-effort fail-closed filter, preferred over no filtering at all.
+        internal static HttpMessageHandler CreateSecureMessageHandler(NetProxy proxy = null, Func<string, CancellationToken, Task<IPAddress[]>> resolver = null)
+        {
+            SocketsHttpHandler inner = CreateSecureHandler(proxy);
+
+            if (proxy == null)
+                return inner;
+
+            return new DestinationFilterHandler(inner, resolver);
+        }
+
+        internal static async Task EnsureDestinationAllowedAsync(Uri destination, Func<string, CancellationToken, Task<IPAddress[]>> resolver, CancellationToken cancellationToken)
+        {
+            if (destination is null)
+                throw new CryptoException("Revocation URL host is not allowed.");
+
+            string host = destination.DnsSafeHost;
+
+            if (!IsAllowedRevocationHost(host))
+                throw new CryptoException("Revocation URL host is not allowed.");
+
+            if (IPAddress.TryParse(host, out IPAddress literal))
+            {
+                if (!IsAllowedRevocationAddress(literal))
+                    throw new CryptoException("Revocation URL host is not allowed.");
+
+                return;
+            }
+
+            IPAddress[] addresses;
+
+            try
+            {
+                addresses = await (resolver ?? DefaultResolveAsync)(host, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new CryptoException("Revocation URL host could not be resolved.", ex);
+            }
+
+            if ((addresses == null) || (addresses.Length == 0))
+                throw new CryptoException("Revocation URL host could not be resolved.");
+
+            foreach (IPAddress address in addresses)
+            {
+                if (!IsAllowedRevocationAddress(address))
+                    throw new CryptoException("Revocation URL host is not allowed.");
+            }
+        }
+
+        static Task<IPAddress[]> DefaultResolveAsync(string host, CancellationToken cancellationToken)
+        {
+            return System.Net.Dns.GetHostAddressesAsync(host, cancellationToken);
+        }
+
+        sealed class DestinationFilterHandler : DelegatingHandler
+        {
+            readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolver;
+
+            public DestinationFilterHandler(HttpMessageHandler inner, Func<string, CancellationToken, Task<IPAddress[]>> resolver)
+                : base(inner)
+            {
+                _resolver = resolver;
+            }
+
+            protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                EnsureDestinationAllowedAsync(request.RequestUri, _resolver, cancellationToken).GetAwaiter().GetResult();
+                return base.Send(request, cancellationToken);
+            }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                await EnsureDestinationAllowedAsync(request.RequestUri, _resolver, cancellationToken).ConfigureAwait(false);
+                return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
         }
 
