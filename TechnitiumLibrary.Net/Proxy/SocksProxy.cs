@@ -111,8 +111,13 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        private static async Task<EndPoint> RequestAsync(Stream s, SocksProxyRequest request, CancellationToken cancellationToken)
+        // Bounds the request/first-reply exchange (the later BIND accept reply is read elsewhere and may legitimately wait).
+        internal static async Task<EndPoint> RequestAsync(Stream s, SocksProxyRequest request, CancellationToken cancellationToken, int timeoutMilliseconds = DefaultHandshakeTimeoutMilliseconds)
         {
+            using CancellationTokenSource requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            requestTimeout.CancelAfter(timeoutMilliseconds);
+            cancellationToken = requestTimeout.Token;
+
             await request.WriteToAsync(s, cancellationToken);
             await s.FlushAsync(cancellationToken);
 

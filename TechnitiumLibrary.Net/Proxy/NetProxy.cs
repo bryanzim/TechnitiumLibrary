@@ -147,16 +147,27 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region protected
 
-        protected static async Task<Socket> GetTcpConnectionAsync(EndPoint ep, CancellationToken cancellationToken)
+        internal const int DefaultConnectTimeoutMilliseconds = 30000;
+
+        protected static Task<Socket> GetTcpConnectionAsync(EndPoint ep, CancellationToken cancellationToken)
         {
+            return GetTcpConnectionAsync(ep, DefaultConnectTimeoutMilliseconds, cancellationToken);
+        }
+
+        // A black-holed proxy address must not leave ConnectAsync pending until the OS gives up.
+        internal static async Task<Socket> GetTcpConnectionAsync(EndPoint ep, int connectTimeoutMilliseconds, CancellationToken cancellationToken)
+        {
+            using CancellationTokenSource connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectTimeout.CancelAfter(connectTimeoutMilliseconds);
+
             if (ep.AddressFamily == AddressFamily.Unspecified)
-                ep = await ep.GetIPEndPointAsync(cancellationToken: cancellationToken);
+                ep = await ep.GetIPEndPointAsync(cancellationToken: connectTimeout.Token);
 
             Socket socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
             try
             {
-                await socket.ConnectAsync(ep, cancellationToken);
+                await socket.ConnectAsync(ep, connectTimeout.Token);
                 socket.NoDelay = true;
                 return socket;
             }
