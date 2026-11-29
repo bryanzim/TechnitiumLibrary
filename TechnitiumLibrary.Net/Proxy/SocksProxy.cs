@@ -267,31 +267,31 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<SocksProxyUdpAssociateHandler> UdpAssociateAsync(EndPoint localEP, CancellationToken cancellationToken = default)
         {
-            //bind local ep
-            Socket udpSocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            udpSocket.Bind(localEP);
-
-            //connect to proxy server
-            Socket socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+            Socket? udpSocket = null;
+            Socket? socket = null;
 
             try
             {
+                udpSocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                udpSocket.Bind(localEP);
+
+                socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+
                 Stream stream = new WriteBufferedStream(new NetworkStream(socket));
 
                 await AuthenticateAsync(stream, cancellationToken);
                 EndPoint relayEP = await RequestAsync(stream, new SocksProxyRequest(SocksProxyRequestCommand.UdpAssociate, udpSocket.LocalEndPoint), cancellationToken);
                 relayEP = SocksProxyServer.ReplaceUnreachableBindEndPoint(relayEP, socket.RemoteEndPoint);
 
-                return new SocksProxyUdpAssociateHandler(socket, udpSocket, relayEP);
+                SocksProxyUdpAssociateHandler handler = new SocksProxyUdpAssociateHandler(socket, udpSocket, relayEP);
+                udpSocket = null;
+                socket = null;
+                return handler;
             }
             catch
             {
-                if (socket != null)
-                    socket.Dispose();
-
-                if (udpSocket != null)
-                    udpSocket.Dispose();
-
+                socket?.Dispose();
+                udpSocket?.Dispose();
                 throw;
             }
         }
