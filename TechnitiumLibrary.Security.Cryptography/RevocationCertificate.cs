@@ -470,6 +470,9 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             Certificate signingCert = GetSigningCertificate(certToCheck);
 
+            HashAlgorithms.EnsureAllowedForVerification(hashAlgo);
+            AsymmetricCryptoKey.EnsurePublicKeyStrength(signingCert.PublicKeyEncryptionAlgorithm, signingCert.PublicKeyXML);
+
             return AsymmetricCryptoKey.Verify(GetHash(version, hashAlgo, certToCheck.SerialNumber, revokedOnUTC), signature, hashAlgo, signingCert);
         }
 

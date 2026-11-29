@@ -463,6 +463,11 @@ namespace TechnitiumLibrary.Security.Cryptography
             #endregion
         }
 
+        static bool IsRevocationTransportFailure(Exception ex)
+        {
+            return (ex is System.Net.Http.HttpRequestException) || (ex is IOException) || (ex is System.Threading.Tasks.TaskCanceledException) || (ex is TimeoutException);
+        }
+
         public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000, bool softFail = false)
         {
             bool revoked = false;
@@ -478,12 +483,18 @@ namespace TechnitiumLibrary.Security.Cryptography
                 {
                     throw;
                 }
+                catch (CryptoException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (softFail && IsRevocationTransportFailure(ex))
+                {
+                    //soft-fail only covers transport failures; parse, signature, and other errors are never ignored
+                    revoked = false;
+                }
                 catch (Exception ex)
                 {
-                    if (softFail)
-                        revoked = false;
-                    else
-                        throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
+                    throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
                 }
             }
 
