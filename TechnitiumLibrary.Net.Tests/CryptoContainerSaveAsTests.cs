@@ -92,6 +92,47 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Empty(Directory.GetFileSystemEntries(_directory));
         }
 
+        [Fact]
+        public void TheTempFileModeDefaultsToOwnerReadWriteAndKeepsAnExistingMode()
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, CryptoContainer.SelectTempFileMode(null));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, CryptoContainer.SelectTempFileMode(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead));
+        }
+
+        [Fact]
+        public void ANewContainerFileIsOwnerReadWriteOnlyOnUnix()
+        {
+            if (OperatingSystem.IsWindows())
+                return;
+
+            string path = Path.Combine(_directory, "private.cc");
+
+            using (PayloadContainer container = Create("secret", "correct horse"))
+                container.SaveAs(path);
+
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        }
+
+        [Fact]
+        public void ReplacingAContainerKeepsItsUnixModeOnUnix()
+        {
+            if (OperatingSystem.IsWindows())
+                return;
+
+            string path = Path.Combine(_directory, "shared.cc");
+
+            using (PayloadContainer first = Create("old", null))
+                first.SaveAs(path);
+
+            UnixFileMode shared = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+            File.SetUnixFileMode(path, shared);
+
+            using (PayloadContainer second = Create("new", null))
+                second.SaveAs(path);
+
+            Assert.Equal(shared, File.GetUnixFileMode(path));
+            Assert.Single(Directory.GetFileSystemEntries(_directory));
+        }
         static PayloadContainer Create(string payload, string password)
         {
             return password is null

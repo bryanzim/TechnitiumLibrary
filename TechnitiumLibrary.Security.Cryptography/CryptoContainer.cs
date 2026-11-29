@@ -248,19 +248,51 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region public
 
         // Writes a sibling temporary file and swaps it in, so a failure or crash while serializing never truncates or half-writes the existing container.
+        // An existing container keeps its permissions across the atomic swap; a new one is owner read/write only.
+        internal static UnixFileMode SelectTempFileMode(UnixFileMode? existingMode)
+        {
+            return existingMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
         public void SaveAs(string file)
         {
             string fullPath = Path.GetFullPath(file);
             string directory = Path.GetDirectoryName(fullPath)!;
             string tempPath = Path.Combine(directory, "." + Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
 
+            UnixFileMode? existingMode = null;
+            if (!OperatingSystem.IsWindows() && File.Exists(fullPath))
+            {
+                try
+                {
+                    existingMode = File.GetUnixFileMode(fullPath);
+                }
+                catch
+                { }
+            }
+
             try
             {
-                using (FileStream fS = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                FileStreamOptions options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.ReadWrite,
+                    Share = FileShare.None
+                };
+
+                //Unix: create the temp file private from the start; Windows ignores the mode.
+                if (!OperatingSystem.IsWindows())
+                    options.UnixCreateMode = SelectTempFileMode(existingMode);
+
+                using (FileStream fS = new FileStream(tempPath, options))
                 {
                     WriteTo(fS);
                     fS.Flush(true);
                 }
+
+                //the swap carries the temp file's mode, so apply the exact mode after umask has had its say
+                if (!OperatingSystem.IsWindows())
+                    File.SetUnixFileMode(tempPath, SelectTempFileMode(existingMode));
 
                 if (File.Exists(fullPath))
                     File.Replace(tempPath, fullPath, null);
