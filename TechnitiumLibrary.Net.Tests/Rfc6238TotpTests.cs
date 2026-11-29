@@ -58,6 +58,19 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void TryValidateTotpRejectsReplayOfTheSameStep()
+        {
+            using (Authenticator authenticator = Create(8))
+            {
+                string current = authenticator.GetTOTP();
+                Assert.True(authenticator.TryValidateTOTP(current, out long step));
+                Assert.True(step >= 0);
+                Assert.False(authenticator.TryValidateTOTP(current, out _));
+                Assert.Equal(step, authenticator.LastAcceptedStep);
+            }
+        }
+
+        [Fact]
         public void SecretsMustBeAtLeastOneHundredTwentyEightBits()
         {
             Assert.Equal(16, AuthenticatorKeyUri.MinSecretBytes);

@@ -29,12 +29,14 @@ namespace TechnitiumLibrary.Security.OTP
     //TOTP: Time-Based One-Time Password Algorithm 
     //https://datatracker.ietf.org/doc/rfc6238/
 
-    public class Authenticator
+    public class Authenticator : IDisposable
     {
         #region variables
 
         readonly AuthenticatorKeyUri _keyUri;
         readonly byte[] _key;
+        long _lastAcceptedStep = -1;
+        bool _disposed;
 
         #endregion
 
@@ -47,6 +49,20 @@ namespace TechnitiumLibrary.Security.OTP
 
             _keyUri = keyUri;
             _key = Base32.FromBase32String(_keyUri.Secret);
+        }
+
+        #endregion
+
+        #region IDisposable
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            CryptographicOperations.ZeroMemory(_key);
+            _disposed = true;
+            GC.SuppressFinalize(this);
         }
 
         #endregion
@@ -102,15 +118,18 @@ namespace TechnitiumLibrary.Security.OTP
 
         private static string TOTP(byte[] k, DateTime dateTime, int t0 = 0, int period = 30, int digits = 6, string algorithm = "SHA1")
         {
+            return HOTP(k, GetStep(dateTime, t0, period), digits, algorithm);
+        }
+
+        internal static long GetStep(DateTime dateTime, int t0 = 0, int period = 30)
+        {
             if (period <= 0)
                 throw new ArgumentOutOfRangeException(nameof(period), "TOTP period must be greater than zero.");
 
             if (dateTime.Kind == DateTimeKind.Local)
                 dateTime = dateTime.ToUniversalTime();
 
-            long t = (long)Math.Floor(((dateTime - DateTime.UnixEpoch).TotalSeconds - t0) / period);
-
-            return HOTP(k, t, digits, algorithm);
+            return (long)Math.Floor(((dateTime - DateTime.UnixEpoch).TotalSeconds - t0) / period);
         }
 
         #endregion
@@ -119,11 +138,13 @@ namespace TechnitiumLibrary.Security.OTP
 
         public string GetTOTP()
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             return GetTOTP(DateTime.UtcNow);
         }
 
         public string GetTOTP(DateTime dateTime)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             return TOTP(_key, dateTime, 0, _keyUri.Period, _keyUri.Digits, _keyUri.Algorithm);
         }
 
@@ -132,6 +153,25 @@ namespace TechnitiumLibrary.Security.OTP
 
         public bool IsTOTPValid(string totp, byte fudge = 1)
         {
+            // Compatibility path: does not consume the step. Prefer TryValidateTOTP for replay protection.
+            return TryMatchTotp(totp, out _, fudge);
+        }
+
+        // RFC 6238 §5.2: a successful step must not be accepted again.
+        public bool TryValidateTOTP(string totp, out long matchedStep, byte fudge = 1)
+        {
+            if (!TryMatchTotp(totp, out matchedStep, fudge))
+                return false;
+
+            return AcceptStep(matchedStep);
+        }
+
+        bool TryMatchTotp(string totp, out long matchedStep, byte fudge)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            matchedStep = -1;
+
             if (fudge > MaxTotpFudge)
                 fudge = MaxTotpFudge;
 
@@ -139,26 +179,39 @@ namespace TechnitiumLibrary.Security.OTP
                 return false;
 
             DateTime utcNow = DateTime.UtcNow;
+            int period = _keyUri.Period;
             ReadOnlySpan<byte> presented = System.Text.Encoding.ASCII.GetBytes(totp);
 
-            if (FixedTimeCodeEquals(GetTOTP(utcNow), presented))
+            if (TryMatchStep(utcNow, presented, out matchedStep))
                 return true;
-
-            int period = _keyUri.Period;
-            int seconds;
 
             for (int i = 1; i <= fudge; i++)
             {
-                seconds = i * period;
-
-                if (FixedTimeCodeEquals(GetTOTP(utcNow.AddSeconds(seconds)), presented))
+                int seconds = i * period;
+                if (TryMatchStep(utcNow.AddSeconds(seconds), presented, out matchedStep))
                     return true;
 
-                if (FixedTimeCodeEquals(GetTOTP(utcNow.AddSeconds(-seconds)), presented))
+                if (TryMatchStep(utcNow.AddSeconds(-seconds), presented, out matchedStep))
                     return true;
             }
 
             return false;
+        }
+
+        bool TryMatchStep(DateTime dateTime, ReadOnlySpan<byte> presented, out long step)
+        {
+            step = GetStep(dateTime, 0, _keyUri.Period);
+            string expected = HOTP(_key, step, _keyUri.Digits, _keyUri.Algorithm);
+            return FixedTimeCodeEquals(expected, presented);
+        }
+
+        bool AcceptStep(long step)
+        {
+            if (step <= _lastAcceptedStep)
+                return false;
+
+            _lastAcceptedStep = step;
+            return true;
         }
 
         static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
@@ -176,6 +229,9 @@ namespace TechnitiumLibrary.Security.OTP
 
         public AuthenticatorKeyUri KeyUri
         { get { return _keyUri; } }
+
+        public long LastAcceptedStep
+        { get { return _lastAcceptedStep; } }
 
         #endregion
     }
