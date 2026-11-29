@@ -21,6 +21,8 @@ using System;
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net.Proxy;
 
@@ -152,18 +154,38 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             ApplyReadTimeout(source, readTimeoutMilliseconds);
 
-            byte[] buffer = new byte[8192];
-            int total = 0;
-            int read;
-
-            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            // HttpClient response streams often report CanTimeout=false, so ReadTimeout is a no-op.
+            // Enforce a deadline with ReadAsync + CancellationToken instead.
+            using (CancellationTokenSource timeout = CreateBodyReadTimeout(readTimeoutMilliseconds))
             {
-                total += read;
-                if (total > maxLength)
-                    throw new CryptoException("Revocation response exceeds the allowed maximum.");
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int read;
 
-                destination.Write(buffer, 0, read);
+                try
+                {
+                    while ((read = source.ReadAsync(buffer.AsMemory(0, buffer.Length), timeout.Token).AsTask().GetAwaiter().GetResult()) > 0)
+                    {
+                        total += read;
+                        if (total > maxLength)
+                            throw new CryptoException("Revocation response exceeds the allowed maximum.");
+
+                        destination.Write(buffer, 0, read);
+                    }
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    throw new CryptoException("Revocation response body read timed out.");
+                }
             }
+        }
+
+        internal static CancellationTokenSource CreateBodyReadTimeout(int readTimeoutMilliseconds)
+        {
+            if (readTimeoutMilliseconds < 1)
+                return new CancellationTokenSource();
+
+            return new CancellationTokenSource(readTimeoutMilliseconds);
         }
 
         internal static void ApplyReadTimeout(Stream stream, int readTimeoutMilliseconds)
