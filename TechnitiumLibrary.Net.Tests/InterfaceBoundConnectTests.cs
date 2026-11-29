@@ -7,6 +7,7 @@ using Xunit;
 
 namespace TechnitiumLibrary.Net.Tests
 {
+    [Collection(ProcessHandleCountCollection.Name)]
     public sealed class InterfaceBoundConnectTests
     {
         [Fact]
