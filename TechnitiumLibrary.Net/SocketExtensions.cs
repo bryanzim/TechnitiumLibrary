@@ -182,7 +182,17 @@ namespace TechnitiumLibrary.Net
                     if (bytesRead < 1)
                         break;
 
-                    await dst.SendAsync(new ArraySegment<byte>(buffer, 0, bytesRead), SocketFlags.None);
+                    if (idleMilliseconds > 0)
+                    {
+                        await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken)
+                        {
+                            await dst.SendAsync(new ArraySegment<byte>(buffer, 0, bytesRead), SocketFlags.None, cancellationToken);
+                        }, idleMilliseconds);
+                    }
+                    else
+                    {
+                        await dst.SendAsync(new ArraySegment<byte>(buffer, 0, bytesRead), SocketFlags.None);
+                    }
                 }
             }
             finally
