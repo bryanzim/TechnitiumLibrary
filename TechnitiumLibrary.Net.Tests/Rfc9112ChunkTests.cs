@@ -1,6 +1,8 @@
 using System.IO;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Http;
 using Xunit;
 
@@ -37,6 +39,42 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ALargeChunkIsNotBufferedBeforeTheFirstByte()
+        {
+            byte[] payload = new byte[20000];
+            for (int i = 0; i < payload.Length; i++)
+                payload[i] = (byte)'A';
+
+            string wire = payload.Length.ToString("X") + "\r\n" + Encoding.ASCII.GetString(payload) + "\r\n0\r\n\r\n";
+            CountingStream source = new CountingStream(Encoding.ASCII.GetBytes(wire));
+            HttpContentStream content = new HttpContentStream(source, new byte[64], 0, 0);
+            HttpChunkedStream chunked = new HttpChunkedStream(content);
+            byte[] first = new byte[8];
+
+            Assert.Equal(8, chunked.Read(first, 0, first.Length));
+            Assert.True(source.TotalRead < 1024, "The chunk reader consumed " + source.TotalRead + " bytes before returning the first 8.");
+            Assert.Equal("AAAAAAAA", Encoding.ASCII.GetString(first));
+        }
+
+        [Fact]
+        public async Task ALargeChunkIsNotBufferedBeforeTheFirstAsyncByte()
+        {
+            byte[] payload = new byte[20000];
+            for (int i = 0; i < payload.Length; i++)
+                payload[i] = (byte)'B';
+
+            string wire = payload.Length.ToString("X") + "\r\n" + Encoding.ASCII.GetString(payload) + "\r\n0\r\n\r\n";
+            CountingStream source = new CountingStream(Encoding.ASCII.GetBytes(wire));
+            HttpContentStream content = new HttpContentStream(source, new byte[64], 0, 0);
+            HttpChunkedStream chunked = new HttpChunkedStream(content);
+            byte[] first = new byte[8];
+
+            Assert.Equal(8, await chunked.ReadAsync(first, 0, first.Length));
+            Assert.True(source.TotalRead < 1024, "The chunk reader consumed " + source.TotalRead + " bytes before returning the first 8.");
+            Assert.Equal("BBBBBBBB", Encoding.ASCII.GetString(first));
+        }
+
+        [Fact]
         public void ZeroLengthContentReadLeavesTheBodyUnread()
         {
             byte[] payload = Encoding.ASCII.GetBytes("hello");
@@ -46,6 +84,27 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(0, content.Read(buffer, 0, 0));
             Assert.Equal(5, content.Read(buffer, 0, 5));
             Assert.Equal("hello", Encoding.ASCII.GetString(buffer));
+        }
+
+        sealed class CountingStream : MemoryStream
+        {
+            public int TotalRead;
+
+            public CountingStream(byte[] buffer)
+                : base(buffer)
+            { }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                int read = base.Read(buffer, offset, count);
+                TotalRead += read;
+                return read;
+            }
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                return Task.FromResult(Read(buffer, offset, count));
+            }
         }
 
         static byte[] ReadChunks(string wire, int maxContentLength = -1)

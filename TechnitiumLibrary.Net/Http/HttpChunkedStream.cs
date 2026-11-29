@@ -32,12 +32,11 @@ namespace TechnitiumLibrary.Net.Http
     {
         #region variables
 
-        const int BUFFER_SIZE = 8 * 1024;
-
         readonly HttpContentStream _baseStream;
         readonly int _maxContentLength;
 
-        readonly MemoryStream _buffer = new MemoryStream(1024);
+        int _chunkRemaining;
+        bool _finished;
         int _payloadBytesRead;
 
         #endregion
@@ -94,73 +93,79 @@ namespace TechnitiumLibrary.Net.Http
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            if (count < 1)
+            if ((count < 1) || _finished)
                 return 0;
 
-            while (true)
+            if (_chunkRemaining == 0)
             {
-                //read from buffer
-                int bytesRead = _buffer.Read(buffer, offset, count);
-                if (bytesRead > 0)
-                    return bytesRead;
-
                 int chunkLength = ReadChunkLength();
 
-                _buffer.SetLength(0);
-
-                if (chunkLength > 0)
-                {
-                    long payloadLength = (long)_payloadBytesRead + chunkLength;
-                    if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
-                        throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
-
-                    _payloadBytesRead += chunkLength;
-                    _baseStream.CopyTo(_buffer, BUFFER_SIZE, chunkLength);
-                    _buffer.Position = 0;
-                    ReadChunkDelimiter();
-                }
-                else
+                if (chunkLength == 0)
                 {
                     ReadTrailers();
                     _baseStream.ReturnUnused();
+                    _finished = true;
                     return 0;
                 }
+
+                EnsureChunkFits(chunkLength);
+                _chunkRemaining = chunkLength;
             }
+
+            int toRead = count < _chunkRemaining ? count : _chunkRemaining;
+            int bytesRead = _baseStream.Read(buffer, offset, toRead);
+            if (bytesRead < 1)
+                throw new EndOfStreamException();
+
+            _chunkRemaining -= bytesRead;
+            _payloadBytesRead += bytesRead;
+
+            if (_chunkRemaining == 0)
+                ReadChunkDelimiter();
+
+            return bytesRead;
         }
 
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            if (count < 1)
+            if ((count < 1) || _finished)
                 return 0;
 
-            while (true)
+            if (_chunkRemaining == 0)
             {
-                int bytesRead = _buffer.Read(buffer, offset, count);
-                if (bytesRead > 0)
-                    return bytesRead;
-
                 int chunkLength = await ReadChunkLengthAsync(cancellationToken);
 
-                _buffer.SetLength(0);
-
-                if (chunkLength > 0)
-                {
-                    long payloadLength = (long)_payloadBytesRead + chunkLength;
-                    if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
-                        throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
-
-                    _payloadBytesRead += chunkLength;
-                    await _baseStream.CopyToAsync(_buffer, BUFFER_SIZE, chunkLength, cancellationToken);
-                    _buffer.Position = 0;
-                    await ReadChunkDelimiterAsync(cancellationToken);
-                }
-                else
+                if (chunkLength == 0)
                 {
                     await ReadTrailersAsync(cancellationToken);
                     _baseStream.ReturnUnused();
+                    _finished = true;
                     return 0;
                 }
+
+                EnsureChunkFits(chunkLength);
+                _chunkRemaining = chunkLength;
             }
+
+            int toRead = count < _chunkRemaining ? count : _chunkRemaining;
+            int bytesRead = await _baseStream.ReadAsync(buffer, offset, toRead, cancellationToken);
+            if (bytesRead < 1)
+                throw new EndOfStreamException();
+
+            _chunkRemaining -= bytesRead;
+            _payloadBytesRead += bytesRead;
+
+            if (_chunkRemaining == 0)
+                await ReadChunkDelimiterAsync(cancellationToken);
+
+            return bytesRead;
+        }
+
+        void EnsureChunkFits(int chunkLength)
+        {
+            long payloadLength = (long)_payloadBytesRead + chunkLength;
+            if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
+                throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
         }
 
         void ReadChunkDelimiter()
