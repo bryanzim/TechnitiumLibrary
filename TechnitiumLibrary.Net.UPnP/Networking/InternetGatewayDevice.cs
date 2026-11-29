@@ -27,6 +27,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
+using TechnitiumLibrary.Net;
 
 namespace TechnitiumLibrary.Net.UPnP.Networking
 {
@@ -363,10 +364,25 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             if ((uri.Scheme != Uri.UriSchemeHttp) && (uri.Scheme != Uri.UriSchemeHttps))
                 return false;
 
+            // Only accept SSDP responders on private/link-local space (or loopback for tests).
+            if (!IsTrustedSsdpSender(deviceIP))
+                return false;
+
             if (!IPAddress.TryParse(uri.Host, out IPAddress hostIP))
                 return false;
 
             return hostIP.Equals(deviceIP);
+        }
+
+        internal static bool IsTrustedSsdpSender(IPAddress deviceIP)
+        {
+            if (deviceIP is null)
+                return false;
+
+            if (IPAddress.IsLoopback(deviceIP))
+                return true;
+
+            return NetUtilities.IsPrivateIP(deviceIP);
         }
 
         static Uri TryCreateTrustedControlUri(Uri descriptionUri, string controlUrl, IPAddress deviceIP)
