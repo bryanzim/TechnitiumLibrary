@@ -76,7 +76,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         internal static string Http3SslTargetHost(Uri dohEndPoint)
         {
-            return dohEndPoint.Host;
+            string host = dohEndPoint.Host;
+
+            // h3 is not a known Uri scheme, so an IPv6 host keeps its brackets.
+            if ((host.Length > 2) && (host[0] == '[') && (host[host.Length - 1] == ']'))
+                return host.Substring(1, host.Length - 2);
+
+            return host;
         }
 
         #endregion

@@ -66,14 +66,27 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void APasswordRejectsVersion0Plaintext()
         {
-            using (CertificateStore store = CreateStore(null))
+            byte[] plaintext;
+            using (CertificateStore encrypted = CreateStore("correct horse"))
+            using (CertificateStore plain = CreateStore(null))
             using (MemoryStream stream = new MemoryStream())
             {
-                store.WriteTo(stream);
-                stream.Position = 0;
+                encrypted.WriteTo(stream);
 
-                Assert.Throws<InvalidCryptoContainerException>(() => new CertificateStore(stream, "correct horse"));
+                stream.SetLength(0);
+                stream.Position = 0;
+                plain.WriteTo(stream);
+                plaintext = stream.ToArray();
             }
+
+            Assert.Equal(0, plaintext[2]);
+
+            using (MemoryStream stream = new MemoryStream(plaintext, false))
+                Assert.Throws<InvalidCryptoContainerException>(() => new CertificateStore(stream, "correct horse"));
+
+            using (MemoryStream stream = new MemoryStream(plaintext, false))
+            using (CertificateStore loaded = new CertificateStore(stream))
+                Assert.Equal("container-1", loaded.Certificate.SerialNumber);
         }
 
         [Fact]
@@ -85,7 +98,9 @@ namespace TechnitiumLibrary.Net.Tests
                 using (MemoryStream stream = new MemoryStream(buffer, 0, buffer.Length, true, true))
                 {
                     store.WriteTo(stream);
-                    Assert.True(stream.Length < 10000);
+                    long endPosition = stream.Position;
+                    Assert.Equal(endPosition, stream.Length);
+                    Assert.True(endPosition < 10000);
 
                     stream.Position = 0;
                     using (CertificateStore loaded = new CertificateStore(stream, "correct horse"))

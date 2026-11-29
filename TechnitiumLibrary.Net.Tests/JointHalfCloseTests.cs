@@ -28,7 +28,14 @@ namespace TechnitiumLibrary.Net.Tests
                 using (NetworkStream streamA = new NetworkStream(serverA, false))
                 using (NetworkStream streamB = new NetworkStream(serverB, false))
                 {
+                    clientA.NoDelay = true;
+                    clientB.NoDelay = true;
+                    serverA.NoDelay = true;
+                    serverB.NoDelay = true;
+
+                    TaskCompletionSource<bool> disposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     Joint joint = new Joint(streamA, streamB);
+                    joint.Disposing += (sender, args) => disposed.TrySetResult(true);
                     joint.Start();
 
                     await clientA.SendAsync(new byte[] { 9 }, SocketFlags.None);
@@ -43,6 +50,24 @@ namespace TechnitiumLibrary.Net.Tests
 
                         int eof = await clientB.ReceiveAsync(buffer, SocketFlags.None, timeout.Token);
                         Assert.Equal(0, eof);
+                        Assert.False(disposed.Task.IsCompleted);
+
+                        await clientB.SendAsync(new byte[] { 4, 5 }, SocketFlags.None);
+                        int reverse = 0;
+                        while (reverse < 2)
+                        {
+                            int read = await clientA.ReceiveAsync(buffer.AsMemory(reverse, 2 - reverse), SocketFlags.None, timeout.Token);
+                            Assert.NotEqual(0, read);
+                            reverse += read;
+                        }
+
+                        Assert.Equal(4, buffer[0]);
+                        Assert.Equal(5, buffer[1]);
+                        Assert.False(disposed.Task.IsCompleted);
+
+                        clientB.Shutdown(SocketShutdown.Send);
+                        Task finished = await Task.WhenAny(disposed.Task, Task.Delay(TimeSpan.FromSeconds(5), timeout.Token));
+                        Assert.Same(disposed.Task, finished);
                     }
                 }
             }

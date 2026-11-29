@@ -34,16 +34,15 @@ namespace TechnitiumLibrary
 
             if ((await Task.WhenAny(task, Task.Delay(timeout, timeoutCancellationTokenSource.Token)) != task) && (task.Status != TaskStatus.RanToCompletion))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                timeoutCancellationTokenSource.Cancel(); //to stop running task
                 try
                 {
+                    timeoutCancellationTokenSource.Cancel(); //to stop running task
                     await task;
                 }
                 catch (OperationCanceledException)
                 { }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 throw new TimeoutException();
             }
 
@@ -61,16 +60,15 @@ namespace TechnitiumLibrary
 
             if ((await Task.WhenAny(task, Task.Delay(timeout, timeoutCancellationTokenSource.Token)) != task) && (task.Status != TaskStatus.RanToCompletion))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                timeoutCancellationTokenSource.Cancel(); //to stop running task
                 try
                 {
+                    timeoutCancellationTokenSource.Cancel(); //to stop running task
                     await task;
                 }
                 catch (OperationCanceledException)
                 { }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 throw new TimeoutException();
             }
 

@@ -38,7 +38,9 @@ namespace TechnitiumLibrary.Net.Proxy
         #region variables
 
         const int CLIENT_REQUEST_TIMEOUT = 30000;
-        const int MAX_PROXY_CONTENT_LENGTH = 64 * 1024 * 1024;
+
+        // Proxied request bodies larger than this are rejected.
+        internal const int MAX_PROXY_CONTENT_LENGTH = 64 * 1024 * 1024;
 
         readonly IPEndPoint _localEP;
         readonly IProxyServerConnectionManager _connectionManager;
@@ -264,6 +266,46 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        internal sealed class OriginCopyGate
+        {
+            int _generation;
+            Task _copy;
+
+            internal int Generation
+            { get { return Volatile.Read(ref _generation); } }
+
+            internal bool Owns(int generation)
+            {
+                return Volatile.Read(ref _generation) == generation;
+            }
+
+            internal async Task<int> StopAndWaitAsync(Action stopPrevious)
+            {
+                int generation = Interlocked.Increment(ref _generation);
+                Task previous = _copy;
+
+                if (stopPrevious != null)
+                    stopPrevious();
+
+                if (previous != null)
+                {
+                    try
+                    {
+                        await previous;
+                    }
+                    catch
+                    { }
+                }
+
+                return generation;
+            }
+
+            internal void Attach(Task copy)
+            {
+                _copy = copy;
+            }
+        }
+
         class ProxyServerSession : IDisposable
         {
             #region events
@@ -282,8 +324,7 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly IProxyServerAuthenticationManager? _authenticationManager;
 
             Socket _remoteSocket;
-            int _originGeneration;
-            Task _remoteCopy;
+            readonly OriginCopyGate _originCopy = new OriginCopyGate();
 
             #endregion
 
@@ -416,22 +457,18 @@ namespace TechnitiumLibrary.Net.Proxy
                     while (true)
                     {
                         HttpRequest? httpRequest;
+
+                        // Idle timeout covers the first request and later keep-alive reads.
+                        using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource(CLIENT_REQUEST_TIMEOUT))
                         {
-                            Task<HttpRequest> task = HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH);
-
-                            if (remoteStream is null)
+                            try
                             {
-                                //wait for timeout only for initial request to avoid causing timeout to close existing data stream
-                                using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource())
-                                {
-                                    if ((await Task.WhenAny(task, Task.Delay(CLIENT_REQUEST_TIMEOUT, timeoutCancellationTokenSource.Token)) != task) && (task.Status != TaskStatus.RanToCompletion))
-                                        return; //request timed out; return will cause Dispose() call in finally
-
-                                    timeoutCancellationTokenSource.Cancel(); //cancel delay task
-                                }
+                                httpRequest = await HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH, timeoutCancellationTokenSource.Token);
                             }
-
-                            httpRequest = await task;
+                            catch (OperationCanceledException)
+                            {
+                                return; //request timed out; return will cause Dispose() call in finally
+                            }
                         }
 
                         if (httpRequest == null)
@@ -509,33 +546,23 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             if (!ep.IsEquals(lastEP) || !_remoteSocket!.Connected)
                             {
-                                int originGeneration = Interlocked.Increment(ref _originGeneration);
-                                Task previousCopy = _remoteCopy;
-
-                                if (_remoteSocket != null)
+                                int originGeneration = await _originCopy.StopAndWaitAsync(delegate
                                 {
-                                    if (_remoteSocket.Connected)
+                                    if (_remoteSocket != null)
                                     {
-                                        try
+                                        if (_remoteSocket.Connected)
                                         {
-                                            _remoteSocket.Shutdown(SocketShutdown.Both);
+                                            try
+                                            {
+                                                _remoteSocket.Shutdown(SocketShutdown.Both);
+                                            }
+                                            catch
+                                            { }
                                         }
-                                        catch
-                                        { }
-                                    }
 
-                                    _remoteSocket.Dispose();
-                                }
-
-                                if (previousCopy is not null)
-                                {
-                                    try
-                                    {
-                                        await previousCopy;
+                                        _remoteSocket.Dispose();
                                     }
-                                    catch
-                                    { }
-                                }
+                                });
 
                                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
                                     _remoteSocket = await extendedConnectionManager.ConnectAsync(ep, username);
@@ -546,9 +573,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                 lastEP = ep;
 
-                                _remoteCopy = _remoteSocket.CopyToAsync(_localSocket).ContinueWith(delegate (Task prevTask)
+                                //copy remote socket to local socket only after the previous copy has stopped writing
+                                Task originCopy = _remoteSocket.CopyToAsync(_localSocket);
+                                _originCopy.Attach(originCopy);
+                                _ = originCopy.ContinueWith(delegate (Task prevTask)
                                 {
-                                    if (Volatile.Read(ref _originGeneration) != originGeneration)
+                                    if (!_originCopy.Owns(originGeneration))
                                         return;
 
                                     try

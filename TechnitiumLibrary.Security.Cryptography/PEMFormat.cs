@@ -26,7 +26,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 {
     public static class PEMFormat
     {
-        const int MaxPemLineLength = 16 * 1024;
+        const int MaxPemLineLength = 16 * 1024 * 1024;
         const int MaxPemBodyLength = 16 * 1024 * 1024;
 
         public static RSAParameters ReadRSAPrivateKey(Stream s)
@@ -92,7 +92,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 if (line == end)
                     break;
 
-                if (base64Data.Length + line.Length > MaxPemBodyLength)
+                if ((base64Data.Length >= MaxPemBodyLength) || (line.Length > (MaxPemBodyLength - base64Data.Length)))
                     throw new FormatException("PEM body exceeds the allowed maximum.");
 
                 base64Data.Append(line);
@@ -107,6 +107,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             readonly Stream _stream;
             readonly byte[] _pushed = new byte[3];
             int _pushedCount;
+            int _bodyLength;
 
             public PemScanner(Stream stream)
             {
@@ -142,15 +143,26 @@ namespace TechnitiumLibrary.Security.Cryptography
                         break;
                     }
 
+                    if (length >= MaxPemLineLength)
+                        throw new FormatException("PEM line exceeds the allowed maximum.");
+
+                    if (_bodyLength >= MaxPemBodyLength)
+                        throw new FormatException("PEM body exceeds the allowed maximum.");
+
                     if (length == buffer.Length)
                     {
-                        if (buffer.Length >= MaxPemLineLength)
+                        int grown = buffer.Length * 2;
+                        if ((grown < buffer.Length) || (grown > MaxPemLineLength))
+                            grown = MaxPemLineLength;
+
+                        if (grown <= buffer.Length)
                             throw new FormatException("PEM line exceeds the allowed maximum.");
 
-                        Array.Resize(ref buffer, buffer.Length * 2);
+                        Array.Resize(ref buffer, grown);
                     }
 
                     buffer[length++] = (byte)value;
+                    _bodyLength++;
                 }
 
                 return Encoding.UTF8.GetString(buffer, 0, length);

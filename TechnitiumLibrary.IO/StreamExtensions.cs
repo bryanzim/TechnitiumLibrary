@@ -238,10 +238,28 @@ namespace TechnitiumLibrary.IO
 
                 while (true)
                 {
-                    bytesRead = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                    // Held so a timeout or caller cancellation can finish this read before the buffer is returned.
+                    Task<int>? readTask = null;
+
+                    try
                     {
-                        return s.ReadAsync(buffer, 0, BUFFER_SIZE, cancellationToken1);
-                    }, Convert.ToInt32(idleTimeout.TotalMilliseconds), cancellationToken);
+                        bytesRead = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                        {
+                            Task<int> started = s.ReadAsync(buffer, 0, BUFFER_SIZE, cancellationToken1);
+                            readTask = started;
+                            return started;
+                        }, Convert.ToInt32(idleTimeout.TotalMilliseconds), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        await AwaitAbandonedReadAsync(readTask);
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        await AwaitAbandonedReadAsync(readTask);
+                        throw;
+                    }
 
                     if (bytesRead < 1)
                         break; //end of stream
@@ -253,6 +271,19 @@ namespace TechnitiumLibrary.IO
             {
                 ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
+        }
+
+        static async Task AwaitAbandonedReadAsync(Task<int>? readTask)
+        {
+            if (readTask is null)
+                return;
+
+            try
+            {
+                await readTask;
+            }
+            catch (OperationCanceledException)
+            { }
         }
 
         static Encoding WithExceptionFallback(Encoding encoding)

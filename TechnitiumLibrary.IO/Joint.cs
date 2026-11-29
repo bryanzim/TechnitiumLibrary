@@ -99,9 +99,7 @@ namespace TechnitiumLibrary.IO
                 if (socket.Connected)
                     socket.Shutdown(SocketShutdown.Send);
             }
-            catch (ObjectDisposedException)
-            { }
-            catch (SocketException)
+            catch
             { }
         }
 

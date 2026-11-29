@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,7 +28,39 @@ namespace TechnitiumLibrary.Net.Tests
         {
             string request = "GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: " + new string('a', HttpHeaderBlock.MaxLength) + "\r\n\r\n";
 
-            await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() => HttpRequest.ReadRequestAsync(new MemoryStream(Encoding.ASCII.GetBytes(request))));
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpRequest.ReadRequestAsync(new MemoryStream(Encoding.ASCII.GetBytes(request))));
+        }
+
+        [Fact]
+        public async Task AResponseHeaderBlockLargerThanTheCapIsRejected()
+        {
+            string response = "HTTP/1.1 200 OK\r\nX-Pad: " + new string('a', HttpHeaderBlock.MaxLength) + "\r\n\r\n";
+
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(Encoding.ASCII.GetBytes(response))));
+        }
+
+        [Fact]
+        public async Task AHeaderBlockAtTheCapStillEndsOnCrlfCrlf()
+        {
+            string head = "GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: ";
+            string tail = "\r\n\r\n";
+            int pad = HttpHeaderBlock.MaxLength - head.Length - tail.Length;
+            string request = head + new string('b', pad) + tail;
+
+            Assert.Equal(HttpHeaderBlock.MaxLength, Encoding.ASCII.GetByteCount(request));
+
+            HttpRequest httpRequest = await HttpRequest.ReadRequestAsync(new MemoryStream(Encoding.ASCII.GetBytes(request)));
+
+            Assert.Equal("example.com", httpRequest.Headers["Host"]);
+        }
+
+        [Fact]
+        public async Task AStalledHeaderReadHonorsCancellation()
+        {
+            using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => HttpRequest.ReadRequestAsync(new IdleStream(), -1, timeout.Token));
+            }
         }
 
         [Fact]
@@ -153,6 +186,66 @@ namespace TechnitiumLibrary.Net.Tests
 
                 buffer.Span[0] = _data[_position++];
                 return new ValueTask<int>(1);
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                throw new System.NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new System.NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                throw new System.NotSupportedException();
+            }
+        }
+
+        sealed class IdleStream : Stream
+        {
+            public override bool CanRead
+            { get { return true; } }
+
+            public override bool CanSeek
+            { get { return false; } }
+
+            public override bool CanWrite
+            { get { return false; } }
+
+            public override long Length
+            { get { throw new System.NotSupportedException(); } }
+
+            public override long Position
+            {
+                get { return 0; }
+                set { throw new System.NotSupportedException(); }
+            }
+
+            public override void Flush()
+            { }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                throw new System.NotSupportedException();
+            }
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                return new ValueTask<int>(WaitAsync(cancellationToken));
+            }
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                return WaitAsync(cancellationToken);
+            }
+
+            static async Task<int> WaitAsync(CancellationToken cancellationToken)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return 0;
             }
 
             public override long Seek(long offset, SeekOrigin origin)

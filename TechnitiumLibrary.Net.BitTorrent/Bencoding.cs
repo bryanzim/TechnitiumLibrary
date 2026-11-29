@@ -38,8 +38,6 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         const int MaxNestingDepth = 64;
         const int MaxStringLength = 8 * 1024 * 1024;
-        const int MaxStringLengthDigits = 8;
-        const int MaxCollectionCount = 100000;
         const int MaxLengthDigits = 8;
         const int MaxCollectionItems = 100000;
 
@@ -155,17 +153,23 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         private static byte[] DecodeString(Stream s, byte preByte)
         {
-            string TMP = string.Empty;
+            int digitCount = 0;
+            int stringLength = 0;
 
-            while (true)
+            while (preByte != 58) //:
             {
-                if (preByte == 58) //:
-                    break;
-
-                if (TMP.Length >= MaxLengthDigits)
+                if ((preByte < (byte)'0') || (preByte > (byte)'9'))
                     throw new FormatException("Invalid bencoded string length.");
 
-                TMP += Convert.ToChar(preByte);
+                digitCount++;
+                if (digitCount > MaxLengthDigits)
+                    throw new FormatException("Invalid bencoded string length.");
+
+                int digit = preByte - (byte)'0';
+                if (stringLength > ((int.MaxValue - digit) / 10))
+                    throw new FormatException("Invalid bencoded string length.");
+
+                stringLength = (stringLength * 10) + digit;
 
                 int next = s.ReadByte();
                 if (next < 0)
@@ -174,22 +178,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 preByte = (byte)next;
             }
 
-            if (TMP.Length == 0)
+            if (digitCount == 0)
                 throw new FormatException("Invalid bencoded string length.");
-
-            int stringLength = 0;
-
-            for (int i = 0; i < TMP.Length; i++)
-            {
-                char c = TMP[i];
-                if ((c < '0') || (c > '9'))
-                    throw new FormatException("Invalid bencoded string length.");
-
-                if (stringLength > ((int.MaxValue - (c - '0')) / 10))
-                    throw new FormatException("Invalid bencoded string length.");
-
-                stringLength = (stringLength * 10) + (c - '0');
-            }
 
             if (stringLength > MaxStringLength)
                 throw new FormatException("Bencoded string length exceeds the allowed maximum.");
@@ -228,13 +218,13 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             while (true)
             {
+                if (EndWhenCollectionIsFull(s, list.Count))
+                    break;
+
                 Bencoding b = Decode(s, depth);
 
                 if (b == null)
                     break;
-
-                if (list.Count >= MaxCollectionItems)
-                    throw new FormatException("Bencoded list exceeds the allowed maximum.");
 
                 list.Add(b);
             }
@@ -264,6 +254,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             while (true)
             {
+                if (EndWhenCollectionIsFull(s, dict.Count))
+                    break;
+
                 Bencoding b = Decode(s, depth);
 
                 if (b == null)
@@ -276,13 +269,25 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if (value is null)
                     throw new Exception("Invalid bencoded dictionary format.");
 
-                if (dict.Count >= MaxCollectionItems)
-                    throw new FormatException("Bencoded dictionary exceeds the allowed maximum.");
-
                 dict.Add(b.ValueString, value);
             }
 
             return dict;
+        }
+
+        static bool EndWhenCollectionIsFull(Stream s, int count)
+        {
+            if (count < MaxCollectionItems)
+                return false;
+
+            int end = s.ReadByte();
+            if (end < 0)
+                throw new EndOfStreamException();
+
+            if (end != 'e')
+                throw new FormatException("Bencoded collection exceeds the allowed maximum.");
+
+            return true;
         }
 
         public static Bencoding Decode(Stream s)
