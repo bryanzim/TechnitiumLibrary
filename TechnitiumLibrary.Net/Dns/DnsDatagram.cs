@@ -1515,29 +1515,22 @@ namespace TechnitiumLibrary.Net.Dns
             if ((request is null) || (firstResponse is null) || (lastResponse is null) || !request.IsZoneTransfer)
                 return true;
 
-            // An empty answer does not end AXFR or IXFR. Stop only when the records
-            // already received are themselves a complete transfer (RFC 5936 / RFC 1995).
-            if (lastResponse.Answer.Count == 0)
+            DnsDatagram effectiveLast = lastResponse;
+            bool effectiveIsFirst = isFirstResponse;
+
+            // An empty answer does not end AXFR or IXFR. Skip trailing empty messages and
+            // inspect the previous message that carries records (RFC 5936 / RFC 1995).
+            if (effectiveLast.Answer.Count == 0)
             {
-                if (ReferenceEquals(firstResponse, lastResponse))
+                if (!TryFindPreviousNonEmptyZoneTransferMessage(firstResponse, effectiveLast, out effectiveLast, out effectiveIsFirst))
                     return false;
-
-                DnsDatagram previous = null;
-
-                for (DnsDatagram current = firstResponse; (current is not null) && !ReferenceEquals(current, lastResponse); current = current._nextDatagram)
-                    previous = current;
-
-                if ((previous is null) || ReferenceEquals(previous, lastResponse))
-                    return false;
-
-                return IsFinalZoneTransferMessage(request, firstResponse, previous, ReferenceEquals(previous, firstResponse));
             }
 
             // A single SOA is "not modified" only when it is the entire first message.
             // An intermediate IXFR message that contains one old SOA must not end the transfer.
             if (
-                    isFirstResponse && ReferenceEquals(firstResponse, lastResponse) &&
-                    (request.Question[0].Type == DnsResourceRecordType.IXFR) && (lastResponse.Answer.Count == 1) && (lastResponse.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
+                    effectiveIsFirst && ReferenceEquals(firstResponse, effectiveLast) &&
+                    (request.Question[0].Type == DnsResourceRecordType.IXFR) && (effectiveLast.Answer.Count == 1) && (effectiveLast.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
                     (request.Authority.Count > 0) && (request.Authority[0].RDATA is DnsSOARecordData clientSoa) &&
                     (!clientSoa.IsZoneUpdateAvailable(serverSoa))
                 )
@@ -1545,10 +1538,10 @@ namespace TechnitiumLibrary.Net.Dns
                 return true; //IXFR not modified
             }
 
-            if (lastResponse.Answer[lastResponse.Answer.Count - 1].Type != DnsResourceRecordType.SOA)
+            if (effectiveLast.Answer[effectiveLast.Answer.Count - 1].Type != DnsResourceRecordType.SOA)
                 return false;
 
-            if (lastResponse.Answer[lastResponse.Answer.Count - 1].RDATA is not DnsSOARecordData lastSoa)
+            if (effectiveLast.Answer[effectiveLast.Answer.Count - 1].RDATA is not DnsSOARecordData lastSoa)
                 return false;
 
             if ((firstResponse.Answer.Count == 0) || (firstResponse.Answer[0].RDATA is not DnsSOARecordData firstSoa))
@@ -1561,9 +1554,13 @@ namespace TechnitiumLibrary.Net.Dns
             uint openingSerial = firstSoa.Serial;
             int openingSerialSoaCount = 0;
             int otherSerialSoaCount = 0;
+            HashSet<DnsDatagram> seen = new HashSet<DnsDatagram>(ReferenceEqualityComparer.Instance);
 
             for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
             {
+                if (!seen.Add(current))
+                    break; //cycle; the records already visited are the whole chain
+
                 foreach (DnsResourceRecord answer in current.Answer)
                 {
                     if (answer.RDATA is not DnsSOARecordData soa)
@@ -1585,6 +1582,43 @@ namespace TechnitiumLibrary.Net.Dns
                 return openingSerialSoaCount >= 2;
 
             return openingSerialSoaCount >= 3;
+        }
+
+        private static bool TryFindPreviousNonEmptyZoneTransferMessage(DnsDatagram firstResponse, DnsDatagram lastResponse, out DnsDatagram previous, out bool previousIsFirst)
+        {
+            previous = null;
+            previousIsFirst = false;
+
+            if (ReferenceEquals(firstResponse, lastResponse))
+                return false;
+
+            HashSet<DnsDatagram> seen = new HashSet<DnsDatagram>(ReferenceEqualityComparer.Instance);
+            DnsDatagram candidate = null;
+            bool candidateIsFirst = false;
+
+            for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
+            {
+                if (!seen.Add(current))
+                    return false; //cycle before lastResponse
+
+                if (ReferenceEquals(current, lastResponse))
+                {
+                    if (candidate is null)
+                        return false;
+
+                    previous = candidate;
+                    previousIsFirst = candidateIsFirst;
+                    return true;
+                }
+
+                if (current.Answer.Count > 0)
+                {
+                    candidate = current;
+                    candidateIsFirst = ReferenceEquals(current, firstResponse);
+                }
+            }
+
+            return false;
         }
 
         public DnsDatagram Join()

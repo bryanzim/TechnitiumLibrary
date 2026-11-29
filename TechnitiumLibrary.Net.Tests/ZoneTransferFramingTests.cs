@@ -114,6 +114,41 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ManyEmptyZoneTransferMessagesDoNotOverflow()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsDatagram first = Message(request, []);
+            DnsDatagram tail = AppendEmptyMessages(request, first, 4000);
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, tail, false));
+        }
+
+        [Fact]
+        public void ManyEmptyMessagesAfterACompleteAxfrStayFinal()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsDatagram first = Message(request, [
+                Soa(42),
+                new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.1"))),
+                Soa(42)
+            ]);
+            DnsDatagram tail = AppendEmptyMessages(request, first, 4000);
+
+            Assert.True(DnsDatagram.IsFinalZoneTransferMessage(request, first, tail, false));
+        }
+
+        [Fact]
+        public void CyclicZoneTransferChainDoesNotHang()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsDatagram first = Message(request, []);
+            DnsDatagram unreachable = Message(request, []);
+            first.NextDatagram = first;
+
+            Assert.False(DnsDatagram.IsFinalZoneTransferMessage(request, first, unreachable, false));
+        }
+
+        [Fact]
         public void EmptyMessageAfterACompleteAxfrStaysFinal()
         {
             DnsDatagram request = AxfrRequest();
@@ -177,6 +212,20 @@ namespace TechnitiumLibrary.Net.Tests
         {
             return new DnsDatagram(1, false, DnsOpcode.StandardQuery, false, false, false, false, false, false, DnsResponseCode.NoError,
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.AXFR, DnsClass.IN)]);
+        }
+
+        static DnsDatagram AppendEmptyMessages(DnsDatagram request, DnsDatagram first, int count)
+        {
+            DnsDatagram tail = first;
+
+            for (int i = 0; i < count; i++)
+            {
+                DnsDatagram empty = Message(request, []);
+                tail.NextDatagram = empty;
+                tail = empty;
+            }
+
+            return tail;
         }
 
         static DnsDatagram Message(DnsDatagram request, IReadOnlyList<DnsResourceRecord> answers)
