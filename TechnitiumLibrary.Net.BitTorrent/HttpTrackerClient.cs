@@ -45,6 +45,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         #region private
 
+        // Compact peer lists are otherwise bounded only by the HTTP body cap (~1.4M endpoints).
+        internal const int MaxPeers = 2000;
+
         internal static void ParseCompactPeersIPv4(byte[] data, List<IPEndPoint> peers)
         {
             if ((data == null) || (peers == null))
@@ -55,6 +58,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             for (int i = 0; i + 6 <= data.Length; i += 6)
             {
+                if (peers.Count >= MaxPeers)
+                    return;
+
                 Buffer.BlockCopy(data, i, ipBuffer, 0, 4);
                 Buffer.BlockCopy(data, i + 4, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
@@ -73,6 +79,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             for (int i = 0; i + 18 <= data.Length; i += 18)
             {
+                if (peers.Count >= MaxPeers)
+                    return;
+
                 Buffer.BlockCopy(data, i, ipBuffer, 0, 16);
                 Buffer.BlockCopy(data, i + 16, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
@@ -83,7 +92,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         internal static bool TryAddPeer(string ip, long port, List<IPEndPoint> peers)
         {
-            if ((peers == null) || (ip == null) || (port < 1) || (port > 65535))
+            if ((peers == null) || (ip == null) || (port < 1) || (port > 65535) || (peers.Count >= MaxPeers))
                 return false;
 
             if (!IPAddress.TryParse(ip, out IPAddress address))
@@ -103,6 +112,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             foreach (Bencoding peerObj in peerList)
             {
+                if (peers.Count >= MaxPeers)
+                    return;
+
                 try
                 {
                     if ((peerObj == null) || (peerObj.Type != BencodingType.Dictionary))
@@ -141,7 +153,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         static void AddCompactPeer(IPAddress address, int port, List<IPEndPoint> peers)
         {
-            if (IsDiscardedPeerAddress(address))
+            if ((peers.Count >= MaxPeers) || IsDiscardedPeerAddress(address))
                 return;
 
             peers.Add(new IPEndPoint(address, port));
