@@ -15,6 +15,8 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData("172.16.0.1")]
         [InlineData("192.0.0.1")]
         [InlineData("192.0.2.1")]
+        [InlineData("192.31.196.1")]
+        [InlineData("192.88.99.1")]
         [InlineData("192.168.1.1")]
         [InlineData("198.18.0.1")]
         [InlineData("198.51.100.1")]
@@ -31,6 +33,8 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.False(NetUtilities.IsPublicIPv6(IPAddress.Parse("2001:db8::1")));
             Assert.False(NetUtilities.IsPublicIPv6(IPAddress.Parse("2001::1")));
+            Assert.False(NetUtilities.IsPublicIPv6(IPAddress.Parse("2001:2::1")));
+            Assert.False(NetUtilities.IsPublicIPv6(IPAddress.Parse("3fff::1")));
             Assert.False(NetUtilities.IsPublicIPv6(IPAddress.Parse("2002:7f00:1::1")));
             Assert.True(NetUtilities.IsPublicIPv6(IPAddress.Parse("2001:4860:4860::8888")));
         }

@@ -78,12 +78,16 @@ namespace TechnitiumLibrary.Net
             if ((ip[0] == 172) && ((ip[1] & 240) == 16))
                 return true;
 
-            // 192.0.0.0/24, 192.0.2.0/24 (TEST-NET-1), 192.168.0.0/16
+            // 192.0.0.0/24, 192.0.2.0/24 (TEST-NET-1), 192.31.196.0/24 (AS112), 192.88.99.0/24 (6to4 relay anycast), 192.168.0.0/16
             if (ip[0] == 192)
             {
                 if (ip[1] == 168)
                     return true;
                 if ((ip[1] == 0) && ((ip[2] == 0) || (ip[2] == 2)))
+                    return true;
+                if ((ip[1] == 31) && (ip[2] == 196))
+                    return true;
+                if ((ip[1] == 88) && (ip[2] == 99))
                     return true;
             }
 
@@ -124,12 +128,16 @@ namespace TechnitiumLibrary.Net
             if ((ip[0] & 0xE0) != 0x20)
                 return false;
 
+            // 3fff::/20 documentation (RFC 9637)
+            if ((ip[0] == 0x3f) && ((ip[1] & 0xf0) == 0xf0))
+                return false;
+
             // 2001:db8::/32 documentation
             if ((ip[0] == 0x20) && (ip[1] == 0x01) && (ip[2] == 0x0d) && (ip[3] == 0xb8))
                 return false;
 
-            // 2001::/32 Teredo — treat as non-public for egress/SSRF filters
-            if ((ip[0] == 0x20) && (ip[1] == 0x01) && (ip[2] == 0x00) && (ip[3] == 0x00))
+            // 2001::/23 IETF protocol assignments (includes Teredo 2001::/32, ORCHID, benchmarking)
+            if ((ip[0] == 0x20) && (ip[1] == 0x01) && ((ip[2] & 0xfe) == 0x00))
                 return false;
 
             // 2002::/16 6to4 — unwrap embedded IPv4
