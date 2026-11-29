@@ -567,6 +567,9 @@ namespace TechnitiumLibrary.Net.Dns
                 Span<byte> label = buffer.Slice(0, labelLength);
                 s.ReadExactly(label);
 
+                if (!isEmailAddress && label.Contains((byte)'.'))
+                    throw new DnsClientException("Error while reading domain name: label cannot contain a '.' character.");
+
                 if (!Encoding.Latin1.TryGetChars(label, domain.Slice(domainPosition), out _))
                     throw new DnsClientException("Error while reading domain name: domain name length cannot exceed 255 bytes.");
 
