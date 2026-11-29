@@ -266,7 +266,9 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 || !TryParseProxyV1Address(destinationAddress, _addressFamily, out IPAddress? parsedDestination))
                 throw new InvalidDataException("Invalid PROXY protocol v1 address.");
 
-            if (!ushort.TryParse(sourcePort, out ushort parsedSourcePort) || !ushort.TryParse(destinationPort, out ushort parsedDestinationPort))
+            // digits only: no sign, whitespace or culture-specific forms
+            if (!ushort.TryParse(sourcePort, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ushort parsedSourcePort)
+                || !ushort.TryParse(destinationPort, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ushort parsedDestinationPort))
                 throw new InvalidDataException("Invalid PROXY protocol v1 port.");
 
             _sourceAddress = parsedSource;

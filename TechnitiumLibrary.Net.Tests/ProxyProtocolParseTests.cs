@@ -31,6 +31,21 @@ namespace TechnitiumLibrary.Net.Tests
             await Assert.ThrowsAsync<InvalidDataException>(() => ProxyProtocolStream.CreateAsServerAsync(new MemoryStream(familyMismatch)));
         }
 
+        [Theory]
+        [InlineData("+80")]
+        [InlineData("-1")]
+        [InlineData("0x50")]
+        [InlineData("65536")]
+        [InlineData("1_0")]
+        public async Task Version1RejectsSignedAndMalformedPorts(string port)
+        {
+            byte[] header = System.Text.Encoding.ASCII.GetBytes("PROXY TCP4 192.0.2.1 198.51.100.2 " + port + " 443\r\n");
+            await Assert.ThrowsAsync<InvalidDataException>(() => ProxyProtocolStream.CreateAsServerAsync(new MemoryStream(header)));
+
+            header = System.Text.Encoding.ASCII.GetBytes("PROXY TCP4 192.0.2.1 198.51.100.2 56324 " + port + "\r\n");
+            await Assert.ThrowsAsync<InvalidDataException>(() => ProxyProtocolStream.CreateAsServerAsync(new MemoryStream(header)));
+        }
+
         [Fact]
         public async Task Version2RejectsShortIpv4AddressBlocks()
         {
