@@ -32,11 +32,11 @@ namespace TechnitiumLibrary.Net.Tests
 
                         using (SocksProxyUdpAssociateHandler handler = new SocksProxyUdpAssociateHandler(controlClient.Client, udp, peer.LocalEndPoint))
                         {
-                            await peer.SendToAsync(new byte[] { 0, 0, 0 }, SocketFlags.None, udp.LocalEndPoint);
-                            await peer.SendToAsync(new byte[] { 0, 0, 0, 0x02, 0, 0 }, SocketFlags.None, udp.LocalEndPoint);
-                            await peer.SendToAsync(new byte[] { 0, 0, 1, 0x01, 127, 0, 0, 1, 0, 53, 9 }, SocketFlags.None, udp.LocalEndPoint);
-                            await peer.SendToAsync(DomainDatagram("1.2.3.4", 53, new byte[] { 1 }), SocketFlags.None, udp.LocalEndPoint);
-                            await peer.SendToAsync(DomainDatagram(" ", 53, new byte[] { 2 }), SocketFlags.None, udp.LocalEndPoint);
+                            await peer.SendToAsync(new byte[] { 0, 0, 0 }, SocketFlags.None, udp.LocalEndPoint); // too short
+                            await peer.SendToAsync(new byte[] { 0, 0, 1, 0x01, 127, 0, 0, 1, 0, 53, 9 }, SocketFlags.None, udp.LocalEndPoint); // FRAG != 0
+                            await peer.SendToAsync(new byte[] { 0, 0, 0, 0x02, 0, 0 }, SocketFlags.None, udp.LocalEndPoint); // unknown ATYP
+                            await peer.SendToAsync(new byte[] { 0, 0, 0, 0x01, 127, 0, 0 }, SocketFlags.None, udp.LocalEndPoint); // truncated IPv4
+                            await peer.SendToAsync(new byte[] { 0, 0, 0, 0x03, 5, (byte)'a' }, SocketFlags.None, udp.LocalEndPoint); // truncated domain
                             await peer.SendToAsync(Ipv4Datagram(IPAddress.Loopback, 53, new byte[] { 0x68, 0x69 }), SocketFlags.None, udp.LocalEndPoint);
 
                             byte[] buffer = new byte[16];
