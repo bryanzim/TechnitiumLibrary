@@ -37,6 +37,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
         DateTime _connectionIdExpires = DateTime.UtcNow;
 
         const int TIMEOUT = 15000;
+        internal const int MaxPeers = HttpTrackerClient.MaxPeers;
 
         #endregion
 
@@ -266,7 +267,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         static void AddPeer(IPAddress address, int port, List<IPEndPoint> peers)
         {
-            if (IsDiscardedPeerAddress(address))
+            if ((peers.Count >= MaxPeers) || IsDiscardedPeerAddress(address))
                 return;
 
             peers.Add(new IPEndPoint(address, port));
