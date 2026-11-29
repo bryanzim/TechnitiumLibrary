@@ -239,6 +239,12 @@ namespace TechnitiumLibrary.Net.Proxy
             return IsSelfDestination(new IPEndPoint(resolvedAddress, port), proxyLocalEP);
         }
 
+        // An upstream connection opened by an authenticating chained manager belongs to the user that opened it, so a keep-alive connection must not be reused for a different user.
+        internal static bool CanReuseUpstream(EndPoint ep, string? username, EndPoint? lastEP, string? lastUsername, bool upstreamConnected)
+        {
+            return upstreamConnected && ep.IsEquals(lastEP) && string.Equals(username, lastUsername, StringComparison.Ordinal);
+        }
+
         internal static async Task EnsureDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, bool resolveHostnames = true, CancellationToken cancellationToken = default)
         {
             await ResolveDestinationNotSelfAsync(destination, proxyLocalEP, resolveHostnames, cancellationToken).ConfigureAwait(false);
@@ -677,6 +683,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     WriteBufferedStream? remoteStream = null;
 
                     EndPoint? lastEP = null;
+                    string? lastUsername = null;
 
                     while (true)
                     {
@@ -778,7 +785,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally);
 
-                            if (!ep.IsEquals(lastEP) || !_remoteSocket!.Connected)
+                            if (!CanReuseUpstream(ep, username, lastEP, lastUsername, _remoteSocket?.Connected ?? false))
                             {
                                 int originGeneration = await _originCopy.StopAndWaitAsync(delegate
                                 {
@@ -806,6 +813,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 remoteStream = new WriteBufferedStream(new NetworkStream(_remoteSocket), 512);
 
                                 lastEP = ep;
+                                lastUsername = username;
 
                                 //copy remote socket to local socket only after the previous copy has stopped writing
                                 Task originCopy = _remoteSocket.CopyToAsync(_localSocket, 64 * 1024, ForwardBodyIdleTimeout);
