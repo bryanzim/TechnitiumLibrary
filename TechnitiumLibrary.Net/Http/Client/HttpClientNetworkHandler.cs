@@ -478,7 +478,7 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
         }
 
-        private static void ValidateDane(X509Certificate2 certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors, IReadOnlyList<DnsTLSARecordData> tlsaRecords)
+        internal static void ValidateDane(X509Certificate2 certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors, IReadOnlyList<DnsTLSARecordData> tlsaRecords)
         {
             if (sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
                 throw new AuthenticationException("The remote certificate is invalid according to the validation procedure: " + sslPolicyErrors.ToString());
@@ -583,6 +583,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                                     using (X509Chain taChain = new X509Chain())
                                     {
+                                        taChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
                                         taChain.ChainPolicy.CustomTrustStore.Add(taCert);
 
                                         if (taChain.Build(lastCert))
@@ -595,6 +596,9 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                     case DnsTLSACertificateUsage.DANE_EE:
                         {
+                            if (sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
+                                break;
+
                             //validate PKIX
                             bool pkixFailed = false;
 
