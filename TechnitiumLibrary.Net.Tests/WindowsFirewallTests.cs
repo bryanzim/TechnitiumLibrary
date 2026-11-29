@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using TechnitiumLibrary.Net.Firewall;
 using Xunit;
@@ -19,6 +20,21 @@ namespace TechnitiumLibrary.Net.Tests
             string trimmed = FirewallRuleSelection.UniqueRuleName(new string('a', 250));
             Assert.True(trimmed.Length <= 200);
             Assert.Contains("#", trimmed);
+        }
+
+        [Fact]
+        public void FailedRemoveAfterRenameRestoresTheOriginalName()
+        {
+            string current = "Technitium DNS";
+            bool removed = FirewallRuleSelection.TryRemoveAfterRename(
+                name => current = name,
+                () => current,
+                "Technitium DNS",
+                "Technitium DNS#deadbeef",
+                () => throw new InvalidOperationException("COM remove failed"));
+
+            Assert.False(removed);
+            Assert.Equal("Technitium DNS", current);
         }
 
         [Fact]

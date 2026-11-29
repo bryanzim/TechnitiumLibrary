@@ -119,5 +119,38 @@ namespace TechnitiumLibrary.Net.Firewall
 
             return name.Substring(0, limit - suffix.Length) + suffix;
         }
+
+        // Rename then remove. If remove fails, restore the original name so a live rule is not left mangled.
+        internal static bool TryRemoveAfterRename(Action<string> setName, Func<string> getName, string originalName, string uniqueName, Action remove)
+        {
+            try
+            {
+                setName(uniqueName);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (!string.Equals(getName(), uniqueName, StringComparison.Ordinal))
+                return false;
+
+            try
+            {
+                remove();
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    setName(originalName);
+                }
+                catch
+                { }
+
+                return false;
+            }
+        }
     }
 }

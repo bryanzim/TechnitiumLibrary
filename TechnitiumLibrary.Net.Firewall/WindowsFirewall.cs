@@ -266,29 +266,17 @@ namespace TechnitiumLibrary.Net.Firewall
         }
 
         // Rename then remove so a shared display name cannot delete unrelated rules. If rename fails, skip.
+        // If remove fails after rename, restore the original name so a live allow rule is not left mangled.
         static void TryRemoveRenamedRule(INetFwPolicy2 firewallPolicy, INetFwRule rule)
         {
             string originalName = rule.Name;
             string uniqueName = FirewallRuleSelection.UniqueRuleName(originalName);
-
-            try
-            {
-                rule.Name = uniqueName;
-            }
-            catch
-            {
-                return;
-            }
-
-            if (!string.Equals(rule.Name, uniqueName, StringComparison.Ordinal))
-                return;
-
-            try
-            {
-                firewallPolicy.Rules.Remove(uniqueName);
-            }
-            catch
-            { }
+            FirewallRuleSelection.TryRemoveAfterRename(
+                name => rule.Name = name,
+                () => rule.Name,
+                originalName,
+                uniqueName,
+                () => firewallPolicy.Rules.Remove(uniqueName));
         }
 
         public static void AddApplication(string name, string path)
