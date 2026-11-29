@@ -342,8 +342,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 {
                     if (responseECS is not null)
                     {
-                        if ((requestECS.Family != responseECS.Family) || (requestECS.SourcePrefixLength != responseECS.SourcePrefixLength) || !requestECS.Address.Equals(responseECS.Address))
-                            response.SetShadowEDnsClientSubnetOption(requestECS); //overwrite unexpected ECS in response so that response is cached for 0.0.0.0/0
+                        if (!IsCompatibleEcsResponse(requestECS, responseECS))
+                            throw new DnsClientResponseValidationException("Invalid response was received: EDNS Client Subnet option mismatch.");
                     }
                 }
             }
@@ -362,6 +362,24 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             if (response.Identifier != request.Identifier)
                 throw new DnsClientResponseSpoofedException("Invalid response was received: query ID mismatch."); //possible spoof attempt for UDP transport since QNAME, QTYPE, & QCLASS match but ID does not match
+        }
+
+        //RFC 7871 allows a shorter source prefix when the address matches under that prefix.
+        //A different family, longer source, or address outside the response prefix is rejected.
+        internal static bool IsCompatibleEcsResponse(EDnsClientSubnetOptionData requestECS, EDnsClientSubnetOptionData responseECS)
+        {
+            if ((requestECS is null) || (responseECS is null))
+                return false;
+
+            if (requestECS.Family != responseECS.Family)
+                return false;
+
+            if (responseECS.SourcePrefixLength > requestECS.SourcePrefixLength)
+                return false;
+
+            NetworkAddress requestPrefix = new NetworkAddress(requestECS.Address, responseECS.SourcePrefixLength);
+            NetworkAddress responsePrefix = new NetworkAddress(responseECS.Address, responseECS.SourcePrefixLength);
+            return requestPrefix.Equals(responsePrefix);
         }
 
         protected static Tuple<IPEndPoint, byte[]?>? GetIPv4SourceEP()
