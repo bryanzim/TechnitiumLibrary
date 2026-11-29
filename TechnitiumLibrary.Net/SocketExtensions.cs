@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -24,6 +24,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary;
+using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Net
 {
@@ -206,31 +207,99 @@ namespace TechnitiumLibrary.Net
             return PipeToAsync(socket1, socket2, bufferSize, idleTimeout: null);
         }
 
+        // Copies src to dst until clean EOF. When a watchdog is supplied, it is shared with the opposite direction: any byte moved in either
+        // direction resets it, and once it fires the copy fails with TimeoutException instead of waiting on a per-direction idle timer.
+        internal static async Task CopyWithWatchdogAsync(Socket src, Socket dst, int bufferSize, IdleWatchdog? watchdog)
+        {
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+            try
+            {
+                while (true)
+                {
+                    int bytesRead;
+
+                    try
+                    {
+                        if (watchdog is null)
+                            bytesRead = await src.ReceiveAsync(buffer.AsMemory(0, buffer.Length), SocketFlags.None);
+                        else
+                            bytesRead = await src.ReceiveAsync(buffer.AsMemory(0, buffer.Length), SocketFlags.None, watchdog.Token);
+                    }
+                    catch (OperationCanceledException) when ((watchdog is not null) && watchdog.IsIdle)
+                    {
+                        throw new TimeoutException();
+                    }
+
+                    if (bytesRead < 1)
+                        break; //clean EOF
+
+                    watchdog?.Touch();
+
+                    try
+                    {
+                        if (watchdog is null)
+                            await dst.SendAsync(new ArraySegment<byte>(buffer, 0, bytesRead), SocketFlags.None);
+                        else
+                            await dst.SendAsync(buffer.AsMemory(0, bytesRead), SocketFlags.None, watchdog.Token);
+                    }
+                    catch (OperationCanceledException) when ((watchdog is not null) && watchdog.IsIdle)
+                    {
+                        throw new TimeoutException();
+                    }
+
+                    watchdog?.Touch();
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+        }
+
         public static async Task PipeToAsync(this Socket socket1, Socket socket2, int bufferSize, TimeSpan? idleTimeout)
         {
+            //one watchdog for the whole pipe: traffic in either direction keeps both directions alive
+            using IdleWatchdog? watchdog = (idleTimeout.HasValue && (idleTimeout.Value.TotalMilliseconds >= 1)) ? new IdleWatchdog(idleTimeout.Value) : null;
+
+            Exception? firstFault = null;
+
+            void Abort()
+            {
+                //tear down both ends so the opposite direction cannot linger half-open
+                try { socket1.Dispose(); } catch { }
+                try { socket2.Dispose(); } catch { }
+            }
+
             async Task CopyAsync(Socket src, Socket dst)
             {
                 try
                 {
-                    await src.CopyToAsync(dst, bufferSize, idleTimeout);
+                    await CopyWithWatchdogAsync(src, dst, bufferSize, watchdog);
                 }
-                finally
+                catch (Exception ex)
+                {
+                    //idle timeout or I/O failure: never half-close, abort both sockets and report the original failure
+                    Interlocked.CompareExchange(ref firstFault, ex, null);
+                    Abort();
+                    return;
+                }
+
+                //half-close only after a clean EOF from src
+                try
                 {
                     if (dst.Connected)
-                    {
-                        try
-                        {
-                            dst.Shutdown(SocketShutdown.Send);
-                        }
-                        catch
-                        { }
-                    }
+                        dst.Shutdown(SocketShutdown.Send);
                 }
+                catch
+                { }
             }
 
             await Task.WhenAll(CopyAsync(socket1, socket2), CopyAsync(socket2, socket1));
-        }
 
+            Exception? fault = Volatile.Read(ref firstFault);
+            if (fault is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(fault).Throw();
+        }
         #endregion
     }
 }
