@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
 
@@ -175,7 +175,32 @@ namespace TechnitiumLibrary.Net.Tor
                 return;
             }
 
+            if (OperatingSystem.IsWindows())
+            {
+                WriteOwnerOnlyConfigFileWindows(path, contents);
+                return;
+            }
+
             File.WriteAllText(path, contents);
+        }
+
+        // Windows: create the file with a protected DACL (no inherited ACEs) granting only the current user, so the control hash and proxy credentials are not readable by other local users.
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        private static void WriteOwnerOnlyConfigFileWindows(string path, string contents)
+        {
+            System.Security.Principal.SecurityIdentifier owner = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (owner is null)
+                throw new TorControllerException("Unable to determine the current user for the Tor configuration file ACL.");
+
+            System.Security.AccessControl.FileSecurity security = new System.Security.AccessControl.FileSecurity();
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(owner, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
+
+            using (FileStream stream = System.IO.FileSystemAclExtensions.Create(new FileInfo(path), FileMode.CreateNew, System.Security.AccessControl.FileSystemRights.WriteData | System.Security.AccessControl.FileSystemRights.ReadPermissions | System.Security.AccessControl.FileSystemRights.ChangePermissions, FileShare.None, 4096, FileOptions.None, security))
+            using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)))
+            {
+                writer.Write(contents);
+            }
         }
 
         internal static string FormatSocksPortArgument(IPEndPoint socksEndPoint)
@@ -672,7 +697,26 @@ namespace TechnitiumLibrary.Net.Tor
         { get { return _torExecutableFilePath; } }
 
         public bool IsRunning
-        { get { return (_process != null) && !_process.HasExited; } }
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    Process process = _process;
+                    if (process is null)
+                        return false;
+
+                    try
+                    {
+                        return !process.HasExited;
+                    }
+                    catch (Exception ex) when ((ex is InvalidOperationException) || (ex is System.ComponentModel.Win32Exception))
+                    {
+                        return false; //process object disposed or unavailable
+                    }
+                }
+            }
+        }
 
         public int ControlPort
         {
