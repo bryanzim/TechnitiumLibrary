@@ -27,6 +27,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.IO;
+using TechnitiumLibrary.Net.Dns;
 
 namespace TechnitiumLibrary.Net.Proxy
 {
@@ -245,9 +246,18 @@ namespace TechnitiumLibrary.Net.Proxy
             await s.WriteAsync(portBytes.AsMemory(0, 2), cancellationToken);
         }
 
+        internal static bool IsMalformedUdpDatagram(Exception exception)
+        {
+            return (exception is SocksProxyException)
+                || (exception is NotSupportedException)
+                || (exception is FormatException)
+                || (exception is ArgumentException)
+                || (exception is DnsClientException);
+        }
+
         internal static bool IsDroppedUdpDatagram(Exception exception)
         {
-            return (exception is SocketException) || (exception is NotImplementedException);
+            return (exception is SocketException) || (exception is NotImplementedException) || IsMalformedUdpDatagram(exception);
         }
 
         internal static bool IsUnspecifiedAddress(IPAddress address)
@@ -372,7 +382,16 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     while (true)
                     {
-                        SocketReceiveFromResult result = await src.ReceiveFromAsync(buffer);
+                        SocketReceiveFromResult result;
+
+                        try
+                        {
+                            result = await src.ReceiveFromAsync(buffer);
+                        }
+                        catch (Exception ex) when (IsMalformedUdpDatagram(ex))
+                        {
+                            continue;
+                        }
 
                         try
                         {
@@ -380,7 +399,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         }
                         catch (Exception ex) when (IsDroppedUdpDatagram(ex))
                         {
-                            // DNS failure or an address the socket cannot send: drop this datagram only.
+                            // DNS failure, an address the socket cannot send, or a malformed datagram: drop this datagram only.
                         }
                     }
                 }

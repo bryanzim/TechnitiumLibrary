@@ -206,115 +206,117 @@ namespace TechnitiumLibrary.Net.Proxy
                 continue;
             }
 
-            if ((result.ReceivedBytes < 4) || (datagram[2] != 0))
+            try
             {
-                if (result.ReceivedBytes < 4)
-                    throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
+                if ((result.ReceivedBytes < 4) || (datagram[2] != 0))
+                    continue; //incomplete, or FRAG must be 0; fragmented datagrams are not reassembled
 
-                continue; //FRAG must be 0; fragmented datagrams are not reassembled
+                int headerLength;
+
+                switch ((SocksAddressType)datagram[3])
+                {
+                    case SocksAddressType.IPv4Address:
+                        headerLength = 10;
+                        break;
+
+                    case SocksAddressType.IPv6Address:
+                        headerLength = 22;
+                        break;
+
+                    case SocksAddressType.DomainName:
+                        if (result.ReceivedBytes < 5)
+                            continue;
+
+                        headerLength = 7 + datagram[4];
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                if (result.ReceivedBytes < headerLength)
+                    continue;
+
+                EndPoint remoteEP;
+
+                switch ((SocksAddressType)datagram[3])
+                {
+                    case SocksAddressType.IPv4Address:
+                        {
+                            byte[] address = new byte[4];
+                            Buffer.BlockCopy(datagram, 3 + 1, address, 0, 4);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 4, port, 0, 2);
+                            Array.Reverse(port);
+
+                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                        }
+                        break;
+
+                    case SocksAddressType.IPv6Address:
+                        {
+                            byte[] address = new byte[16];
+                            Buffer.BlockCopy(datagram, 3 + 1, address, 0, 16);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 16, port, 0, 2);
+                            Array.Reverse(port);
+
+                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                        }
+                        break;
+
+                    case SocksAddressType.DomainName:
+                        {
+                            int length = datagram[3 + 1];
+
+                            byte[] address = new byte[length];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 1, address, 0, length);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
+                            Array.Reverse(port);
+
+                            string domain = Encoding.ASCII.GetString(address);
+                            ushort domainPort = BitConverter.ToUInt16(port, 0);
+                            if (IPAddress.TryParse(domain, out IPAddress ipAddress))
+                                remoteEP = new IPEndPoint(ipAddress, domainPort);
+                            else
+                                remoteEP = new DomainEndPoint(domain, domainPort);
+                        }
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                int dataOffset = headerLength;
+                int dataSize = result.ReceivedBytes - dataOffset;
+
+                if (dataSize < 0)
+                    continue;
+
+                if (dataSize > buffer.Count)
+                    dataSize = buffer.Count;
+
+                ArraySegment<byte> recvData = new ArraySegment<byte>(datagram, dataOffset, dataSize);
+                recvData.CopyTo(buffer);
+
+                if (_acceptAnyRelayPort)
+                {
+                    _relayEP = result.RemoteEndPoint;
+                    _acceptAnyRelayPort = false;
+                }
+
+                _lastRemoteEndPoint = remoteEP;
+
+                return new SocketReceiveFromResult() { ReceivedBytes = dataSize, RemoteEndPoint = remoteEP };
             }
-
-            int headerLength;
-
-            switch ((SocksAddressType)datagram[3])
+            catch (Exception ex) when (SocksProxyServer.IsMalformedUdpDatagram(ex))
             {
-                case SocksAddressType.IPv4Address:
-                    headerLength = 10;
-                    break;
-
-                case SocksAddressType.IPv6Address:
-                    headerLength = 22;
-                    break;
-
-                case SocksAddressType.DomainName:
-                    if (result.ReceivedBytes < 5)
-                        throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
-
-                    headerLength = 7 + datagram[4];
-                    break;
-
-                default:
-                    throw new NotSupportedException("SocksAddressType not supported.");
+                continue;
             }
-
-            if (result.ReceivedBytes < headerLength)
-                throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
-
-            EndPoint remoteEP;
-
-            switch ((SocksAddressType)datagram[3])
-            {
-                case SocksAddressType.IPv4Address:
-                    {
-                        byte[] address = new byte[4];
-                        Buffer.BlockCopy(datagram, 3 + 1, address, 0, 4);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 4, port, 0, 2);
-                        Array.Reverse(port);
-
-                        remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
-                    }
-                    break;
-
-                case SocksAddressType.IPv6Address:
-                    {
-                        byte[] address = new byte[16];
-                        Buffer.BlockCopy(datagram, 3 + 1, address, 0, 16);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 16, port, 0, 2);
-                        Array.Reverse(port);
-
-                        remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
-                    }
-                    break;
-
-                case SocksAddressType.DomainName:
-                    {
-                        int length = datagram[3 + 1];
-
-                        byte[] address = new byte[length];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 1, address, 0, length);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
-                        Array.Reverse(port);
-
-                        string domain = Encoding.ASCII.GetString(address);
-                        ushort domainPort = BitConverter.ToUInt16(port, 0);
-                        if (IPAddress.TryParse(domain, out IPAddress ipAddress))
-                            remoteEP = new IPEndPoint(ipAddress, domainPort);
-                        else
-                            remoteEP = new DomainEndPoint(domain, domainPort);
-                    }
-                    break;
-
-                default:
-                    throw new NotSupportedException("SocksAddressType not supported.");
-            }
-
-            int dataOffset = headerLength;
-            int dataSize = result.ReceivedBytes - dataOffset;
-
-            if (dataSize < 0)
-                throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
-
-            if (dataSize > buffer.Count)
-                dataSize = buffer.Count;
-
-            ArraySegment<byte> recvData = new ArraySegment<byte>(datagram, dataOffset, dataSize);
-            recvData.CopyTo(buffer);
-
-            if (_acceptAnyRelayPort)
-            {
-                _relayEP = result.RemoteEndPoint;
-                _acceptAnyRelayPort = false;
-            }
-
-            _lastRemoteEndPoint = remoteEP;
-
-            return new SocketReceiveFromResult() { ReceivedBytes = dataSize, RemoteEndPoint = remoteEP };
             }
         }
 

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Proxy;
 using Xunit;
 
@@ -52,9 +53,17 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(SocksProxyServer.IsDroppedUdpDatagram(new SocketException((int)SocketError.HostNotFound)));
             Assert.True(SocksProxyServer.IsDroppedUdpDatagram(new SocketException((int)SocketError.NetworkUnreachable)));
             Assert.True(SocksProxyServer.IsDroppedUdpDatagram(new NotImplementedException()));
+            Assert.True(SocksProxyServer.IsMalformedUdpDatagram(new SocksProxyException("Incomplete SOCKS5 datagram was received.")));
+            Assert.True(SocksProxyServer.IsMalformedUdpDatagram(new NotSupportedException("SocksAddressType not supported.")));
+            Assert.True(SocksProxyServer.IsMalformedUdpDatagram(new FormatException()));
+            Assert.True(SocksProxyServer.IsMalformedUdpDatagram(new ArgumentException("Address must be a domain name.")));
+            Assert.True(SocksProxyServer.IsMalformedUdpDatagram(new DnsClientException("Invalid domain name.")));
+            Assert.True(SocksProxyServer.IsDroppedUdpDatagram(new SocksProxyException("Incomplete SOCKS5 datagram was received.")));
+            Assert.False(SocksProxyServer.IsMalformedUdpDatagram(new SocketException((int)SocketError.ConnectionReset)));
             Assert.False(SocksProxyServer.IsDroppedUdpDatagram(new ObjectDisposedException("socket")));
             Assert.False(SocksProxyServer.IsDroppedUdpDatagram(new OperationCanceledException()));
             Assert.False(SocksProxyServer.IsDroppedUdpDatagram(null));
+            Assert.False(SocksProxyServer.IsMalformedUdpDatagram(null));
         }
 
         [Fact]
