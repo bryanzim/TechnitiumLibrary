@@ -122,7 +122,9 @@ namespace TechnitiumLibrary.Net.Proxy
             return false;
         }
 
-        internal static async Task<IPEndPoint[]> ResolveExpectedBindPeersAsync(EndPoint expected, CancellationToken cancellationToken = default)
+        // resolveDomains=false is for chained managers: the upstream proxy owns the DNS view, so a domain is not looked up locally (that would leak the name and
+        // could disagree with the upstream) and yields an empty list, which keeps the first peer the upstream reports.
+        internal static async Task<IPEndPoint[]> ResolveExpectedBindPeersAsync(EndPoint expected, CancellationToken cancellationToken = default, bool resolveDomains = true)
         {
             if (expected is null)
                 return Array.Empty<IPEndPoint>();
@@ -137,9 +139,20 @@ namespace TechnitiumLibrary.Net.Proxy
 
             if (expected is DomainEndPoint domain)
             {
-                // Domain BIND destinations must resolve and match; do not accept an arbitrary first peer.
-                IPEndPoint resolved = await domain.GetIPEndPointAsync(cancellationToken: cancellationToken);
-                return new IPEndPoint[] { resolved };
+                if (!resolveDomains)
+                    return Array.Empty<IPEndPoint>();
+
+                // Domain BIND destinations must resolve and match any of their addresses; do not accept an arbitrary first peer.
+                // A multi-homed host may connect from any of its addresses, so keep every resolved address rather than the first.
+                IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken);
+                if (addresses.Length == 0)
+                    throw new SocketException((int)SocketError.HostNotFound);
+
+                IPEndPoint[] peers = new IPEndPoint[addresses.Length];
+                for (int i = 0; i < addresses.Length; i++)
+                    peers[i] = new IPEndPoint(addresses[i], domain.Port);
+
+                return peers;
             }
 
             return Array.Empty<IPEndPoint>();

@@ -80,6 +80,63 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task ResolveExpectedBindPeersKeepsEveryResolvedAddress()
+        {
+            IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync("localhost");
+            IPEndPoint[] peers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(new DomainEndPoint("localhost", 9));
+
+            Assert.Equal(addresses.Length, peers.Length);
+            foreach (IPAddress address in addresses)
+                Assert.True(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(new IPEndPoint(address, 40000), new IPEndPoint[] { new IPEndPoint(address, 0) }));
+
+            foreach (IPEndPoint peer in peers)
+            {
+                Assert.Equal(9, peer.Port);
+                Assert.True(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(new IPEndPoint(peer.Address, 9), peers));
+            }
+        }
+
+        [Fact]
+        public async Task ResolveExpectedBindPeersSkipsLocalDnsWhenDomainsAreNotResolvedLocally()
+        {
+            IPEndPoint[] peers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(new DomainEndPoint("bind-peer.invalid", 9), resolveDomains: false);
+
+            Assert.Empty(peers);
+        }
+
+        [Fact]
+        public async Task ChainedBindHandlerDoesNotResolveDomainPeersLocally()
+        {
+            using (TcpListener listener = new TcpListener(IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                Task<Socket> serverAccept = listener.AcceptSocketAsync();
+
+                Socket control = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                await control.ConnectAsync(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+
+                using (Socket server = await serverAccept)
+                {
+                    // second SOCKS reply: succeeded, IPv4 203.0.113.5:40000
+                    await server.SendAsync(new byte[] { 5, 0, 0, 1, 203, 0, 113, 5, 0x9C, 0x40 });
+
+                    using (SocksProxyBindHandler handler = new SocksProxyBindHandler(control, new IPEndPoint(IPAddress.Loopback, 0)))
+                    {
+                        // bind-peer.invalid never resolves; a local lookup would throw instead of deferring to the upstream proxy.
+                        handler.SetExpectedRemoteEndPoint(new DomainEndPoint("bind-peer.invalid", 80));
+
+                        using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                        using (Socket accepted = await handler.AcceptAsync(timeout.Token))
+                        {
+                            Assert.Same(control, accepted);
+                            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.5"), 40000), handler.ProxyRemoteEndPoint);
+                        }
+                    }
+                }
+            }
+        }
+
+        [Fact]
         public async Task AcceptAsyncReturnsThePeerThatMatchesTheBindRequest()
         {
             using (IProxyServerBindHandler handler = BindHarness.Listen(new IPEndPoint(IPAddress.Loopback, 0)))

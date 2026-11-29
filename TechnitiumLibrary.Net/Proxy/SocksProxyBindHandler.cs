@@ -138,7 +138,7 @@ namespace TechnitiumLibrary.Net.Proxy
             if (_expectedRemoteEP is null)
                 return true;
 
-            IPEndPoint[] expectedPeers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken);
+            IPEndPoint[] expectedPeers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken, resolveDomains: false);
             if ((expectedPeers is null) || (expectedPeers.Length == 0))
                 return true;
 
