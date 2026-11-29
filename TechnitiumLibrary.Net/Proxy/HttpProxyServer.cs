@@ -724,7 +724,18 @@ namespace TechnitiumLibrary.Net.Proxy
                                     return;
                                 }
 
-                                string[] credParts = DecodeAsciiCredential(Convert.FromBase64String(parts[1])).Split(colonSeparator, 2);
+                                byte[] decoded;
+                                try
+                                {
+                                    decoded = Convert.FromBase64String(parts[1]);
+                                }
+                                catch (FormatException)
+                                {
+                                    await SendResponseAsync(407, "<h1>Proxy Authentication Required</h1><p>Proxy authentication method is not supported.</p>");
+                                    return;
+                                }
+
+                                string[] credParts = DecodeAsciiCredential(decoded).Split(colonSeparator, 2);
                                 if (credParts.Length != 2)
                                 {
                                     await SendResponseAsync(407, "<h1>Proxy Authentication Required</h1><p>Proxy authentication method is not supported.</p>");
