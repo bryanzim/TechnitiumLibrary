@@ -113,6 +113,11 @@ namespace TechnitiumLibrary.ByteTree
             return true;
         }
 
+        protected virtual bool IsNodeValueInstalled(byte[] bKey, NodeValue nodeValue)
+        {
+            return ReferenceEquals(_root.FindNodeValue(bKey, out _), nodeValue);
+        }
+
         #endregion
 
         #region public
@@ -225,7 +230,12 @@ namespace TechnitiumLibrary.ByteTree
             if (nodeValue is null)
                 return false;
 
-            return nodeValue.TryUpdateValue(newValue, comparisonValue);
+            if (!nodeValue.TryUpdateValue(newValue, comparisonValue))
+                return false;
+
+            // CompareExchange updates a NodeValue even after a concurrent remove detaches it.
+            // Returning false lets AddOrUpdate retry against the node that is installed now.
+            return IsNodeValueInstalled(bKey, nodeValue);
         }
 
         public IEnumerator<TValue?> GetEnumerator()

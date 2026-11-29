@@ -116,6 +116,68 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void TryUpdateReturnsFalseWhenTheKeyWasRemoved()
+        {
+            ByteTree<string> tree = new ByteTree<string>();
+            byte[] key = new byte[] { 1, 2 };
+            string before = "before";
+            tree.Add(key, before);
+
+            Assert.True(tree.TryRemove(key, out string removed));
+            Assert.Equal(before, removed);
+            Assert.False(tree.TryUpdate(key, "after", before));
+            Assert.False(tree.ContainsKey(key));
+        }
+
+        [Fact]
+        public void TryUpdateReturnsFalseWhenTheNodeIsRemovedAfterTheExchange()
+        {
+            DetachingByteTree tree = new DetachingByteTree();
+            byte[] key = new byte[] { 5 };
+            string before = "before";
+            tree.Add(key, before);
+            tree.DetachOnNextVerification();
+
+            Assert.False(tree.TryUpdate(key, "after", before));
+            Assert.False(tree.TryGet(key, out _));
+        }
+
+        [Fact]
+        public void AddOrUpdateRetriesWhenTheUpdatedNodeIsRemoved()
+        {
+            DetachingByteTree tree = new DetachingByteTree();
+            byte[] key = new byte[] { 3 };
+            tree.Add(key, "old");
+            tree.DetachOnNextVerification();
+
+            string value = tree.AddOrUpdate(key, "added", (k, existing) => "updated");
+
+            Assert.Equal("added", value);
+            Assert.Equal("added", tree[key]);
+        }
+
+        sealed class DetachingByteTree : ByteTree<string>
+        {
+            bool _detachOnVerify;
+
+            public void DetachOnNextVerification()
+            {
+                _detachOnVerify = true;
+            }
+
+            protected override bool IsNodeValueInstalled(byte[] bKey, NodeValue nodeValue)
+            {
+                if (_detachOnVerify)
+                {
+                    _detachOnVerify = false;
+                    _root.RemoveNodeValue(bKey, out _);
+                }
+
+                return base.IsNodeValueInstalled(bKey, nodeValue);
+            }
+        }
+
         static string[] Values(IEnumerable<string> values)
         {
             List<string> list = new List<string>();
