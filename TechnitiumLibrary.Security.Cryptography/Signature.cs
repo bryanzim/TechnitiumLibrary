@@ -151,14 +151,23 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new InvalidCertificateException("Signing certificate capability '" + signingCert.Capability + "' does not match the required capability '" + required + "'.");
         }
 
-        bool VerifyWithTrustedRoots(byte[] hash, Certificate[] trustedRootCAs)
+        // Version 1 signed the hash alone, so the attached issuer is not bound. Document verification rejects it unless the caller opts in.
+        void EnsureVersionAccepted(bool allowVersion1)
         {
+            if ((_version == FormatVersion1) && !allowVersion1)
+                throw new InvalidCertificateException("Version 1 signatures do not bind the signing certificate and are not accepted; use the allowVersion1 overload to verify legacy signatures.");
+        }
+
+        // allowVersion1 also lets a legacy (version 1) signing certificate verify; the issuer-signature path passes true for the signature only and keeps the certificate check strict.
+        bool VerifyWithTrustedRoots(byte[] hash, Certificate[] trustedRootCAs, bool allowVersion1 = false, bool allowVersion1SigningCertificate = false)
+        {
+            EnsureVersionAccepted(allowVersion1);
             HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
             AsymmetricCryptoKey.EnsurePublicKeyStrength(_signingCert.PublicKeyEncryptionAlgorithm, _signingCert.PublicKeyXML);
 
             if (AsymmetricCryptoKey.Verify(SignedMaterial(hash), _signedHash, _hashAlgo, _signingCert))
             {
-                _signingCert.Verify(trustedRootCAs);
+                _signingCert.Verify(trustedRootCAs, allowVersion1SigningCertificate);
 
                 return true;
             }
@@ -168,8 +177,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
-        bool VerifyWithCertificate(byte[] hash, Certificate signingCert)
+        bool VerifyWithCertificate(byte[] hash, Certificate signingCert, bool allowVersion1 = false)
         {
+            EnsureVersionAccepted(allowVersion1);
             HashAlgorithms.EnsureAllowedForVerification(_hashAlgo);
             AsymmetricCryptoKey.EnsurePublicKeyStrength(signingCert.PublicKeyEncryptionAlgorithm, signingCert.PublicKeyXML);
 
@@ -188,19 +198,34 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(Stream data, Certificate[] trustedRootCAs)
         {
-            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
-                return Verify(hash.ComputeHash(data), trustedRootCAs);
+            return Verify(data, trustedRootCAs, allowVersion1: false);
         }
 
         /// <inheritdoc cref="Verify(Stream, Certificate[])"/>
         public bool Verify(byte[] hash, Certificate[] trustedRootCAs)
+        {
+            return Verify(hash, trustedRootCAs, allowVersion1: false);
+        }
+
+        /// <summary>
+        /// Verifies a legacy-capable signature. Version 1 signatures do not bind the signing certificate, so they are rejected unless
+        /// <paramref name="allowVersion1"/> is true; see <see cref="Verify(Stream, Certificate[])"/>.
+        /// </summary>
+        public bool Verify(Stream data, Certificate[] trustedRootCAs, bool allowVersion1)
+        {
+            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
+                return Verify(hash.ComputeHash(data), trustedRootCAs, allowVersion1);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], bool)"/>
+        public bool Verify(byte[] hash, Certificate[] trustedRootCAs, bool allowVersion1)
         {
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
             EnsureCanSign(_signingCert);
 
-            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+            return VerifyWithTrustedRoots(hash, trustedRootCAs, allowVersion1, allowVersion1);
         }
 
         /// <summary>
@@ -209,19 +234,32 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(Stream data, Certificate[] trustedRootCAs, CertificateCapability required)
         {
-            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
-                return Verify(hash.ComputeHash(data), trustedRootCAs, required);
+            return Verify(data, trustedRootCAs, required, allowVersion1: false);
         }
 
         /// <inheritdoc cref="Verify(Stream, Certificate[], CertificateCapability)"/>
         public bool Verify(byte[] hash, Certificate[] trustedRootCAs, CertificateCapability required)
+        {
+            return Verify(hash, trustedRootCAs, required, allowVersion1: false);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], CertificateCapability)"/>
+        /// <param name="allowVersion1">Accepts legacy version 1 signatures, which do not bind the signing certificate.</param>
+        public bool Verify(Stream data, Certificate[] trustedRootCAs, CertificateCapability required, bool allowVersion1)
+        {
+            using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
+                return Verify(hash.ComputeHash(data), trustedRootCAs, required, allowVersion1);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], CertificateCapability, bool)"/>
+        public bool Verify(byte[] hash, Certificate[] trustedRootCAs, CertificateCapability required, bool allowVersion1)
         {
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
             EnsureCapability(_signingCert, required);
 
-            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+            return VerifyWithTrustedRoots(hash, trustedRootCAs, allowVersion1, allowVersion1);
         }
 
         /// <summary>
@@ -230,12 +268,19 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(byte[] hash, Certificate signingCert)
         {
+            return Verify(hash, signingCert, allowVersion1: false);
+        }
+
+        /// <inheritdoc cref="Verify(byte[], Certificate)"/>
+        /// <param name="allowVersion1">Accepts legacy version 1 signatures, which do not bind the signing certificate.</param>
+        public bool Verify(byte[] hash, Certificate signingCert, bool allowVersion1)
+        {
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
             EnsureCanSign(signingCert);
 
-            return VerifyWithCertificate(hash, signingCert);
+            return VerifyWithCertificate(hash, signingCert, allowVersion1);
         }
 
         /// <summary>
@@ -244,21 +289,29 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(byte[] hash, Certificate signingCert, CertificateCapability required)
         {
+            return Verify(hash, signingCert, required, allowVersion1: false);
+        }
+
+        /// <inheritdoc cref="Verify(byte[], Certificate, CertificateCapability)"/>
+        /// <param name="allowVersion1">Accepts legacy version 1 signatures, which do not bind the signing certificate.</param>
+        public bool Verify(byte[] hash, Certificate signingCert, CertificateCapability required, bool allowVersion1)
+        {
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
             EnsureCapability(signingCert, required);
 
-            return VerifyWithCertificate(hash, signingCert);
+            return VerifyWithCertificate(hash, signingCert, allowVersion1);
         }
 
-        // Used by Certificate.Verify, which validates issuer capabilities itself with certificate-specific rules.
+        // Used by Certificate.Verify, which validates issuer capabilities itself with certificate-specific rules
+        // and gates legacy certificate versions with its own allowVersion1 option, so the signature version is not re-checked here.
         internal bool VerifyIssuerSignature(byte[] hash, Certificate[] trustedRootCAs)
         {
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            return VerifyWithTrustedRoots(hash, trustedRootCAs);
+            return VerifyWithTrustedRoots(hash, trustedRootCAs, allowVersion1: true);
         }
 
         internal bool VerifyIssuerSignature(byte[] hash, Certificate signingCert)
@@ -266,7 +319,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            return VerifyWithCertificate(hash, signingCert);
+            return VerifyWithCertificate(hash, signingCert, allowVersion1: true);
         }
 
         public void WriteTo(Stream s)
