@@ -48,6 +48,8 @@ namespace TechnitiumLibrary.Net.Dns
         bool _ipEndPointExpires;
         DateTime _ipEndPointExpiresOn;
         const uint IP_ENDPOINT_DEFAULT_TTL = 300;
+        internal const uint IP_ENDPOINT_MIN_TTL = 30;
+        internal const uint IP_ENDPOINT_MAX_TTL = 3600;
 
         NameServerMetadata? _metadata;
 
@@ -825,6 +827,38 @@ namespace TechnitiumLibrary.Net.Dns
             return nsAddress;
         }
 
+        // The pinned address must not outlive the shortest-lived address record it came from, so a name server cannot hold a stale pin by publishing one long-TTL record; clamped to a sane window.
+        internal static uint GetIPEndPointTtl(IReadOnlyList<DnsResourceRecord>? answers)
+        {
+            uint? minimum = null;
+
+            if (answers is not null)
+            {
+                foreach (DnsResourceRecord answer in answers)
+                {
+                    switch (answer.Type)
+                    {
+                        case DnsResourceRecordType.A:
+                        case DnsResourceRecordType.AAAA:
+                            if (!minimum.HasValue || (answer.TTL < minimum.Value))
+                                minimum = answer.TTL;
+
+                            break;
+                    }
+                }
+            }
+
+            uint ttl = minimum ?? IP_ENDPOINT_DEFAULT_TTL;
+
+            if (ttl < IP_ENDPOINT_MIN_TTL)
+                return IP_ENDPOINT_MIN_TTL;
+
+            if (ttl > IP_ENDPOINT_MAX_TTL)
+                return IP_ENDPOINT_MAX_TTL;
+
+            return ttl;
+        }
+
         public async Task ResolveIPAddressAsync(IDnsClient dnsClient, IPv6Mode ipv6Mode = IPv6Mode.Disabled, CancellationToken cancellationToken = default)
         {
             if (_ipEndPointExpires && (DateTime.UtcNow < _ipEndPointExpiresOn))
@@ -869,20 +903,7 @@ namespace TechnitiumLibrary.Net.Dns
             if (serverIPs.Count == 0)
                 throw new DnsClientException("No IP address was found for name server: " + domain);
 
-            uint ttl = IP_ENDPOINT_DEFAULT_TTL;
-
-            foreach (DnsResourceRecord answer in response!.Answer)
-            {
-                switch (answer.Type)
-                {
-                    case DnsResourceRecordType.A:
-                    case DnsResourceRecordType.AAAA:
-                        if (answer.TTL > ttl)
-                            ttl = answer.TTL;
-
-                        break;
-                }
-            }
+            uint ttl = GetIPEndPointTtl(response!.Answer);
 
             _ipEndPoint = new IPEndPoint(serverIPs[0], Port);
             _ipEndPointExpires = true;
@@ -933,20 +954,7 @@ namespace TechnitiumLibrary.Net.Dns
             if (serverIPs.Count == 0)
                 throw new DnsClientException("No IP address was found for name server: " + domain);
 
-            uint ttl = IP_ENDPOINT_DEFAULT_TTL;
-
-            foreach (DnsResourceRecord answer in response!.Answer)
-            {
-                switch (answer.Type)
-                {
-                    case DnsResourceRecordType.A:
-                    case DnsResourceRecordType.AAAA:
-                        if (answer.TTL > ttl)
-                            ttl = answer.TTL;
-
-                        break;
-                }
-            }
+            uint ttl = GetIPEndPointTtl(response!.Answer);
 
             _ipEndPoint = new IPEndPoint(serverIPs[0], Port);
             _ipEndPointExpires = true;
