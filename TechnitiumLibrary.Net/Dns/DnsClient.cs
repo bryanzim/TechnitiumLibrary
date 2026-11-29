@@ -3549,6 +3549,11 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        internal static bool IsChildSignedDsRrsig(DnsResourceRecordType rrsetType, string ownerName, string signersName)
+        {
+            return (rrsetType == DnsResourceRecordType.DS) && DnsDatagram.EqualsIgnoreCaseAscii(ownerName, signersName);
+        }
+
         private static async Task DnssecValidateSignatureAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, IReadOnlyList<string>? unsignedZones, bool isAuthoritySection, bool isAdditionalSection, ResolverContext? context = null)
         {
             Dictionary<string, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> groupedRecords = DnsResourceRecord.GroupRecords(records, true);
@@ -3610,6 +3615,10 @@ namespace TechnitiumLibrary.Net.Dns
 
                             //The RRSIG RR's Signer's Name field MUST be the name of the zone that contains the RRset.
                             if ((rrsig.SignersName.Length > 0) && !DnsDatagram.EqualsIgnoreCaseAscii(ownerName, rrsig.SignersName) && !DnsDatagram.EndsWithIgnoreCaseAscii(ownerName, "." + rrsig.SignersName))
+                                continue;
+
+                            //A DS RRset is signed by the parent zone (RFC 4035 section 5.2); a signature made by the child zone's own key cannot authenticate its delegation.
+                            if (IsChildSignedDsRrsig(rrsetType, ownerName, rrsig.SignersName))
                                 continue;
 
                             if (rrsig.Labels < DnsRRSIGRecordData.GetLabelCount(rrsig.SignersName))
