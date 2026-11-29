@@ -351,11 +351,24 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new ArgumentOutOfRangeException(nameof(keySize), "Key size must be 128, 192, or 256 bits.");
 
             int keySizeBytes = keySize / 8;
-            _kdf = PBKDF2.CreateHMACSHA256(password, keySizeBytes, PBKDF2_ITERATION_COUNT);
-            byte[] key = _kdf.GetBytes(keySizeBytes);
+            PBKDF2 kdf = PBKDF2.CreateHMACSHA256(password, keySizeBytes, PBKDF2_ITERATION_COUNT);
+            byte[] key = kdf.GetBytes(keySizeBytes);
 
-            _containerKey = new SymmetricCryptoKey(cryptoAlgo, key);
-            _hmac = new HMACSHA256(key);
+            SymmetricCryptoKey containerKey = new SymmetricCryptoKey(cryptoAlgo, key);
+            HMAC hmac = new HMACSHA256(key);
+
+            // Swap first and release the replaced key material afterwards, so a failure above leaves the previous password in effect.
+            SymmetricCryptoKey oldContainerKey = _containerKey;
+            PBKDF2 oldKdf = _kdf;
+            HMAC oldHmac = _hmac;
+
+            _kdf = kdf;
+            _containerKey = containerKey;
+            _hmac = hmac;
+
+            oldContainerKey?.Dispose();
+            oldKdf?.Dispose();
+            oldHmac?.Dispose();
         }
 
         public void ChangePassword(string password = null)
@@ -364,9 +377,24 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("Cannot change password. Use SetPassword() instead.");
 
             if (password == null)
+            {
+                // Removing the password must not leave the old key, KDF, and HMAC alive.
+                SymmetricCryptoKey oldContainerKey = _containerKey;
+                PBKDF2 oldKdf = _kdf;
+                HMAC oldHmac = _hmac;
+
                 _containerKey = null;
+                _kdf = null;
+                _hmac = null;
+
+                oldContainerKey.Dispose();
+                oldKdf?.Dispose();
+                oldHmac?.Dispose();
+            }
             else
+            {
                 SetPassword(_containerKey.Algorithm, _containerKey.KeySize, password);
+            }
         }
 
         #endregion
