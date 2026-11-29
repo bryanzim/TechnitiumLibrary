@@ -120,6 +120,12 @@ namespace TechnitiumLibrary.Net.Proxy
             return Task.FromResult(bindHandler);
         }
 
+        // SOCKS BIND prefers the control-socket address for DefaultProxyServerConnectionManager; keep InterfaceBound pinned.
+        public override Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family, IPAddress preferLocalAddress)
+        {
+            return GetBindHandlerAsync(family);
+        }
+
         public override Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP)
         {
             if (_bindEP.AddressFamily != localEP.AddressFamily)
