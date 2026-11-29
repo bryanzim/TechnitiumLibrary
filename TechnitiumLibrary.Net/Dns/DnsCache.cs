@@ -92,7 +92,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (resourceRecord.Type == DnsResourceRecordType.DNAME)
                     return; //DnsCache does not support DNAME
 
-                DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(resourceRecord.Name, resourceRecord.Class), delegate (string key)
+                DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(resourceRecord.Name, resourceRecord.Class, eDnsClientSubnet), delegate (string key)
                 {
                     return new DnsCacheEntry(1);
                 });
@@ -145,7 +145,7 @@ namespace TechnitiumLibrary.Net.Dns
                     foreach (KeyValuePair<DnsClass, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> classEntry in recordsByClass)
                     {
                         //GroupRecords already lowercased the owner name. The class keeps IN and CH from sharing an entry.
-                        DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(cacheEntry.Key, classEntry.Key), delegate (string key)
+                        DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(cacheEntry.Key, classEntry.Key, eDnsClientSubnet), delegate (string key)
                         {
                             return new DnsCacheEntry(classEntry.Value.Count);
                         });
@@ -172,9 +172,40 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region private
 
-        private static string GetCacheKey(string name, DnsClass dnsClass)
+        private static string GetCacheKey(string name, DnsClass dnsClass, NetworkAddress ecsScope = null)
         {
-            return DnsDatagram.ToLowerInvariantAscii(name) + "\0" + (ushort)dnsClass;
+            //Scope 0 is global: the answer is safe for every client and keeps the unscoped key.
+            string key = DnsDatagram.ToLowerInvariantAscii(name) + "\0" + (ushort)dnsClass;
+
+            if ((ecsScope is not null) && (ecsScope.PrefixLength > 0))
+                key += "\0" + ecsScope.Address + "/" + ecsScope.PrefixLength;
+
+            return key;
+        }
+
+        private static NetworkAddress GetQueryClientSubnet(DnsDatagram request)
+        {
+            EDnsClientSubnetOptionData ecs = request?.GetEDnsClientSubnetOption();
+            if ((ecs is null) || (ecs.SourcePrefixLength == 0))
+                return null;
+
+            return new NetworkAddress(ecs.Address, ecs.SourcePrefixLength);
+        }
+
+        private bool TryGetCacheEntry(string name, DnsClass dnsClass, NetworkAddress queryPrefix, out DnsCacheEntry entry)
+        {
+            //A cached scope covers the query when it is the same length or shorter and contains the query address.
+            if ((queryPrefix is not null) && (queryPrefix.PrefixLength > 0))
+            {
+                for (int prefixLength = queryPrefix.PrefixLength; prefixLength >= 1; prefixLength--)
+                {
+                    NetworkAddress scope = new NetworkAddress(queryPrefix.Address, (byte)prefixLength);
+                    if (_cache.TryGetValue(GetCacheKey(name, dnsClass, scope), out entry))
+                        return true;
+                }
+            }
+
+            return _cache.TryGetValue(GetCacheKey(name, dnsClass), out entry);
         }
 
         internal static string GetParentZone(string domain, bool returnRoot = false)
@@ -333,13 +364,13 @@ namespace TechnitiumLibrary.Net.Dns
             CacheRecords(resourceRecords, eDnsClientSubnet, responseMetadata);
         }
 
-        private IReadOnlyList<DnsResourceRecord> GetClosestReferralNameServers(string domain, DnsClass dnsClass, bool dnssecOk)
+        private IReadOnlyList<DnsResourceRecord> GetClosestReferralNameServers(string domain, DnsClass dnsClass, bool dnssecOk, NetworkAddress queryPrefix)
         {
             domain = DnsDatagram.ToLowerInvariantAscii(domain);
 
             do
             {
-                if (_cache.TryGetValue(GetCacheKey(domain, dnsClass), out DnsCacheEntry entry))
+                if (TryGetCacheEntry(domain, dnsClass, queryPrefix, out DnsCacheEntry entry))
                 {
                     IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(DnsResourceRecordType.PARENT_NS, true);
                     if ((records.Count > 0) && (records[0].Type == DnsResourceRecordType.NS))
@@ -404,7 +435,7 @@ namespace TechnitiumLibrary.Net.Dns
             return nsRecords;
         }
 
-        private void ResolveCNAME(DnsQuestionRecord question, DnsResourceRecord lastCNAME, List<DnsResourceRecord> answerRecords)
+        private void ResolveCNAME(DnsQuestionRecord question, DnsResourceRecord lastCNAME, List<DnsResourceRecord> answerRecords, NetworkAddress queryPrefix)
         {
             int queryCount = 0;
 
@@ -414,7 +445,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (DnsDatagram.EqualsIgnoreCaseAscii(lastCNAME.Name, cnameDomain))
                     break; //loop detected
 
-                if (!_cache.TryGetValue(GetCacheKey(cnameDomain, question.Class), out DnsCacheEntry entry))
+                if (!TryGetCacheEntry(cnameDomain, question.Class, queryPrefix, out DnsCacheEntry entry))
                     break;
 
                 IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(question.Type, true);
@@ -444,7 +475,7 @@ namespace TechnitiumLibrary.Net.Dns
             while (++queryCount < DnsClient.MAX_CNAME_HOPS);
         }
 
-        private List<DnsResourceRecord> GetAdditionalRecords(IReadOnlyList<DnsResourceRecord> refRecords)
+        private List<DnsResourceRecord> GetAdditionalRecords(IReadOnlyList<DnsResourceRecord> refRecords, NetworkAddress queryPrefix)
         {
             List<DnsResourceRecord> additionalRecords = new List<DnsResourceRecord>();
 
@@ -455,21 +486,21 @@ namespace TechnitiumLibrary.Net.Dns
                     case DnsResourceRecordType.NS:
                         DnsNSRecordData nsRecord = refRecord.RDATA as DnsNSRecordData;
                         if (nsRecord is not null)
-                            ResolveAdditionalRecords(refRecord, nsRecord.NameServer, additionalRecords);
+                            ResolveAdditionalRecords(refRecord, nsRecord.NameServer, additionalRecords, queryPrefix);
 
                         break;
 
                     case DnsResourceRecordType.MX:
                         DnsMXRecordData mxRecord = refRecord.RDATA as DnsMXRecordData;
                         if (mxRecord is not null)
-                            ResolveAdditionalRecords(refRecord, mxRecord.Exchange, additionalRecords);
+                            ResolveAdditionalRecords(refRecord, mxRecord.Exchange, additionalRecords, queryPrefix);
 
                         break;
 
                     case DnsResourceRecordType.SRV:
                         DnsSRVRecordData srvRecord = refRecord.RDATA as DnsSRVRecordData;
                         if (srvRecord is not null)
-                            ResolveAdditionalRecords(refRecord, srvRecord.Target, additionalRecords);
+                            ResolveAdditionalRecords(refRecord, srvRecord.Target, additionalRecords, queryPrefix);
 
                         break;
                 }
@@ -478,7 +509,7 @@ namespace TechnitiumLibrary.Net.Dns
             return additionalRecords;
         }
 
-        private void ResolveAdditionalRecords(DnsResourceRecord refRecord, string domain, List<DnsResourceRecord> additionalRecords)
+        private void ResolveAdditionalRecords(DnsResourceRecord refRecord, string domain, List<DnsResourceRecord> additionalRecords, NetworkAddress queryPrefix)
         {
             IReadOnlyList<DnsResourceRecord> glueRecords = GetRecordInfo(refRecord).GlueRecords;
             if (glueRecords is not null)
@@ -498,7 +529,7 @@ namespace TechnitiumLibrary.Net.Dns
                     return;
             }
 
-            if (_cache.TryGetValue(GetCacheKey(domain, refRecord.Class), out DnsCacheEntry entry))
+            if (TryGetCacheEntry(domain, refRecord.Class, queryPrefix, out DnsCacheEntry entry))
             {
                 IReadOnlyList<DnsResourceRecord> glueAs = entry.QueryRecords(DnsResourceRecordType.A, true);
                 if ((glueAs.Count > 0) && (glueAs[0].Type == DnsResourceRecordType.A))
@@ -517,8 +548,9 @@ namespace TechnitiumLibrary.Net.Dns
         public virtual Task<DnsDatagram> QueryAsync(DnsDatagram request, bool serveStale = false, bool findClosestNameServers = false, bool resetExpiry = false)
         {
             DnsQuestionRecord question = request.Question[0];
+            NetworkAddress queryPrefix = GetQueryClientSubnet(request);
 
-            if (_cache.TryGetValue(GetCacheKey(question.Name, question.Class), out DnsCacheEntry entry))
+            if (TryGetCacheEntry(question.Name, question.Class, queryPrefix, out DnsCacheEntry entry))
             {
                 DnsResourceRecordType qtype;
 
@@ -588,7 +620,7 @@ namespace TechnitiumLibrary.Net.Dns
                         List<DnsResourceRecord> newAnswers = new List<DnsResourceRecord>(answers.Count + 3);
                         newAnswers.AddRange(answers);
 
-                        ResolveCNAME(question, lastRR, newAnswers);
+                        ResolveCNAME(question, lastRR, newAnswers, queryPrefix);
 
                         answers = newAnswers;
                     }
@@ -655,7 +687,7 @@ namespace TechnitiumLibrary.Net.Dns
                         case DnsResourceRecordType.NS:
                         case DnsResourceRecordType.MX:
                         case DnsResourceRecordType.SRV:
-                            additional = GetAdditionalRecords(answers);
+                            additional = GetAdditionalRecords(answers, queryPrefix);
                             break;
                     }
 
@@ -686,10 +718,10 @@ namespace TechnitiumLibrary.Net.Dns
                     domain = question.Name;
                 }
 
-                IReadOnlyList<DnsResourceRecord> closestAuthority = GetClosestReferralNameServers(domain, question.Class, request.DnssecOk);
+                IReadOnlyList<DnsResourceRecord> closestAuthority = GetClosestReferralNameServers(domain, question.Class, request.DnssecOk, queryPrefix);
                 if (closestAuthority is not null)
                 {
-                    IReadOnlyList<DnsResourceRecord> additionalRecords = GetAdditionalRecords(closestAuthority);
+                    IReadOnlyList<DnsResourceRecord> additionalRecords = GetAdditionalRecords(closestAuthority, queryPrefix);
 
                     //RFC 4035 §3.2.3: AD requires every Authority RRset to be authentic, not only the first NS
                     return Task.FromResult(new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, request.RecursionDesired, true, AreAnswersAuthentic(closestAuthority), request.CheckingDisabled, DnsResponseCode.NoError, request.Question, null, closestAuthority, additionalRecords));
