@@ -2299,7 +2299,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static IReadOnlyList<DnsTLSARecordData> ParseResponseTLSA(DnsDatagram response)
         {
-            string domain = response.Question[0].Name;
+            string domain = FollowTlsaOwnerName(response.Answer, response.Question[0].Name);
 
             switch (response.RCODE)
             {
@@ -2314,56 +2314,47 @@ namespace TechnitiumLibrary.Net.Dns
                         if (record.DnssecStatus != DnssecStatus.Secure)
                             continue;
 
-                        if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, domain))
+                        if ((record.Type == DnsResourceRecordType.TLSA) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, domain))
                         {
-                            switch (record.Type)
+                            DnsTLSARecordData tlsa = record.RDATA as DnsTLSARecordData;
+
+                            switch (tlsa.CertificateUsage)
                             {
-                                case DnsResourceRecordType.TLSA:
-                                    DnsTLSARecordData tlsa = record.RDATA as DnsTLSARecordData;
-
-                                    switch (tlsa.CertificateUsage)
-                                    {
-                                        case DnsTLSACertificateUsage.PKIX_TA:
-                                        case DnsTLSACertificateUsage.PKIX_EE:
-                                        case DnsTLSACertificateUsage.DANE_TA:
-                                        case DnsTLSACertificateUsage.DANE_EE:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    switch (tlsa.Selector)
-                                    {
-                                        case DnsTLSASelector.Cert:
-                                        case DnsTLSASelector.SPKI:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    switch (tlsa.MatchingType)
-                                    {
-                                        case DnsTLSAMatchingType.Full:
-                                        case DnsTLSAMatchingType.SHA2_256:
-                                        case DnsTLSAMatchingType.SHA2_512:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    if (tlsa.CertificateAssociationData.Length == 0)
-                                        continue; //unusable
-
-                                    tlsaRecords.Add(tlsa);
+                                case DnsTLSACertificateUsage.PKIX_TA:
+                                case DnsTLSACertificateUsage.PKIX_EE:
+                                case DnsTLSACertificateUsage.DANE_TA:
+                                case DnsTLSACertificateUsage.DANE_EE:
                                     break;
 
-                                case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
-                                    break;
+                                default:
+                                    continue; //unusable
                             }
+
+                            switch (tlsa.Selector)
+                            {
+                                case DnsTLSASelector.Cert:
+                                case DnsTLSASelector.SPKI:
+                                    break;
+
+                                default:
+                                    continue; //unusable
+                            }
+
+                            switch (tlsa.MatchingType)
+                            {
+                                case DnsTLSAMatchingType.Full:
+                                case DnsTLSAMatchingType.SHA2_256:
+                                case DnsTLSAMatchingType.SHA2_512:
+                                    break;
+
+                                default:
+                                    continue; //unusable
+                            }
+
+                            if (tlsa.CertificateAssociationData.Length == 0)
+                                continue; //unusable
+
+                            tlsaRecords.Add(tlsa);
                         }
                     }
 
@@ -2375,6 +2366,50 @@ namespace TechnitiumLibrary.Net.Dns
                 default:
                     throw new DnsClientFailureResponseException("DnsClient failed to resolve the request '" + response.Question[0].ToString() + "'. Received a response with RCODE: " + response.RCODE + ((response.Metadata is null) || (response.Metadata.NameServer is null) ? "" : " from Name server: " + response.Metadata.NameServer.ToString()), response);
             }
+        }
+
+        internal static string FollowTlsaOwnerName(IReadOnlyList<DnsResourceRecord> records, string ownerName)
+        {
+            if (string.IsNullOrEmpty(ownerName) || (records == null) || (records.Count == 0))
+                return ownerName;
+
+            List<string> seen = new List<string>();
+
+            for (int hop = 0; hop <= records.Count; hop++)
+            {
+                seen.Add(ownerName);
+                DnsResourceRecord cname = null;
+
+                foreach (DnsResourceRecord record in records)
+                {
+                    if ((record.Type == DnsResourceRecordType.CNAME) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, ownerName))
+                    {
+                        cname = record;
+                        break;
+                    }
+                }
+
+                if (cname == null)
+                    return ownerName;
+
+                // An insecure CNAME is not followed. TLSA is collected at the name where the chain stopped.
+                if (cname.DnssecStatus != DnssecStatus.Secure)
+                    return ownerName;
+
+                string target = (cname.RDATA as DnsCNAMERecordData)?.Domain;
+                if (string.IsNullOrEmpty(target))
+                    return ownerName;
+
+                foreach (string previous in seen)
+                {
+                    if (DnsDatagram.EqualsIgnoreCaseAscii(previous, target))
+                        return ownerName;
+                }
+
+                ownerName = target;
+            }
+
+            return ownerName;
         }
 
         public static IReadOnlyList<DnsZONEMDRecordData> ParseResponseZONEMD(DnsDatagram response)

@@ -369,46 +369,17 @@ namespace TechnitiumLibrary.Net.Http.Client
             {
                 try
                 {
-                    // baseDomain is the TLSA owner name and may be a secure CNAME target. It is not the SNI name.
-                    string baseDomain = host;
+                    // baseDomain is the TLSA owner name after the secure CNAME chain. It is not the SNI name.
+                    // An insecure CNAME stops the chain, so TLSA is queried only at the final trusted name.
+                    string baseDomain = Dns.DnsClient.FollowTlsaOwnerName(response.Answer, host);
 
-                    foreach (DnsResourceRecord record in response.Answer)
-                    {
-                        if ((record.Type == DnsResourceRecordType.CNAME) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, baseDomain))
-                        {
-                            if (record.DnssecStatus != DnssecStatus.Secure)
-                            {
-                                baseDomain = host; //rfc7671#section-7
-                                break;
-                            }
+                    DnsDatagram tlsaResponse = await _dnsClient.ResolveAsync(new DnsQuestionRecord("_" + port + "._tcp." + baseDomain, DnsResourceRecordType.TLSA, DnsClass.IN), cancellationToken);
+                    IReadOnlyList<DnsTLSARecordData> tlsaRecords1 = Dns.DnsClient.ParseResponseTLSA(tlsaResponse);
 
-                            baseDomain = (record.RDATA as DnsCNAMERecordData).Domain;
-                        }
-                    }
-
-                    Task<DnsDatagram> tlsaTask1 = _dnsClient.ResolveAsync(new DnsQuestionRecord("_" + port + "._tcp." + baseDomain, DnsResourceRecordType.TLSA, DnsClass.IN), cancellationToken);
-                    Task<DnsDatagram> tlsaTask2 = DnsDatagram.EqualsIgnoreCaseAscii(host, baseDomain) ? null : _dnsClient.ResolveAsync(new DnsQuestionRecord("_" + port + "._tcp." + host, DnsResourceRecordType.TLSA, DnsClass.IN), cancellationToken);
-
-                    IReadOnlyList<DnsTLSARecordData> tlsaRecords1 = Dns.DnsClient.ParseResponseTLSA(await tlsaTask1);
-                    IReadOnlyList<DnsTLSARecordData> tlsaRecords2 = tlsaTask2 is null ? null : Dns.DnsClient.ParseResponseTLSA(await tlsaTask2);
-
-                    bool tlsaAvailable1 = (tlsaRecords1 is not null) && (tlsaRecords1.Count > 0);
-                    bool tlsaAvailable2 = (tlsaRecords2 is not null) && (tlsaRecords2.Count > 0);
-
-                    if (tlsaAvailable1 && tlsaAvailable2)
-                    {
-                        tlsaBaseDomain = baseDomain;
-                        tlsaRecords = [.. tlsaRecords1, .. tlsaRecords2];
-                    }
-                    else if (tlsaAvailable1)
+                    if ((tlsaRecords1 is not null) && (tlsaRecords1.Count > 0))
                     {
                         tlsaBaseDomain = baseDomain;
                         tlsaRecords = tlsaRecords1;
-                    }
-                    else if (tlsaAvailable2)
-                    {
-                        tlsaBaseDomain = host;
-                        tlsaRecords = tlsaRecords2;
                     }
                 }
                 catch (Exception ex)
