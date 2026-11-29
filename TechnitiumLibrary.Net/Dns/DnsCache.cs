@@ -1170,21 +1170,7 @@ namespace TechnitiumLibrary.Net.Dns
                         break;
                 }
             }
-            else
-            {
-                //no authority records
-                if (response.Answer.Count == 0)
-                {
-                    //empty response with no authority
-                    foreach (DnsQuestionRecord question in response.Question)
-                    {
-                        DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, _negativeRecordTtl, new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, response));
-                        record.SetExpiry(_minimumRecordTtl, _maximumRecordTtl, _serveStaleTtl, _serveStaleAnswerTtl);
-
-                        InternalCacheRecords(new DnsResourceRecord[] { record }, eDnsClientSubnet, response.Metadata);
-                    }
-                }
-            }
+            //RFC 2308 §5: empty Answer + empty Authority has no SOA — do not invent a negative TTL
 
             if (cachableRecords.Count > 0)
                 InternalCacheRecords(cachableRecords, eDnsClientSubnet, response.Metadata);

@@ -42,13 +42,21 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public async Task EmptyAuthorityClearsAuthenticData()
+        public async Task EmptyAuthorityWithoutSoaIsNotCached()
         {
-            DnsDatagram cached = await CacheAndQueryAsync();
+            //RFC 2308 §5: negative responses without SOA SHOULD NOT be cached
+            DnsQuestionRecord question = new DnsQuestionRecord("missing.example.com", DnsResourceRecordType.A, DnsClass.IN);
+            DnsDatagram response = new DnsDatagram(1, true, DnsOpcode.StandardQuery, true, false, true, true, false, false, DnsResponseCode.NxDomain, [question]);
 
-            Assert.Equal(DnsResponseCode.NxDomain, cached.RCODE);
-            Assert.Empty(cached.Authority);
-            Assert.False(cached.AuthenticData);
+            DnsCache cache = new DnsCache();
+            cache.CacheResponse(response);
+
+            DnsDatagram request = new DnsDatagram(2, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError,
+                [new DnsQuestionRecord(question.Name, question.Type, question.Class)],
+                udpPayloadSize: 1232,
+                ednsFlags: EDnsHeaderFlags.DNSSEC_OK);
+
+            Assert.Null(await cache.QueryAsync(request));
         }
 
         [Fact]
