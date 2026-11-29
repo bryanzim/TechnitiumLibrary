@@ -137,6 +137,9 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 if ((expectedDeviceIP is null) && devices.ContainsKey(deviceIP))
                                     continue;
 
+                                if (Environment.TickCount64 >= deadlineTicks)
+                                    break;
+
                                 //find service URL
                                 XmlDocument desc;
 
@@ -277,19 +280,77 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             return client;
         }
 
+        internal const int MaxXmlDepth = 64;
+
         // UPnP description and SOAP XML must not expand DTDs (billion laughs from a LAN device).
         internal static XmlDocument LoadXmlDocument(Stream stream)
         {
-            XmlReaderSettings settings = new XmlReaderSettings();
-            settings.DtdProcessing = DtdProcessing.Prohibit;
-            settings.XmlResolver = null;
+            if (stream is null)
+                throw new ArgumentNullException(nameof(stream));
 
-            using (XmlReader reader = XmlReader.Create(stream, settings))
+            MemoryStream buffer;
+            bool disposeBuffer = false;
+            if ((stream is MemoryStream memoryStream) && memoryStream.CanSeek)
             {
-                XmlDocument document = new XmlDocument();
-                document.Load(reader);
-                return document;
+                buffer = memoryStream;
             }
+            else
+            {
+                buffer = new MemoryStream();
+                disposeBuffer = true;
+                stream.CopyTo(buffer);
+                buffer.Position = 0;
+            }
+
+            try
+            {
+                XmlReaderSettings settings = new XmlReaderSettings();
+                settings.DtdProcessing = DtdProcessing.Prohibit;
+                settings.XmlResolver = null;
+                settings.MaxCharactersFromEntities = 0;
+
+                long start = buffer.Position;
+                using (XmlReader depthReader = XmlReader.Create(buffer, settings))
+                {
+                    while (depthReader.Read())
+                    {
+                        if (depthReader.Depth > MaxXmlDepth)
+                            throw new InternetGatewayDeviceException("UPnP XML nesting depth exceeds the allowed maximum.");
+                    }
+                }
+
+                buffer.Position = start;
+                using (XmlReader loadReader = XmlReader.Create(buffer, settings))
+                {
+                    XmlDocument document = new XmlDocument();
+                    document.Load(loadReader);
+                    return document;
+                }
+            }
+            finally
+            {
+                if (disposeBuffer)
+                    buffer.Dispose();
+            }
+        }
+
+        // Prefer direct text children over InnerText so a hostile deep tree cannot recurse the stack.
+        internal static string ReadXmlNodeText(XmlNode node)
+        {
+            if (node is null)
+                return "";
+
+            if (!node.HasChildNodes)
+                return node.Value ?? "";
+
+            StringBuilder text = new StringBuilder();
+            foreach (XmlNode child in node.ChildNodes)
+            {
+                if ((child.NodeType == XmlNodeType.Text) || (child.NodeType == XmlNodeType.CDATA))
+                    text.Append(child.Value);
+            }
+
+            return text.ToString();
         }
 
         internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
@@ -416,11 +477,11 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                     switch (nodeChild.LocalName)
                                     {
                                         case "errorCode":
-                                            errorCode = int.Parse(nodeChild.InnerText);
+                                            errorCode = int.Parse(ReadXmlNodeText(nodeChild));
                                             break;
 
                                         case "errorDescription":
-                                            errorDescription = nodeChild.InnerText;
+                                            errorDescription = ReadXmlNodeText(nodeChild);
                                             break;
                                     }
                                 }

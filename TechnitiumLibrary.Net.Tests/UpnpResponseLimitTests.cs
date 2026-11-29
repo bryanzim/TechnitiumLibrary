@@ -18,6 +18,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Equal(2 * 1024 * 1024, InternetGatewayDevice.MaxResponseLength);
             Assert.Equal(30000, InternetGatewayDevice.DiscoverOverallTimeoutMilliseconds);
+            Assert.Equal(64, InternetGatewayDevice.MaxXmlDepth);
         }
 
         [Fact]
