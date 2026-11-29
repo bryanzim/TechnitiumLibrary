@@ -765,7 +765,7 @@ namespace TechnitiumLibrary.Net.Dns
             return datagram;
         }
 
-        internal DnsDatagram CloneInternal(DnsResponseCode? rcode = null, IReadOnlyList<DnsQuestionRecord> question = null, IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null)
+        internal DnsDatagram CloneInternal(DnsResponseCode? rcode = null, IReadOnlyList<DnsQuestionRecord> question = null, IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null, bool? authenticData = null)
         {
             if (rcode is null)
                 rcode = _RCODE;
@@ -782,7 +782,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (additional is null)
                 additional = _additional;
 
-            DnsDatagram datagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, rcode.Value, question, answer, authority, additional);
+            bool ad = authenticData ?? (_AD == 1);
+            DnsDatagram datagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, ad, _CD == 1, rcode.Value, question, answer, authority, additional);
 
             datagram._metadata = _metadata;
 
@@ -808,6 +809,14 @@ namespace TechnitiumLibrary.Net.Dns
             datagram.Tag = Tag;
 
             return datagram;
+        }
+
+        internal DnsDatagram WithAuthenticData(bool authenticData)
+        {
+            if (authenticData == (_AD == 1))
+                return this;
+
+            return CloneInternal(authenticData: authenticData);
         }
 
         internal void AddDnsClientExtendedError(EDnsExtendedDnsErrorCode errorCode, string extraText = null)

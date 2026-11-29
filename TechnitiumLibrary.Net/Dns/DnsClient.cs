@@ -1245,7 +1245,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     }
                                 }
 
-                                return response;
+                                return WithValidatedAuthenticData(response);
                             }, true, context, cancellationToken);
                         }
                         catch (DnsClientResponseDnssecValidationException ex)
@@ -3084,6 +3084,106 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        //Same AD rule as the cache: every non-RRSIG answer Secure, or SOA plus the denial proof Secure for a negative.
+        //Referrals, Insecure, and Indeterminate data leave AD clear.
+        internal static DnsDatagram WithValidatedAuthenticData(DnsDatagram response)
+        {
+            if (response is null)
+                return null;
+
+            return response.WithAuthenticData(IsValidatedResponseAuthentic(response.Answer, response.Authority, response.RCODE));
+        }
+
+        internal static bool IsValidatedResponseAuthentic(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority, DnsResponseCode rcode)
+        {
+            if (IsReferralForAuthenticData(answer, authority, rcode))
+                return false;
+
+            if (HasNonRrsigRecord(answer))
+            {
+                if (!AreNonRrsigRecordsSecure(answer))
+                    return false;
+
+                if ((authority is not null) && (authority.Count > 0) && !AreNonRrsigRecordsSecure(authority))
+                    return false;
+
+                return true;
+            }
+
+            if ((answer is not null) && (answer.Count > 0))
+                return false;
+
+            if ((rcode != DnsResponseCode.NoError) && (rcode != DnsResponseCode.NxDomain))
+                return false;
+
+            if (!HasRecordType(authority, DnsResourceRecordType.SOA) || !HasDenialProof(authority))
+                return false;
+
+            return AreNonRrsigRecordsSecure(authority);
+        }
+
+        private static bool IsReferralForAuthenticData(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority, DnsResponseCode rcode)
+        {
+            if ((rcode != DnsResponseCode.NoError) || HasNonRrsigRecord(answer))
+                return false;
+
+            return HasRecordType(authority, DnsResourceRecordType.NS) && !HasRecordType(authority, DnsResourceRecordType.SOA);
+        }
+
+        private static bool HasDenialProof(IReadOnlyList<DnsResourceRecord> records)
+        {
+            return HasRecordType(records, DnsResourceRecordType.NSEC) || HasRecordType(records, DnsResourceRecordType.NSEC3);
+        }
+
+        private static bool HasRecordType(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == type)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool HasNonRrsigRecord(IReadOnlyList<DnsResourceRecord> records)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type != DnsResourceRecordType.RRSIG)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool AreNonRrsigRecordsSecure(IReadOnlyList<DnsResourceRecord> records)
+        {
+            if ((records is null) || (records.Count == 0))
+                return false;
+
+            bool sawNonRrsig = false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == DnsResourceRecordType.RRSIG)
+                    continue;
+
+                if (record.DnssecStatus != DnssecStatus.Secure)
+                    return false;
+
+                sawNonRrsig = true;
+            }
+
+            return sawNonRrsig;
+        }
+
         internal static void ValidateNoDataProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
         {
             switch (proofOfNonExistence)
@@ -4613,7 +4713,8 @@ namespace TechnitiumLibrary.Net.Dns
                         additional = newResponse.Additional;
                     }
 
-                    DnsDatagram finalResponse = new DnsDatagram(0, true, DnsOpcode.StandardQuery, false, false, true, true, false, false, rcode, [question], newAnswer, authority, additional);
+                    bool authenticData = IsValidatedResponseAuthentic(newAnswer, authority, rcode);
+                    DnsDatagram finalResponse = new DnsDatagram(0, true, DnsOpcode.StandardQuery, false, false, true, true, authenticData, false, rcode, [question], newAnswer, authority, additional);
                     finalResponse.SetMetadata(null, responseRtt);
 
                     return finalResponse;
