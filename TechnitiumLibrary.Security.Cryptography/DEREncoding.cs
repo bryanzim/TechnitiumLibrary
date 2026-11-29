@@ -130,10 +130,39 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (valueLength > MaxBufferLength)
                 throw new IOException("DER encoding length exceeds the allowed maximum.");
 
-            byte[] value = new byte[valueLength];
-            s.ReadExactly(value, 0, valueLength);
+            if (s.CanSeek && (valueLength > (s.Length - s.Position)))
+                throw new EndOfStreamException();
+
+            // Read in chunks so a large length with a stalled peer does not allocate the full buffer first.
+            byte[] value = ReadExact(s, valueLength);
 
             return new DEREncoding(type, value);
+        }
+
+        static byte[] ReadExact(Stream s, int length)
+        {
+            if (length == 0)
+                return Array.Empty<byte>();
+
+            // Grow only as bytes arrive so a large declared length cannot pin MaxBufferLength on a stall.
+            using (MemoryStream copy = new MemoryStream(Math.Min(length, 8192)))
+            {
+                byte[] chunk = new byte[Math.Min(8192, length)];
+                int remaining = length;
+
+                while (remaining > 0)
+                {
+                    int toRead = Math.Min(chunk.Length, remaining);
+                    int read = s.Read(chunk, 0, toRead);
+                    if (read < 1)
+                        throw new EndOfStreamException();
+
+                    copy.Write(chunk, 0, read);
+                    remaining -= read;
+                }
+
+                return copy.ToArray();
+            }
         }
 
         public static void Encode(DEREncodingASN1Type type, byte[] value, Stream s)
