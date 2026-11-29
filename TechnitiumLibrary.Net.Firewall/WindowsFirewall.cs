@@ -162,7 +162,35 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in removeRules)
             {
-                firewallPolicy.Rules.Remove(rule.Name);
+                string uniqueName = FirewallRuleSelection.UniqueRuleName(rule.Name);
+
+                try
+                {
+                    rule.Name = uniqueName;
+                    firewallPolicy.Rules.Remove(uniqueName);
+                }
+                catch
+                {
+                    try
+                    {
+                        firewallPolicy.Rules.Remove(string.IsNullOrEmpty(rule.Name) ? uniqueName : rule.Name);
+                    }
+                    catch
+                    { }
+                }
+            }
+        }
+
+        static void ForEachLegacyProfile(INetFwMgr manager, Action<INetFwProfile> action)
+        {
+            foreach (int profileType in FirewallRuleSelection.LegacyProfiles)
+            {
+                try
+                {
+                    action(manager.LocalPolicy.GetProfileByType((NET_FW_PROFILE_TYPE_)profileType));
+                }
+                catch
+                { }
             }
         }
 
@@ -196,92 +224,72 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static void AddPort(string name, Protocol protocol, int port, bool enable)
         {
-            INetFwOpenPort portClass = (INetFwOpenPort)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWOpenPort")!)!;
-
-            portClass.Name = name;
-            portClass.Port = port;
-            portClass.Scope = NET_FW_SCOPE_.NET_FW_SCOPE_ALL;
-            portClass.Enabled = enable;
-
-            switch (protocol)
-            {
-                case Protocol.UDP:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
-
-                case Protocol.TCP:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
-
-                case Protocol.ANY:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
-
-                default:
-                    throw new Exception("Protocol not supported.");
-            }
-
+            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
             INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts.Add(portClass);
+
+            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
+            {
+                INetFwOpenPort portClass = (INetFwOpenPort)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWOpenPort")!)!;
+                portClass.Name = name;
+                portClass.Port = port;
+                portClass.Scope = NET_FW_SCOPE_.NET_FW_SCOPE_ALL;
+                portClass.Enabled = enable;
+                portClass.Protocol = fwProtocol;
+                profile.GloballyOpenPorts.Add(portClass);
+            });
         }
 
         public static void RemovePort(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol;
-
-            switch (protocol)
-            {
-                case Protocol.UDP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
-
-                case Protocol.TCP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
-
-                case Protocol.ANY:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
-
-                default:
-                    throw new Exception("Protocol not supported.");
-            }
-
+            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
             INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts.Remove(port, fwProtocol);
+
+            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
+            {
+                profile.GloballyOpenPorts.Remove(port, fwProtocol);
+            });
         }
 
         public static bool PortExists(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol;
+            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
+            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
+            bool found = false;
 
+            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
+            {
+                if (found)
+                    return;
+
+                foreach (INetFwOpenPort fwPort in profile.GloballyOpenPorts)
+                {
+                    if ((fwPort.Protocol == fwProtocol) && (fwPort.Port == port))
+                    {
+                        found = true;
+                        return;
+                    }
+                }
+            });
+
+            return found;
+        }
+
+        static NET_FW_IP_PROTOCOL_ ToFirewallProtocol(Protocol protocol)
+        {
             switch (protocol)
             {
                 case Protocol.UDP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
+                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
 
                 case Protocol.TCP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
+                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
 
                 case Protocol.ANY:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
+                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
 
                 default:
                     throw new Exception("Protocol not supported.");
             }
-
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-
-            foreach (INetFwOpenPort fwPort in firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts)
-            {
-                if ((fwPort.Protocol == fwProtocol) && (fwPort.Port == port))
-                    return true;
-            }
-
-            return false;
         }
 
         public static void AddApplication(string name, string path)
