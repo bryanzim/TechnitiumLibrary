@@ -215,6 +215,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             {
                 case 1:
                 case 2:
+                case 3:
                     DnsResourceRecord record = new DnsResourceRecord();
 
                     record._name = bR.ReadString();
@@ -236,6 +237,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         record._serveStaleAnswerTtl = bR.ReadUInt32();
                     else
                         record._serveStaleAnswerTtl = 30;
+
+                    if (version >= 3)
+                        record._dnssecTtlCapped = bR.ReadBoolean();
+                    else
+                        record._dnssecTtlCapped = false;
 
                     record._dnssecStatus = (DnssecStatus)bR.ReadByte();
 
@@ -584,7 +590,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public void WriteCacheRecordTo(BinaryWriter bW, Action writeTagInfo)
         {
-            bW.Write((byte)2); //version
+            bW.Write((byte)3); //version
 
             bW.Write(_name);
             bW.Write((ushort)_type);
@@ -607,6 +613,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             bW.Write(Convert.ToInt64((_ttlExpires - DateTime.UnixEpoch).TotalSeconds));
             bW.Write(Convert.ToInt64((_serveStaleTtlExpires - DateTime.UnixEpoch).TotalSeconds));
             bW.Write(_serveStaleAnswerTtl);
+            bW.Write(_dnssecTtlCapped);
             bW.Write((byte)_dnssecStatus);
 
             writeTagInfo();
