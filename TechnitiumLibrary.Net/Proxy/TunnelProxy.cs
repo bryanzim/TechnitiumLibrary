@@ -134,11 +134,20 @@ namespace TechnitiumLibrary.Net.Proxy
             IPEndPoint ep = await remoteEP.GetIPEndPointAsync(cancellationToken: cancellationToken);
 
             Socket socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-            await socket.ConnectAsync(ep, cancellationToken);
 
-            socket.NoDelay = true;
+            try
+            {
+                await socket.ConnectAsync(ep, cancellationToken);
 
-            return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors);
+                socket.NoDelay = true;
+
+                return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
 
         #endregion
