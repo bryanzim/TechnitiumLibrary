@@ -134,20 +134,24 @@ namespace TechnitiumLibrary.Security.OTP
             int digits = 6;
             int period = 30;
 
-            string[] pathParts = keyUri.AbsolutePath.Split('/');
-            if (pathParts.Length != 2)
+            // Split the label on the first literal ':' before decoding so an issuer that
+            // contains an encoded colon (%3A) is not mis-split into account name pieces.
+            string escapedPath = keyUri.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
+            if (escapedPath.StartsWith('/'))
+                escapedPath = escapedPath.Substring(1);
+
+            if ((escapedPath.Length == 0) || escapedPath.Contains('/'))
                 throw new ArgumentException("Failed to generate OTP: the key URI format is invalid.");
 
-            string label = HttpUtility.UrlDecode(pathParts[1]);
-            string[] labelParts = label.Split(':', 2);
-            if (labelParts.Length == 1)
+            int separator = escapedPath.IndexOf(':');
+            if (separator < 0)
             {
-                accountName = labelParts[0];
+                accountName = HttpUtility.UrlDecode(escapedPath);
             }
             else
             {
-                issuer = labelParts[0];
-                accountName = labelParts[1];
+                issuer = HttpUtility.UrlDecode(escapedPath.Substring(0, separator));
+                accountName = HttpUtility.UrlDecode(escapedPath.Substring(separator + 1));
             }
 
             string[] queryParts = keyUri.Query.TrimStart('?').Split('&');
