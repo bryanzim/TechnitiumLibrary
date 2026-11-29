@@ -53,6 +53,7 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
         readonly int _maxSessions;
+        readonly ProxySessionSourceLimiter _sourceLimiter = new ProxySessionSourceLimiter();
 
         #endregion
 
@@ -158,17 +159,29 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
+                    if (!_sourceLimiter.TryAcquire(socket, out IPAddress? source))
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
                     ProxyServerSession session = new ProxyServerSession(this, socket, _connectionManager, _method);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
-                        _sessions.TryRemove((sender as ProxyServerSession)!, out _);
+                        if (_sessions.TryRemove((sender as ProxyServerSession)!, out _))
+                            _sourceLimiter.Release(source!);
                     };
 
                     if (_sessions.TryAdd(session, null))
+                    {
                         _ = session.StartAsync();
+                    }
                     else
+                    {
+                        _sourceLimiter.Release(source!);
                         session.Dispose();
+                    }
                 }
             }
             finally
@@ -183,6 +196,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public IPEndPoint LocalEndPoint
         { get { return _localEP; } }
+
+        // Maximum concurrent sessions accepted from one remote source (IPv6 sources are grouped by /64). Applies to connections accepted after the value is set.
+        public int MaxSessionsPerSource
+        {
+            get { return _sourceLimiter.MaxSessionsPerSource; }
+            set { _sourceLimiter.MaxSessionsPerSource = value; }
+        }
 
         public EndPoint? RemoteEndPoint
         {

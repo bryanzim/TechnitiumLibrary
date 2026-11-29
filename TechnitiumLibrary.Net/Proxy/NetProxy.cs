@@ -220,6 +220,9 @@ namespace TechnitiumLibrary.Net.Proxy
                         _ephemeralProxyCredential = new NetworkCredential("netproxy", password);
                         // This relay only adapts the local application's own requests to this proxy (IWebProxy), so local destinations stay the application's choice.
                         _httpProxyServer = new HttpProxyServer(this, new FixedCredentialAuthenticationManager(_ephemeralProxyCredential), allowLocalDestinations: true);
+
+                        // Every request comes from the local application over loopback, so the per-source cap would only throttle it.
+                        _httpProxyServer.MaxSessionsPerSource = HttpProxyServer.DefaultMaxSessions;
                     }
                 }
             }
