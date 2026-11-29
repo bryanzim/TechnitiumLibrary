@@ -328,10 +328,7 @@ namespace TechnitiumLibrary.Net.Proxy
             if (expected.Equals(actual))
                 return true;
 
-            // Domain query destinations come back as an IP; require the destination port.
-            if ((expected is DomainEndPoint expectedDomain) && (actual is IPEndPoint actualIp))
-                return (expectedDomain.Port == 0) || (expectedDomain.Port == actualIp.Port);
-
+            // Domain destinations must be resolved by the caller into IP keys; port-only matching is unsafe.
             return false;
         }
 

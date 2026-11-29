@@ -159,6 +159,7 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         internal const int AcceptLoopBackoffMilliseconds = 50;
+        internal const int MaxUdpAllowedRemotes = 256;
 
         internal static bool ShouldContinueAcceptLoop(Exception ex, bool disposed)
         {
@@ -174,8 +175,35 @@ namespace TechnitiumLibrary.Net.Proxy
                 return;
 
             string key = UdpPeerKey(destination);
-            if (key is not null)
-                allowedRemotes[key] = 0;
+            if (key is null)
+                return;
+
+            if (!allowedRemotes.ContainsKey(key) && (allowedRemotes.Count >= MaxUdpAllowedRemotes))
+                return;
+
+            allowedRemotes[key] = 0;
+        }
+
+        internal static async Task RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, CancellationToken cancellationToken = default)
+        {
+            RememberUdpDestination(allowedRemotes, destination);
+
+            // Resolve domain destinations once so replies must match a concrete IP:port (no port-only fallback).
+            if (destination is not DomainEndPoint domain)
+                return;
+
+            IPAddress[] addresses;
+            try
+            {
+                addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            for (int i = 0; i < addresses.Length; i++)
+                RememberUdpDestination(allowedRemotes, new IPEndPoint(addresses[i], domain.Port));
         }
 
         internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
@@ -187,22 +215,7 @@ namespace TechnitiumLibrary.Net.Proxy
             if (key is null)
                 return false;
 
-            if (allowedRemotes.ContainsKey(key))
-                return true;
-
-            // Domain destinations are remembered as "domain:port"; replies arrive as IP:port.
-            // Only fall back to port matching when a domain destination was recorded.
-            if (source is IPEndPoint ip)
-            {
-                string portSuffix = ":" + ip.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                foreach (string remembered in allowedRemotes.Keys)
-                {
-                    if (remembered.EndsWith(portSuffix, StringComparison.Ordinal) && !IsIpPeerKey(remembered))
-                        return true;
-                }
-            }
-
-            return false;
+            return allowedRemotes.ContainsKey(key);
         }
 
         static bool IsIpPeerKey(string key)
@@ -502,7 +515,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         if (allowedRemotes is not null)
                         {
                             if (recordDestinations == true)
-                                RememberUdpDestination(allowedRemotes, result.RemoteEndPoint);
+                                await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint);
                             else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
                                 continue;
                         }
@@ -644,8 +657,17 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
-                                    if ((_localSocket.LocalEndPoint is IPEndPoint proxyLocal) && HttpProxyServer.IsSelfDestination(request.DestinationEndPoint, proxyLocal))
-                                        throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
+                                    if (_localSocket.LocalEndPoint is IPEndPoint proxyLocal)
+                                    {
+                                        try
+                                        {
+                                            await HttpProxyServer.EnsureDestinationNotSelfAsync(request.DestinationEndPoint, proxyLocal);
+                                        }
+                                        catch (HttpProxyServerException)
+                                        {
+                                            throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
+                                        }
+                                    }
 
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
                                         _remoteSocket = await extendedConnectionManager.ConnectAsync(request.DestinationEndPoint, username);
@@ -688,7 +710,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
                         case SocksProxyRequestCommand.Bind:
                             {
-                                _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily);
+                                IPAddress preferBind = (_localSocket.LocalEndPoint as IPEndPoint)?.Address;
+                                if (_connectionManager is DefaultProxyServerConnectionManager defaultManager)
+                                    _bindHandler = await defaultManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily, preferBind);
+                                else
+                                    _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily);
+
                                 _bindHandler.SetExpectedRemoteEndPoint(request.DestinationEndPoint);
 
                                 reply = _bindHandler.ReplyCode;

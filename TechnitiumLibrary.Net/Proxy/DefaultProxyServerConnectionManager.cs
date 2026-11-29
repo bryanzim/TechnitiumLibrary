@@ -64,7 +64,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
         {
-            IProxyServerBindHandler bindHandler = new BindHandler(family);
+            return GetBindHandlerAsync(family, preferLocalAddress: null);
+        }
+
+        // Prefer binding the BIND listener to the SOCKS control socket's address so a loopback-only
+        // proxy does not open an ephemeral port on every interface.
+        public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family, IPAddress preferLocalAddress)
+        {
+            IProxyServerBindHandler bindHandler = new BindHandler(family, preferLocalAddress);
             return Task.FromResult(bindHandler);
         }
 
@@ -186,7 +193,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public BindHandler(AddressFamily family)
+            public BindHandler(AddressFamily family, IPAddress preferLocalAddress = null)
             {
                 IPEndPoint localEP;
                 NetworkInfo? networkInfo;
@@ -194,12 +201,12 @@ namespace TechnitiumLibrary.Net.Proxy
                 switch (family)
                 {
                     case AddressFamily.InterNetwork:
-                        localEP = new IPEndPoint(IPAddress.Any, 0);
+                        localEP = new IPEndPoint(ChooseBindAddress(preferLocalAddress, AddressFamily.InterNetwork), 0);
                         networkInfo = NetUtilities.GetDefaultIPv4NetworkInfo();
                         break;
 
                     case AddressFamily.InterNetworkV6:
-                        localEP = new IPEndPoint(IPAddress.IPv6Any, 0);
+                        localEP = new IPEndPoint(ChooseBindAddress(preferLocalAddress, AddressFamily.InterNetworkV6), 0);
                         networkInfo = NetUtilities.GetDefaultIPv6NetworkInfo();
                         break;
 
@@ -222,8 +229,21 @@ namespace TechnitiumLibrary.Net.Proxy
                     _socket.NoDelay = true;
 
                     _replyCode = SocksProxyReplyCode.Succeeded;
-                    _bindEP = new IPEndPoint(networkInfo.LocalIP, (_socket.LocalEndPoint as IPEndPoint)!.Port);
+                    IPAddress advertised = IsUnspecifiedBindAddress(localEP.Address) ? networkInfo.LocalIP : localEP.Address;
+                    _bindEP = new IPEndPoint(advertised, (_socket.LocalEndPoint as IPEndPoint)!.Port);
                 }
+            }
+
+            static IPAddress ChooseBindAddress(IPAddress preferLocalAddress, AddressFamily family)
+            {
+                if ((preferLocalAddress is not null)
+                    && (preferLocalAddress.AddressFamily == family)
+                    && !IsUnspecifiedBindAddress(preferLocalAddress))
+                {
+                    return preferLocalAddress;
+                }
+
+                return (family == AddressFamily.InterNetworkV6) ? IPAddress.IPv6Any : IPAddress.Any;
             }
 
             public BindHandler(IPEndPoint bindEP, byte[]? bindToInterfaceName = null)
