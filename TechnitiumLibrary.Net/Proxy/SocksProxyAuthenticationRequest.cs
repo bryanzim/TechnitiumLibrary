@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
+using System;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -73,17 +74,36 @@ namespace TechnitiumLibrary.Net.Proxy
                     length = buffer[0];
 
                     await s.ReadExactlyAsync(buffer, 0, length, cancellationToken);
-                    request._username = Encoding.ASCII.GetString(buffer, 0, length);
+                    request._username = DecodeAsciiCredential(buffer, length);
 
                     await s.ReadExactlyAsync(buffer, 0, 1, cancellationToken);
                     length = buffer[0];
 
                     await s.ReadExactlyAsync(buffer, 0, length, cancellationToken);
-                    request._password = Encoding.ASCII.GetString(buffer, 0, length);
+                    request._password = DecodeAsciiCredential(buffer, length);
                     break;
             }
 
             return request;
+        }
+
+        #endregion
+
+        #region private
+
+        // Lossy ASCII decoding would map every non-ASCII byte to '?', aliasing credentials.
+        internal static string DecodeAsciiCredential(byte[] buffer, int length)
+        {
+            if (buffer is null)
+                throw new ArgumentNullException(nameof(buffer));
+
+            for (int i = 0; i < length; i++)
+            {
+                if (buffer[i] > 0x7F)
+                    throw new SocksProxyException("SOCKS credentials must be ASCII.");
+            }
+
+            return Encoding.ASCII.GetString(buffer, 0, length);
         }
 
         #endregion
