@@ -51,16 +51,19 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
         readonly int _maxSessions;
+        readonly bool _allowLocalDestinations;
 
         #endregion
 
         #region constructors
 
-        public SocksProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
-            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions)
+        public SocksProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions, bool allowLocalDestinations = false)
+            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions, allowLocalDestinations)
         { }
 
-        public SocksProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
+        // allowLocalDestinations: when the connection manager forwards to another proxy (ResolvesDestinationsLocally=false), loopback/private/link-local/metadata
+        // destinations are refused unless this is true, so a proxy client cannot reach the upstream proxy's own network.
+        public SocksProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions, bool allowLocalDestinations = false)
         {
             if (maxSessions < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxSessions));
@@ -74,6 +77,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _authenticationManager = authenticationManager;
             _maxSessions = maxSessions;
+            _allowLocalDestinations = allowLocalDestinations;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -139,7 +143,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
-                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
+                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager, _allowLocalDestinations);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
@@ -445,6 +449,7 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly IPEndPoint _proxyLocalEP;
             readonly IProxyServerConnectionManager _connectionManager;
             readonly IProxyServerAuthenticationManager? _authenticationManager;
+            readonly bool _blockLocalDestinations;
 
             Socket? _remoteSocket;
             IProxyServerBindHandler? _bindHandler;
@@ -454,12 +459,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
+            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager, bool allowLocalDestinations = false)
             {
                 _localSocket = localSocket;
                 _proxyLocalEP = proxyLocalEP;
                 _connectionManager = connectionManager;
                 _authenticationManager = authenticationManager;
+                _blockLocalDestinations = HttpProxyServer.ShouldBlockLocalDestinations(connectionManager, allowLocalDestinations);
             }
 
             #endregion
@@ -673,11 +679,11 @@ namespace TechnitiumLibrary.Net.Proxy
                                     try
                                     {
                                         // Use the listener endpoint (not the accepted socket address) so Any/:: listeners still reject loopback self-connects.
-                                        connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally);
+                                        connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
                                     }
                                     catch (HttpProxyServerException)
                                     {
-                                        throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
+                                        throw new SocksProxyException("CONNECT destination is not allowed.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
                                     }
 
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)

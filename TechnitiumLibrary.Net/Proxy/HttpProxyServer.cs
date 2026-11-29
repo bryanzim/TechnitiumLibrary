@@ -50,16 +50,19 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
         readonly int _maxSessions;
+        readonly bool _allowLocalDestinations;
 
         #endregion
 
         #region constructors
 
-        public HttpProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions)
-            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions)
+        public HttpProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions, bool allowLocalDestinations = false)
+            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions, allowLocalDestinations)
         { }
 
-        public HttpProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions)
+        // allowLocalDestinations: when the connection manager forwards to another proxy (ResolvesDestinationsLocally=false), loopback/private/link-local/metadata
+        // destinations are refused unless this is true, so a proxy client cannot reach the upstream proxy's own network.
+        public HttpProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions, bool allowLocalDestinations = false)
         {
             if (maxSessions < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxSessions));
@@ -73,6 +76,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _authenticationManager = authenticationManager;
             _maxSessions = maxSessions;
+            _allowLocalDestinations = allowLocalDestinations;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -138,7 +142,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
-                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
+                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager, _allowLocalDestinations);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
@@ -252,10 +256,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
         // When resolveHostnames is true: resolve once, reject self addresses, and return an IPEndPoint the caller must connect to (prevents DNS rebinding).
         // When false (chained/Tor managers): only reject literal-IP and localhost-name self targets; pass DomainEndPoint through unresolved.
-        internal static async Task<EndPoint> ResolveDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, bool resolveHostnames = true, CancellationToken cancellationToken = default)
+        // blockLocalDestinations additionally rejects loopback/private/link-local/metadata literals and local names (used when the connection manager is another proxy).
+        internal static async Task<EndPoint> ResolveDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, bool resolveHostnames = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false)
         {
             if (IsSelfDestination(destination, proxyLocalEP))
                 throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+
+            if (blockLocalDestinations && IsLocalDestination(destination))
+                throw new HttpProxyServerException("Proxy destination must not be a local or private address.");
 
             if (destination is not DomainEndPoint domain)
                 return destination;
@@ -277,6 +285,41 @@ namespace TechnitiumLibrary.Net.Proxy
                 throw new HttpProxyServerException("Proxy destination must not target this proxy.");
 
             return allowed;
+        }
+
+        // Local destinations are only refused when the connection manager is another proxy; a manager that resolves locally keeps the old self-check only.
+        internal static bool ShouldBlockLocalDestinations(IProxyServerConnectionManager connectionManager, bool allowLocalDestinations)
+        {
+            return !allowLocalDestinations && (connectionManager is not null) && !connectionManager.ResolvesDestinationsLocally;
+        }
+
+        // True for loopback, private, link-local, CGNAT, multicast, unspecified and cloud-metadata literals, plus localhost-style and metadata host names.
+        internal static bool IsLocalDestination(EndPoint destination)
+        {
+            switch (destination)
+            {
+                case IPEndPoint ip:
+                    return NetUtilities.IsPrivateIP(ip.Address);
+
+                case DomainEndPoint domain:
+                    {
+                        string host = domain.Address;
+                        if (string.IsNullOrWhiteSpace(host))
+                            return false;
+
+                        host = host.Trim().TrimEnd('.');
+
+                        if (IPAddress.TryParse(host, out IPAddress? literal))
+                            return NetUtilities.IsPrivateIP(literal);
+
+                        return IsLoopbackHostName(host)
+                            || host.Equals("metadata.google.internal", StringComparison.OrdinalIgnoreCase)
+                            || host.Equals("metadata", StringComparison.OrdinalIgnoreCase);
+                    }
+
+                default:
+                    return false;
+            }
         }
 
         internal static bool IsLoopbackHostName(string host)
@@ -532,6 +575,7 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly IPEndPoint _proxyLocalEP;
             readonly IProxyServerConnectionManager _connectionManager;
             readonly IProxyServerAuthenticationManager? _authenticationManager;
+            readonly bool _blockLocalDestinations;
 
             Socket _remoteSocket;
             readonly OriginCopyGate _originCopy = new OriginCopyGate();
@@ -540,12 +584,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
+            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager, bool allowLocalDestinations = false)
             {
                 _localSocket = localSocket;
                 _proxyLocalEP = proxyLocalEP;
                 _connectionManager = connectionManager;
                 _authenticationManager = authenticationManager;
+                _blockLocalDestinations = ShouldBlockLocalDestinations(connectionManager, allowLocalDestinations);
             }
 
             #endregion
@@ -590,7 +635,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (ep.GetPort() == 0)
                     throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
 
-                ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally);
+                ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
 
                 // Drop any prior keep-alive origin copy before switching to a CONNECT tunnel.
                 await _originCopy.StopAndWaitAsync(delegate
@@ -783,7 +828,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
                                 requestUri = absoluteUri;
 
-                            ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally);
+                            ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
 
                             if (!CanReuseUpstream(ep, username, lastEP, lastUsername, _remoteSocket?.Connected ?? false))
                             {

@@ -218,7 +218,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         // Random Basic credential so other local processes cannot use this relay / Tor circuit.
                         string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
                         _ephemeralProxyCredential = new NetworkCredential("netproxy", password);
-                        _httpProxyServer = new HttpProxyServer(this, new FixedCredentialAuthenticationManager(_ephemeralProxyCredential));
+                        // This relay only adapts the local application's own requests to this proxy (IWebProxy), so local destinations stay the application's choice.
+                        _httpProxyServer = new HttpProxyServer(this, new FixedCredentialAuthenticationManager(_ephemeralProxyCredential), allowLocalDestinations: true);
                     }
                 }
             }
