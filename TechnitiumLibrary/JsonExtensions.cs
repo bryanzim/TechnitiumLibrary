@@ -336,9 +336,34 @@ namespace TechnitiumLibrary
         public static T GetPropertyEnumValue<T>(this JsonElement jsonElement, string propertyName, T defaultValue) where T : struct
         {
             if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue))
-                return Enum.Parse<T>(jsonValue.ToString(), true);
+            {
+                string text = jsonValue.ToString();
+                if (string.IsNullOrWhiteSpace(text))
+                    return defaultValue;
+
+                // Reject numeric and comma-combined values that Enum.Parse would otherwise accept.
+                if (ContainsDigitOrComma(text))
+                    throw new FormatException("JSON property '" + propertyName + "' is not a valid " + typeof(T).Name + " value.");
+
+                if (!Enum.TryParse(text, true, out T parsed) || !Enum.IsDefined(typeof(T), parsed))
+                    throw new FormatException("JSON property '" + propertyName + "' is not a valid " + typeof(T).Name + " value.");
+
+                return parsed;
+            }
 
             return defaultValue;
+        }
+
+        static bool ContainsDigitOrComma(string text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if ((c == ',') || char.IsDigit(c))
+                    return true;
+            }
+
+            return false;
         }
 
         public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T>? values)
