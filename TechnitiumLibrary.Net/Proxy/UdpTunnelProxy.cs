@@ -321,13 +321,23 @@ namespace TechnitiumLibrary.Net.Proxy
             return IsExpectedRemote(pinned, actual);
         }
 
-        static Socket OpenTunnelSocket(EndPoint remoteEP, Socket remoteSocket)
+        internal static Socket OpenTunnelSocket(EndPoint remoteEP, Socket remoteSocket)
         {
             AddressFamily family = TunnelFamily(remoteEP, remoteSocket);
             IPAddress loopback = family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
             Socket socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
-            socket.Bind(new IPEndPoint(loopback, 0));
-            return socket;
+
+            try
+            {
+                UdpSocketHelper.TryDisableConnectionReset(socket);
+                socket.Bind(new IPEndPoint(loopback, 0));
+                return socket;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
 
         #region properties

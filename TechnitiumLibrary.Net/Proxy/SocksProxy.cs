@@ -292,6 +292,7 @@ namespace TechnitiumLibrary.Net.Proxy
             try
             {
                 udpSocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                UdpSocketHelper.TryDisableConnectionReset(udpSocket);
                 udpSocket.Bind(localEP);
 
                 socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);

@@ -348,6 +348,7 @@ namespace TechnitiumLibrary.Net.Proxy
             public UdpSocketHandler(EndPoint bindEP, byte[]? bindToInterfaceName = null)
             {
                 _socket = new Socket(bindEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                UdpSocketHelper.TryDisableConnectionReset(_socket);
 
                 if (bindToInterfaceName is not null)
                     _socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, bindToInterfaceName);
