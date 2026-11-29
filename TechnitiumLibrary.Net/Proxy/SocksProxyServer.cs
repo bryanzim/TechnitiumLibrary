@@ -124,6 +124,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     }
                     catch (Exception ex) when (ShouldContinueAcceptLoop(ex, _disposed))
                     {
+                        await Task.Delay(AcceptLoopBackoffMilliseconds);
                         continue;
                     }
 
@@ -143,6 +144,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 Dispose();
             }
         }
+
+        internal const int AcceptLoopBackoffMilliseconds = 50;
 
         internal static bool ShouldContinueAcceptLoop(Exception ex, bool disposed)
         {

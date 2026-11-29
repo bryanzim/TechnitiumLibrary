@@ -2,6 +2,7 @@ using System;
 using System.Net.Sockets;
 using TechnitiumLibrary.Net.Proxy;
 using Xunit;
+// HttpProxyServer.ForwardBodyIdleTimeoutMilliseconds is asserted with the accept-loop backoff.
 
 namespace TechnitiumLibrary.Net.Tests
 {
@@ -18,6 +19,13 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.False(SocksProxyServer.ShouldContinueAcceptLoop(new SocketException(), true));
             Assert.False(SocksProxyServer.ShouldContinueAcceptLoop(new ObjectDisposedException("listener"), false));
+        }
+
+        [Fact]
+        public void AcceptLoopUsesABackoffDelay()
+        {
+            Assert.True(SocksProxyServer.AcceptLoopBackoffMilliseconds > 0);
+            Assert.Equal(120000, HttpProxyServer.ForwardBodyIdleTimeoutMilliseconds);
         }
     }
 }

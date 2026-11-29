@@ -122,6 +122,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     }
                     catch (Exception ex) when (SocksProxyServer.ShouldContinueAcceptLoop(ex, _disposed))
                     {
+                        await Task.Delay(SocksProxyServer.AcceptLoopBackoffMilliseconds);
                         continue;
                     }
 
@@ -221,6 +222,23 @@ namespace TechnitiumLibrary.Net.Proxy
             }
 
             return Encoding.ASCII.GetString(bytes);
+        }
+
+        // Bound stalled request-body uploads so a keep-alive client cannot hold a session forever.
+        internal const int ForwardBodyIdleTimeoutMilliseconds = 120000;
+
+        internal static void ApplyForwardBodyIdleTimeout(Socket socket)
+        {
+            if (socket is null)
+                return;
+
+            try
+            {
+                socket.ReceiveTimeout = ForwardBodyIdleTimeoutMilliseconds;
+                socket.SendTimeout = ForwardBodyIdleTimeoutMilliseconds;
+            }
+            catch
+            { }
         }
 
         internal readonly struct ForwardBodyFraming
@@ -753,6 +771,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             if (httpRequest.InputStream != null)
                             {
+                                ApplyForwardBodyIdleTimeout(_localSocket);
+                                ApplyForwardBodyIdleTimeout(_remoteSocket);
+
                                 if (framing.Chunked)
                                     await WriteChunkedBodyAsync(httpRequest.InputStream, remoteStream);
                                 else

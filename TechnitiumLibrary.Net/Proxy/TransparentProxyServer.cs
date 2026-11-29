@@ -143,6 +143,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     }
                     catch (Exception ex) when (SocksProxyServer.ShouldContinueAcceptLoop(ex, _disposed))
                     {
+                        await Task.Delay(SocksProxyServer.AcceptLoopBackoffMilliseconds);
                         continue;
                     }
 
