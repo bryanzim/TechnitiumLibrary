@@ -169,6 +169,27 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        internal static string FormatOriginHost(Uri requestUri)
+        {
+            string host = requestUri.IdnHost;
+
+            if (requestUri.HostNameType == UriHostNameType.IPv6)
+                host = "[" + host + "]";
+
+            if (!requestUri.IsDefaultPort)
+                host += ":" + requestUri.Port.ToString(CultureInfo.InvariantCulture);
+
+            return host;
+        }
+
+        internal static void SetHostFromRequestUri(WebHeaderCollection headers, Uri requestUri)
+        {
+            if ((headers == null) || (requestUri == null) || !requestUri.IsAbsoluteUri)
+                return;
+
+            headers[HttpRequestHeader.Host] = FormatOriginHost(requestUri);
+        }
+
         #endregion
 
         #region properties
@@ -403,8 +424,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             EndPoint ep;
                             string requestPathAndQuery;
+                            Uri requestUri = null;
 
-                            if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out Uri requestUri))
+                            if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out requestUri))
                             {
                                 ep = EndPointExtensions.GetEndPoint(requestUri.Host, requestUri.Port);
                                 requestPathAndQuery = requestUri.PathAndQuery;
@@ -472,6 +494,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             #region relay client request to server
 
                             SanitizeForwardHeaders(httpRequest.Headers);
+                            SetHostFromRequestUri(httpRequest.Headers, requestUri);
 
                             await remoteStream.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.HttpMethod + " " + requestPathAndQuery + " " + httpRequest.Protocol + "\r\n"));
                             await remoteStream.WriteAsync(httpRequest.Headers.ToByteArray());
