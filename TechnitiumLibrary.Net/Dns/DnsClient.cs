@@ -798,8 +798,8 @@ namespace TechnitiumLibrary.Net.Dns
 
                                             if (nextNameServers.Count > 0)
                                             {
-                                                //found name servers from response
-                                                nextZoneCut = firstAuthority.Name;
+                                                //found name servers from response; cut is the deepest NS owner covering the qname
+                                                nextZoneCut = ReferralDelegationName(cacheResponse, question.Name);
 
                                                 if (dnssecValidationState)
                                                 {
@@ -1614,7 +1614,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                                             if (nextNameServers.Count > 0)
                                             {
-                                                string nextZoneCut = firstAuthority.Name;
+                                                string nextZoneCut = ReferralDelegationName(response, question.Name);
                                                 bool nextDnssecValidationState = dnssecValidationState;
                                                 IReadOnlyList<DnsResourceRecord>? nextDSRecords = lastDSRecords;
 
@@ -3117,28 +3117,90 @@ namespace TechnitiumLibrary.Net.Dns
             rrsigRecord.CapTtl(cap);
         }
 
-        // True referrals have an empty answer and no DS in authority. Signed cuts and positive answers do not.
+        // True referrals have an empty answer and no DS for the cut. Signed cuts and positive answers do not.
         internal static bool RequiresInsecureDelegationProof(DnsDatagram response)
         {
             if ((response is null) || (response.Answer.Count > 0))
                 return false;
 
-            if (HasRecordType(response.Authority, DnsResourceRecordType.DS))
+            string qname = (response.Question.Count > 0) ? response.Question[0].Name : string.Empty;
+            string cut = ReferralDelegationName(response, qname);
+
+            // A stray DS for an unrelated name must not skip the insecure-delegation proof.
+            if (HasRecordTypeForName(response.Authority, DnsResourceRecordType.DS, cut))
                 return false;
 
-            DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
-            return (firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS);
+            return HasRecordTypeForName(response.Authority, DnsResourceRecordType.NS, cut);
         }
 
-        // The DS denial must be proved for the cut (NS owner). A qname below the cut is covered by the
-        // ancestor-delegation NSEC/NSEC3 but cannot be proved by it.
+        // The DS denial must be proved for the cut (NS owner that covers the qname). Prefer the deepest
+        // covering NS owner so an unrelated earlier NS cannot disable DNSSEC for the real cut.
         internal static string ReferralDelegationName(DnsDatagram response, string qname)
         {
-            DnsResourceRecord? firstAuthority = response?.FindFirstAuthorityRecord();
-            if ((firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS) && !string.IsNullOrEmpty(firstAuthority.Name))
-                return firstAuthority.Name;
+            if (response is null)
+                return qname ?? string.Empty;
 
-            return qname ?? string.Empty;
+            string? best = null;
+            int bestLabels = -1;
+
+            foreach (DnsResourceRecord record in response.Authority)
+            {
+                if (record.Type != DnsResourceRecordType.NS)
+                    continue;
+
+                string owner = record.Name ?? string.Empty;
+                if (!NsOwnerCoversQname(owner, qname))
+                    continue;
+
+                int labels = CountDnsLabels(owner);
+                if (labels > bestLabels)
+                {
+                    bestLabels = labels;
+                    best = owner;
+                }
+            }
+
+            return best ?? (qname ?? string.Empty);
+        }
+
+        internal static bool NsOwnerCoversQname(string owner, string qname)
+        {
+            if (string.IsNullOrEmpty(owner))
+                return true; // root covers every name
+
+            if (string.IsNullOrEmpty(qname))
+                return false;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(qname, owner) || DnsDatagram.IsNameUnder(qname, owner);
+        }
+
+        static int CountDnsLabels(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return 0;
+
+            int count = 1;
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (name[i] == '.')
+                    count++;
+            }
+
+            return count;
+        }
+
+        static bool HasRecordTypeForName(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type, string name)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if ((record.Type == type) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, name))
+                    return true;
+            }
+
+            return false;
         }
 
         //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
@@ -3620,6 +3682,10 @@ namespace TechnitiumLibrary.Net.Dns
                                     foreach (DnsResourceRecord dnameRecord in records)
                                     {
                                         if (dnameRecord.Type != DnsResourceRecordType.DNAME)
+                                            continue;
+
+                                        // Only inherit Secure from a validated DNAME (RFC 6672).
+                                        if (dnameRecord.DnssecStatus != DnssecStatus.Secure)
                                             continue;
 
                                         if (DnsDatagram.IsNameUnder(cnameRecord.Name, dnameRecord.Name))
