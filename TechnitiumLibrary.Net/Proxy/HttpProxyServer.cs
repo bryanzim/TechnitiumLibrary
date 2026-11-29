@@ -116,7 +116,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     Socket socket = await _listener.AcceptAsync();
 
-                    ProxyServerSession session = new ProxyServerSession(socket, _connectionManager, _authenticationManager);
+                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
@@ -136,6 +136,36 @@ namespace TechnitiumLibrary.Net.Proxy
         #endregion
 
         #region static
+
+        // Reject destinations that would dial this listener and recurse until sockets are exhausted.
+        internal static bool IsSelfDestination(EndPoint destination, IPEndPoint proxyLocalEP)
+        {
+            if ((destination is null) || (proxyLocalEP is null))
+                return false;
+
+            if (destination is not IPEndPoint ip)
+            {
+                if (!EndPointExtensions.TryParse(destination.ToString(), out EndPoint? parsed) || parsed is not IPEndPoint parsedIp)
+                    return false;
+
+                ip = parsedIp;
+            }
+
+            if (ip.Port != proxyLocalEP.Port)
+                return false;
+
+            if (ip.Address.Equals(proxyLocalEP.Address))
+                return true;
+
+            // Listener bound to Any/IPv6Any accepts every local address on that port.
+            if (proxyLocalEP.Address.Equals(IPAddress.Any) || proxyLocalEP.Address.Equals(IPAddress.IPv6Any))
+                return true;
+
+            if (ip.Address.Equals(IPAddress.Loopback) || ip.Address.Equals(IPAddress.IPv6Loopback))
+                return proxyLocalEP.Address.Equals(IPAddress.Loopback) || proxyLocalEP.Address.Equals(IPAddress.IPv6Loopback) || proxyLocalEP.Address.Equals(IPAddress.Any) || proxyLocalEP.Address.Equals(IPAddress.IPv6Any);
+
+            return false;
+        }
 
         internal readonly struct ForwardBodyFraming
         {
@@ -345,6 +375,7 @@ namespace TechnitiumLibrary.Net.Proxy
             private static readonly char[] colonSeparator = new char[] { ':' };
 
             readonly Socket _localSocket;
+            readonly IPEndPoint _proxyLocalEP;
             readonly IProxyServerConnectionManager _connectionManager;
             readonly IProxyServerAuthenticationManager? _authenticationManager;
 
@@ -355,9 +386,10 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public ProxyServerSession(Socket localSocket, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
+            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
             {
                 _localSocket = localSocket;
+                _proxyLocalEP = proxyLocalEP;
                 _connectionManager = connectionManager;
                 _authenticationManager = authenticationManager;
             }
@@ -403,6 +435,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 if (ep.GetPort() == 0)
                     throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
+
+                if (IsSelfDestination(ep, _proxyLocalEP))
+                    throw new HttpProxyServerException("CONNECT destination must not target this proxy.");
 
                 //connect to remote server
                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
@@ -577,6 +612,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                 requestPathAndQuery = httpRequest.RequestPathAndQuery;
                             }
+
+                            if (IsSelfDestination(ep, _proxyLocalEP))
+                                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
 
                             if (!ep.IsEquals(lastEP) || !_remoteSocket!.Connected)
                             {

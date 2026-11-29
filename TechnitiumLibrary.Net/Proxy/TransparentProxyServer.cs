@@ -328,6 +328,9 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (originalDestinationEP is null)
                         return;
 
+                    if (HttpProxyServer.IsSelfDestination(originalDestinationEP, _server._localEP))
+                        return;
+
                     _remoteSocket = await _connectionManager.ConnectAsync(originalDestinationEP);
 
                     //pipe sockets
