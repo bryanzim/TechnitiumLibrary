@@ -181,6 +181,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public virtual Uri GetProxy(Uri destination)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             if (IsBypassed(destination))
                 return destination;
 
@@ -188,6 +190,9 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 lock (_httpProxyServerLock)
                 {
+                    // re-check under lock so a concurrent Dispose cannot leave an orphan relay behind
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+
                     if (_httpProxyServer == null)
                     {
                         // Random Basic credential so other local processes cannot use this relay / Tor circuit.
@@ -208,12 +213,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
             lock (_httpProxyServerLock)
             {
+                _disposed = true;
+
                 _httpProxyServer?.Dispose();
                 _httpProxyServer = null;
                 _ephemeralProxyCredential = null;
             }
 
-            _disposed = true;
             GC.SuppressFinalize(this);
         }
 

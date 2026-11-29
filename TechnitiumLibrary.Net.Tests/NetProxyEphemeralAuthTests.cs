@@ -8,6 +8,17 @@ namespace TechnitiumLibrary.Net.Tests
     public sealed class NetProxyEphemeralAuthTests
     {
         [Fact]
+        public void GetProxyAfterDisposeThrowsInsteadOfRecreatingRelay()
+        {
+            SocksProxy proxy = new SocksProxy(new IPEndPoint(IPAddress.Loopback, 1));
+            proxy.GetProxy(new Uri("https://example.com/"));
+            proxy.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => proxy.GetProxy(new Uri("https://example.com/")));
+            Assert.Null(proxy.EphemeralProxyCredential);
+        }
+
+        [Fact]
         public void GetProxyCreatesAnAuthenticatedLoopbackRelay()
         {
             using (SocksProxy proxy = new SocksProxy(new IPEndPoint(IPAddress.Loopback, 1)))
