@@ -59,6 +59,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             if (DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Scheme, "h3"))
             {
                 handler.AllowAutoRedirect = false; //disable redirect since next call may bypass proxy tunnel
+                handler.SslOptions.TargetHost = Http3SslTargetHost(_server.DoHEndPoint);
             }
             else
             {
@@ -71,6 +72,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             _httpClient = new HttpClient(handler);
             _httpClient.DefaultRequestHeaders.Add("accept", "application/dns-message");
             _httpClient.DefaultRequestHeaders.Add("user-agent", "DoH client");
+        }
+
+        internal static string Http3SslTargetHost(Uri dohEndPoint)
+        {
+            return dohEndPoint.Host;
         }
 
         #endregion
