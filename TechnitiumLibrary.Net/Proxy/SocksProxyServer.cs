@@ -737,9 +737,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         case SocksProxyRequestCommand.Connect:
                             {
-                                HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
-                                HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket!);
-                                _ = _localSocket.PipeToAsync(_remoteSocket!).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                                _ = _localSocket.PipeToAsync(_remoteSocket!, 64 * 1024, HttpProxyServer.ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
                                 dontDispose = true;
                             }
                             break;
@@ -774,9 +772,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                     await new SocksProxyReply(SocksProxyReplyCode.Succeeded, _bindHandler.ProxyRemoteEndPoint!).WriteToAsync(localStream);
                                     await localStream.FlushAsync();
 
-                                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
-                                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket);
-                                    _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                                    _ = _localSocket.PipeToAsync(_remoteSocket, 64 * 1024, HttpProxyServer.ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
                                     dontDispose = true;
                                 }
                             }

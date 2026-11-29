@@ -220,10 +220,39 @@ namespace TechnitiumLibrary.Net.Proxy
             if (localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any))
                 return true;
 
+            // Connecting to 0.0.0.0/:: reaches the local stack on many platforms (loopback listener included).
+            if (destAddress.Equals(IPAddress.Any) || destAddress.Equals(IPAddress.IPv6Any))
+                return true;
+
             if (IPAddress.IsLoopback(destAddress))
                 return IPAddress.IsLoopback(localAddress) || localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any);
 
             return false;
+        }
+
+        // Re-check after DNS: hostnames that resolve to this listener must not recurse.
+        internal static bool IsSelfDestination(IPAddress resolvedAddress, int port, IPEndPoint proxyLocalEP)
+        {
+            if ((resolvedAddress is null) || (proxyLocalEP is null))
+                return false;
+
+            return IsSelfDestination(new IPEndPoint(resolvedAddress, port), proxyLocalEP);
+        }
+
+        internal static async Task EnsureDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, CancellationToken cancellationToken = default)
+        {
+            if (IsSelfDestination(destination, proxyLocalEP))
+                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+
+            if (destination is not DomainEndPoint domain)
+                return;
+
+            IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
+            for (int i = 0; i < addresses.Length; i++)
+            {
+                if (IsSelfDestination(addresses[i], domain.Port, proxyLocalEP))
+                    throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+            }
         }
 
         internal static bool IsLoopbackHostName(string host)
@@ -261,22 +290,12 @@ namespace TechnitiumLibrary.Net.Proxy
             return Encoding.ASCII.GetString(bytes);
         }
 
-        // Bound stalled request-body uploads so a keep-alive client cannot hold a session forever.
+        // Bound stalled tunnels and request-body uploads so a keep-alive client cannot hold a session forever.
+        // Socket.ReceiveTimeout does not apply to ReceiveAsync; use this TimeSpan with PipeToAsync/CopyToAsync instead.
         internal const int ForwardBodyIdleTimeoutMilliseconds = 120000;
 
-        internal static void ApplyForwardBodyIdleTimeout(Socket socket)
-        {
-            if (socket is null)
-                return;
-
-            try
-            {
-                socket.ReceiveTimeout = ForwardBodyIdleTimeoutMilliseconds;
-                socket.SendTimeout = ForwardBodyIdleTimeoutMilliseconds;
-            }
-            catch
-            { }
-        }
+        internal static TimeSpan ForwardBodyIdleTimeout
+        { get { return TimeSpan.FromMilliseconds(ForwardBodyIdleTimeoutMilliseconds); } }
 
         internal readonly struct ForwardBodyFraming
         {
@@ -547,8 +566,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (ep.GetPort() == 0)
                     throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
 
-                if (IsSelfDestination(ep, _proxyLocalEP))
-                    throw new HttpProxyServerException("CONNECT destination must not target this proxy.");
+                await EnsureDestinationNotSelfAsync(ep, _proxyLocalEP);
 
                 // Drop any prior keep-alive origin copy before switching to a CONNECT tunnel.
                 await _originCopy.StopAndWaitAsync(delegate
@@ -581,9 +599,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (pending.Length > 0)
                     await _remoteSocket.SendAsync(pending, SocketFlags.None);
 
-                ApplyForwardBodyIdleTimeout(_localSocket);
-                ApplyForwardBodyIdleTimeout(_remoteSocket);
-                _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                _ = _localSocket.PipeToAsync(_remoteSocket, 64 * 1024, ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
             }
 
             private Task SendResponseAsync(Exception ex)
@@ -731,8 +747,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
                                 requestUri = absoluteUri;
 
-                            if (IsSelfDestination(ep, _proxyLocalEP))
-                                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+                            await EnsureDestinationNotSelfAsync(ep, _proxyLocalEP);
 
                             if (!ep.IsEquals(lastEP) || !_remoteSocket!.Connected)
                             {
@@ -764,7 +779,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 lastEP = ep;
 
                                 //copy remote socket to local socket only after the previous copy has stopped writing
-                                Task originCopy = _remoteSocket.CopyToAsync(_localSocket);
+                                Task originCopy = _remoteSocket.CopyToAsync(_localSocket, 64 * 1024, ForwardBodyIdleTimeout);
                                 _originCopy.Attach(originCopy);
                                 _ = originCopy.ContinueWith(delegate (Task prevTask)
                                 {
@@ -797,13 +812,10 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             if (httpRequest.InputStream != null)
                             {
-                                ApplyForwardBodyIdleTimeout(_localSocket);
-                                ApplyForwardBodyIdleTimeout(_remoteSocket);
-
                                 if (framing.Chunked)
                                     await WriteChunkedBodyAsync(httpRequest.InputStream, remoteStream);
                                 else
-                                    await httpRequest.InputStream.CopyToAsync(remoteStream);
+                                    await httpRequest.InputStream.CopyToAsync(remoteStream, ForwardBodyIdleTimeout);
                             }
 
                             await remoteStream.FlushAsync();

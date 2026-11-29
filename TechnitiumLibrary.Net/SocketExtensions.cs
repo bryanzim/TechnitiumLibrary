@@ -23,6 +23,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using TechnitiumLibrary;
 
 namespace TechnitiumLibrary.Net
 {
@@ -151,16 +152,33 @@ namespace TechnitiumLibrary.Net
             throw new SocketException((int)SocketError.TimedOut);
         }
 
-        public static async Task CopyToAsync(this Socket src, Socket dst, int bufferSize = 64 * 1024)
+        public static Task CopyToAsync(this Socket src, Socket dst, int bufferSize = 64 * 1024)
+        {
+            return CopyToAsync(src, dst, bufferSize, idleTimeout: null);
+        }
+
+        public static async Task CopyToAsync(this Socket src, Socket dst, int bufferSize, TimeSpan? idleTimeout)
         {
             byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
             try
             {
                 int bytesRead;
+                int idleMilliseconds = idleTimeout.HasValue ? Convert.ToInt32(idleTimeout.Value.TotalMilliseconds) : 0;
 
                 while (true)
                 {
-                    bytesRead = await src.ReceiveAsync(buffer, SocketFlags.None);
+                    if (idleMilliseconds > 0)
+                    {
+                        bytesRead = await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken)
+                        {
+                            return await src.ReceiveAsync(buffer.AsMemory(0, buffer.Length), SocketFlags.None, cancellationToken);
+                        }, idleMilliseconds);
+                    }
+                    else
+                    {
+                        bytesRead = await src.ReceiveAsync(buffer, SocketFlags.None);
+                    }
+
                     if (bytesRead < 1)
                         break;
 
@@ -173,13 +191,18 @@ namespace TechnitiumLibrary.Net
             }
         }
 
-        public static async Task PipeToAsync(this Socket socket1, Socket socket2, int bufferSize = 64 * 1024)
+        public static Task PipeToAsync(this Socket socket1, Socket socket2, int bufferSize = 64 * 1024)
+        {
+            return PipeToAsync(socket1, socket2, bufferSize, idleTimeout: null);
+        }
+
+        public static async Task PipeToAsync(this Socket socket1, Socket socket2, int bufferSize, TimeSpan? idleTimeout)
         {
             async Task CopyAsync(Socket src, Socket dst)
             {
                 try
                 {
-                    await src.CopyToAsync(dst, bufferSize);
+                    await src.CopyToAsync(dst, bufferSize, idleTimeout);
                 }
                 finally
                 {

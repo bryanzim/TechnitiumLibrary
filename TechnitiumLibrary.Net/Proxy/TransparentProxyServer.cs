@@ -347,9 +347,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     _remoteSocket = await _connectionManager.ConnectAsync(originalDestinationEP);
 
-                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
-                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket);
-                    _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                    _ = _localSocket.PipeToAsync(_remoteSocket, 64 * 1024, HttpProxyServer.ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
                     dontDispose = true;
                 }
                 finally
