@@ -39,7 +39,8 @@ namespace TechnitiumLibrary.Net.Tests
                 Signature signature = new Signature(user.GetHash("SHA256"), "SHA256", issuer, issuerKey);
                 typeof(Certificate).GetField("_issuerSignature", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(user, signature);
 
-                CryptoException error = Assert.Throws<CryptoException>(() => user.Verify(new Certificate[] { root }));
+                // This fixture injects a v1 signature envelope; opt into legacy verify so the domain-capability check is what fails.
+                CryptoException error = Assert.Throws<CryptoException>(() => user.Verify(new Certificate[] { root }, allowVersion1: true));
 
                 Assert.Contains("domain", error.Message);
             }
