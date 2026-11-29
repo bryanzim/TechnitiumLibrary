@@ -122,6 +122,52 @@ namespace TechnitiumLibrary.Net.Tor
             throw new TorControllerException("Unable to hash password.");
         }
 
+        internal static string FormatSocksPortArgument(IPEndPoint socksEndPoint)
+        {
+            if (socksEndPoint == null)
+                socksEndPoint = new IPEndPoint(IPAddress.Loopback, 9050);
+
+            return "--SocksPort " + socksEndPoint.ToString();
+        }
+
+        internal static bool UsesV3OnionKey(string key)
+        {
+            if (string.IsNullOrEmpty(key))
+                return true;
+
+            if (key.Equals("NEW:BEST", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (key.StartsWith("ED25519-V3:", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            return false;
+        }
+
+        internal static string BuildAddOnionCommand(string key, int virtualPort, IPEndPoint localHiddenEP, string clientBasicAuthUser, string clientBasicAuthCookie)
+        {
+            if (string.IsNullOrEmpty(key))
+                key = "NEW:BEST";
+
+            if (UsesV3OnionKey(key) && (clientBasicAuthUser != null))
+                throw new ArgumentException("Tor v3 onion services do not support BasicAuth client authentication.", nameof(clientBasicAuthUser));
+
+            string command = "ADD_ONION " + key;
+
+            if (clientBasicAuthUser != null)
+                command += " Flags=BasicAuth";
+
+            command += " Port=" + virtualPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            if (localHiddenEP != null)
+                command += "," + localHiddenEP.ToString();
+
+            if (clientBasicAuthUser != null)
+                command += " ClientAuth=" + clientBasicAuthUser + (clientBasicAuthCookie == null ? "" : ":" + clientBasicAuthCookie);
+
+            return command;
+        }
+
         internal static void ValidateTorToken(string value, string paramName, bool required)
         {
             if (string.IsNullOrEmpty(value))
@@ -188,8 +234,8 @@ namespace TechnitiumLibrary.Net.Tor
 
                 if (_Socks5EP == null)
                     _Socks5EP = new IPEndPoint(IPAddress.Loopback, 9050); //default
-                else
-                    arguments += " --SocksPort " + _Socks5EP.ToString();
+
+                arguments += " " + FormatSocksPortArgument(_Socks5EP);
 
                 switch (_proxyType)
                 {
@@ -386,7 +432,7 @@ namespace TechnitiumLibrary.Net.Tor
                 ValidateTorToken(clientBasicAuthUser, nameof(clientBasicAuthUser), false);
                 ValidateTorToken(clientBasicAuthCookie, nameof(clientBasicAuthCookie), false);
 
-                _sW.WriteLine("ADD_ONION NEW:BEST" + (clientBasicAuthUser == null ? "" : " Flags=BasicAuth") + " Port=" + virtualPort + (localHiddenEP == null ? "" : "," + localHiddenEP.ToString()) + (clientBasicAuthUser == null ? "" : " ClientAuth=" + clientBasicAuthUser + (clientBasicAuthCookie == null ? "" : ":" + clientBasicAuthCookie)));
+                _sW.WriteLine(BuildAddOnionCommand("NEW:BEST", virtualPort, localHiddenEP, clientBasicAuthUser, clientBasicAuthCookie));
                 return new TorHiddenServiceInfo(_sR);
             }
         }
@@ -399,7 +445,7 @@ namespace TechnitiumLibrary.Net.Tor
                 ValidateTorToken(clientBasicAuthUser, nameof(clientBasicAuthUser), false);
                 ValidateTorToken(clientBasicAuthCookie, nameof(clientBasicAuthCookie), false);
 
-                _sW.WriteLine("ADD_ONION " + privateKey + (clientBasicAuthUser == null ? "" : " Flags=BasicAuth") + " Port=" + virtualPort + (localHiddenEP == null ? "" : "," + localHiddenEP.ToString()) + (clientBasicAuthUser == null ? "" : " ClientAuth=" + clientBasicAuthUser + (clientBasicAuthCookie == null ? "" : ":" + clientBasicAuthCookie)));
+                _sW.WriteLine(BuildAddOnionCommand(privateKey, virtualPort, localHiddenEP, clientBasicAuthUser, clientBasicAuthCookie));
                 return new TorHiddenServiceInfo(_sR);
             }
         }

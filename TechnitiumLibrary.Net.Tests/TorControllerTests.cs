@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using TechnitiumLibrary.Net.Tor;
 using Xunit;
 
@@ -41,6 +42,29 @@ namespace TechnitiumLibrary.Net.Tests
 
             TorController.ValidateTorToken(null, "clientBasicAuthCookie", false);
             TorController.ValidateTorToken("", "clientBasicAuthCookie", false);
+        }
+
+        [Fact]
+        public void SocksPortIsAlwaysPassedToTor()
+        {
+            Assert.Equal("--SocksPort 127.0.0.1:9050", TorController.FormatSocksPortArgument(null));
+            Assert.Equal("--SocksPort 127.0.0.1:9150", TorController.FormatSocksPortArgument(new IPEndPoint(IPAddress.Loopback, 9150)));
+            Assert.Equal("--SocksPort [::1]:9050", TorController.FormatSocksPortArgument(new IPEndPoint(IPAddress.IPv6Loopback, 9050)));
+        }
+
+        [Fact]
+        public void V3OnionBasicAuthIsRejected()
+        {
+            Assert.True(TorController.UsesV3OnionKey("NEW:BEST"));
+            Assert.True(TorController.UsesV3OnionKey("ED25519-V3:abc"));
+            Assert.False(TorController.UsesV3OnionKey("RSA1024:abc"));
+
+            ArgumentException rejected = Assert.Throws<ArgumentException>(() => TorController.BuildAddOnionCommand("NEW:BEST", 80, null, "alice", "secret"));
+            Assert.Equal("clientBasicAuthUser", rejected.ParamName);
+            Assert.Throws<ArgumentException>(() => TorController.BuildAddOnionCommand("ed25519-v3:abc", 80, null, "alice", null));
+
+            Assert.Equal("ADD_ONION NEW:BEST Port=80", TorController.BuildAddOnionCommand("NEW:BEST", 80, null, null, null));
+            Assert.Equal("ADD_ONION RSA1024:abc Flags=BasicAuth Port=80,127.0.0.1:8080 ClientAuth=alice:secret", TorController.BuildAddOnionCommand("RSA1024:abc", 80, new IPEndPoint(IPAddress.Loopback, 8080), "alice", "secret"));
         }
     }
 }
