@@ -205,6 +205,40 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("DSA signatures only support the SHA1 hash algorithm.");
         }
 
+        internal const int MinRsaKeySizeBits = 2048;
+
+        internal static void EnsurePublicKeyStrength(AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKeyXml)
+        {
+            if (string.IsNullOrEmpty(publicKeyXml))
+                throw new CryptoException("Public key is missing.");
+
+            switch (cryptoAlgo)
+            {
+                case AsymmetricEncryptionAlgorithm.RSA:
+                    try
+                    {
+                        using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
+                        {
+                            rsa.FromXmlString(publicKeyXml);
+                            if (rsa.KeySize < MinRsaKeySizeBits)
+                                throw new CryptoException("RSA public key size must be at least " + MinRsaKeySizeBits + " bits.");
+                        }
+                    }
+                    catch (CryptographicException ex)
+                    {
+                        throw new CryptoException("RSA public key is invalid or too weak.", ex);
+                    }
+                    break;
+
+                case AsymmetricEncryptionAlgorithm.DSA:
+                    // DSA remains available for legacy verification; RSA size is the primary floor.
+                    break;
+
+                default:
+                    throw new CryptoException("Asymmetric algorithm is not supported for verification.");
+            }
+        }
+
         public static byte[] Encrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKey)
         {
             switch (cryptoAlgo)
