@@ -38,6 +38,7 @@ namespace TechnitiumLibrary.Net.Dns
         string _originalAddress = null!;
 
         Uri? _dohEndPoint;
+        bool _allowInsecureHttp;
         DomainEndPoint? _domainEndPoint;
         IPEndPoint? _ipEndPoint;
 
@@ -56,9 +57,17 @@ namespace TechnitiumLibrary.Net.Dns
         { }
 #pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
+        // DoH over cleartext http:// exposes every query and lets an on-path attacker forge answers, so it needs explicit opt-in.
         public NameServerAddress(Uri dohEndPoint)
+            : this(dohEndPoint, allowInsecureHttp: false)
+        { }
+
+        public NameServerAddress(Uri dohEndPoint, bool allowInsecureHttp)
         {
+            ValidateDohScheme(dohEndPoint, allowInsecureHttp);
+
             _dohEndPoint = dohEndPoint;
+            _allowInsecureHttp = allowInsecureHttp;
 
             if (IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                 _ipEndPoint = new IPEndPoint(address, GetDoHPort());
@@ -68,8 +77,15 @@ namespace TechnitiumLibrary.Net.Dns
         }
 
         public NameServerAddress(Uri dohEndPoint, IPAddress address)
+            : this(dohEndPoint, address, allowInsecureHttp: false)
+        { }
+
+        public NameServerAddress(Uri dohEndPoint, IPAddress address, bool allowInsecureHttp)
         {
+            ValidateDohScheme(dohEndPoint, allowInsecureHttp);
+
             _dohEndPoint = dohEndPoint;
+            _allowInsecureHttp = allowInsecureHttp;
             _ipEndPoint = new IPEndPoint(address, GetDoHPort());
 
             _protocol = DnsTransportProtocol.Https;
@@ -145,12 +161,20 @@ namespace TechnitiumLibrary.Net.Dns
         }
 
         public NameServerAddress(BinaryReader bR)
+            : this(bR, allowInsecureHttp: false)
+        { }
+
+        public NameServerAddress(BinaryReader bR, bool allowInsecureHttp)
         {
             switch (bR.ReadByte())
             {
                 case 1:
                     if (bR.ReadBoolean())
+                    {
                         _dohEndPoint = new Uri(bR.BaseStream.ReadShortString());
+                        ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                        _allowInsecureHttp = allowInsecureHttp;
+                    }
 
                     if (bR.ReadBoolean())
                         _domainEndPoint = EndPointExtensions.ReadFrom(bR) as DomainEndPoint;
@@ -169,13 +193,13 @@ namespace TechnitiumLibrary.Net.Dns
                     break;
 
                 case 2:
-                    InternalParse(bR.BaseStream.ReadShortString());
+                    InternalParse(bR.BaseStream.ReadShortString(), allowInsecureHttp);
                     GuessProtocol();
                     break;
 
                 case 3:
                     _protocol = (DnsTransportProtocol)bR.ReadByte();
-                    InternalParse(bR.BaseStream.ReadShortString());
+                    InternalParse(bR.BaseStream.ReadShortString(), allowInsecureHttp);
                     break;
 
                 default:
@@ -263,7 +287,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        private void InternalParse(string address)
+        private void InternalParse(string address, bool allowInsecureHttp = false)
         {
             _originalAddress = address;
 
@@ -287,6 +311,8 @@ namespace TechnitiumLibrary.Net.Dns
                     if (strDomainPart.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("h3://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
                     {
                         _dohEndPoint = new Uri(strDomainPart);
+                        ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                        _allowInsecureHttp = allowInsecureHttp;
                     }
                     else if (strDomainPart.StartsWith("udp://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
                     {
@@ -327,6 +353,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (address.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("h3://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
             {
                 _dohEndPoint = new Uri(address);
+                ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                _allowInsecureHttp = allowInsecureHttp;
             }
             else if (address.StartsWith("udp://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
             {
@@ -450,6 +478,22 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        internal static bool IsSecureDohScheme(Uri dohEndPoint)
+        {
+            return DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "https") || DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "h3");
+        }
+
+        internal static void ValidateDohScheme(Uri dohEndPoint, bool allowInsecureHttp)
+        {
+            if (IsSecureDohScheme(dohEndPoint))
+                return;
+
+            if (allowInsecureHttp && DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "http"))
+                return;
+
+            throw new ArgumentException("DNS-over-HTTPS requires an https:// or h3:// endpoint; cleartext http:// must be explicitly allowed: " + dohEndPoint.AbsoluteUri);
+        }
+
         private int GetDoHPort()
         {
             if ((_dohEndPoint.Port == -1) && DnsDatagram.EqualsIgnoreCaseAscii(_dohEndPoint.Scheme, "h3"))
@@ -464,10 +508,15 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static NameServerAddress Parse(string address, DnsTransportProtocol protocol)
         {
+            return Parse(address, protocol, allowInsecureHttp: false);
+        }
+
+        public static NameServerAddress Parse(string address, DnsTransportProtocol protocol, bool allowInsecureHttp)
+        {
             NameServerAddress nameServerAddress = new NameServerAddress();
 
             nameServerAddress._protocol = protocol;
-            nameServerAddress.InternalParse(address.Trim());
+            nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
             nameServerAddress.ValidateProtocol();
 
             return nameServerAddress;
@@ -475,9 +524,14 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static NameServerAddress Parse(string address)
         {
+            return Parse(address, allowInsecureHttp: false);
+        }
+
+        public static NameServerAddress Parse(string address, bool allowInsecureHttp)
+        {
             NameServerAddress nameServerAddress = new NameServerAddress();
 
-            nameServerAddress.InternalParse(address.Trim());
+            nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
             nameServerAddress.GuessProtocol();
 
             return nameServerAddress;
@@ -619,6 +673,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             nameServer._protocol = _protocol;
             nameServer._dohEndPoint = _dohEndPoint;
+            nameServer._allowInsecureHttp = _allowInsecureHttp;
             nameServer._domainEndPoint = _domainEndPoint;
             nameServer._ipEndPoint = ep;
             nameServer._originalAddress = nameServer.ToString();
@@ -697,7 +752,10 @@ namespace TechnitiumLibrary.Net.Dns
                             port = 443;
 
                         if (_dohEndPoint is not null)
+                        {
                             nsAddress._dohEndPoint = _dohEndPoint;
+                            nsAddress._allowInsecureHttp = _allowInsecureHttp;
+                        }
                         else if (_domainEndPoint is not null)
                             nsAddress._dohEndPoint = new Uri("https://" + _domainEndPoint.Address + (port == 443 ? "" : ":" + port) + "/dns-query");
                         else if (_ipEndPoint is not null)
@@ -1052,6 +1110,9 @@ namespace TechnitiumLibrary.Net.Dns
 
         public Uri? DoHEndPoint
         { get { return _dohEndPoint; } }
+
+        public bool AllowInsecureHttp
+        { get { return _allowInsecureHttp; } }
 
         public DomainEndPoint? DomainEndPoint
         { get { return _domainEndPoint; } }

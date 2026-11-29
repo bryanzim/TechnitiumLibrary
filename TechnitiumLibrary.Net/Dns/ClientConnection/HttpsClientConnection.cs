@@ -54,6 +54,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             if (server.Protocol != DnsTransportProtocol.Https)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
 
+            ValidateDohScheme(server);
+
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.EnableMultipleHttp2Connections = true;
             handler.UseProxy = false;
@@ -75,6 +77,16 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             _httpClient.MaxResponseContentBufferSize = MaxDnsMessageLength;
             _httpClient.DefaultRequestHeaders.Add("accept", "application/dns-message");
             _httpClient.DefaultRequestHeaders.Add("user-agent", "DoH client");
+        }
+
+        // Defence in depth: refuse to send DNS queries in cleartext unless the address was explicitly opted in.
+        internal static void ValidateDohScheme(NameServerAddress server)
+        {
+            Uri? dohEndPoint = server.DoHEndPoint;
+            if (dohEndPoint is null)
+                throw new ArgumentException("Name server does not have a DoH endpoint.", nameof(server));
+
+            NameServerAddress.ValidateDohScheme(dohEndPoint, server.AllowInsecureHttp);
         }
 
         internal static string Http3SslTargetHost(Uri dohEndPoint)
