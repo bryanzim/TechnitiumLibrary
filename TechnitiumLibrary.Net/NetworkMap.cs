@@ -118,24 +118,22 @@ namespace TechnitiumLibrary.Net
                 byte[] newEnd = networkAddress.GetLastAddress().GetAddressBytes();
 
                 // Flat map only: overlapping or nested ranges are rejected.
+                // Index ends by RangeId once so overlap checks stay O(n) instead of O(n²).
+                Dictionary<int, IpEntry> endsByRangeId = new Dictionary<int, IpEntry>();
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry entry = _ipLookupList[i];
+                    if (!entry.IsStart)
+                        endsByRangeId[entry.RangeId] = entry;
+                }
+
                 for (int i = 0; i < _ipLookupList.Count; i++)
                 {
                     IpEntry start = _ipLookupList[i];
                     if (!start.IsStart)
                         continue;
 
-                    IpEntry end = null;
-                    for (int j = 0; j < _ipLookupList.Count; j++)
-                    {
-                        IpEntry candidate = _ipLookupList[j];
-                        if (!candidate.IsStart && (candidate.RangeId == start.RangeId))
-                        {
-                            end = candidate;
-                            break;
-                        }
-                    }
-
-                    if (end is null)
+                    if (!endsByRangeId.TryGetValue(start.RangeId, out IpEntry? end) || (end is null))
                         continue;
 
                     if (!IpEntry.LessThan(newEnd, start.IpAddress) && !IpEntry.LessThan(end.IpAddress, newStart))
