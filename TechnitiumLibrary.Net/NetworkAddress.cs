@@ -68,11 +68,12 @@ namespace TechnitiumLibrary.Net
             // Store mapped IPv6 as IPv4 so ACL peers mapped in IsAddressAllowed can match.
             if (address.IsIPv4MappedToIPv6)
             {
+                // A prefix shorter than 96 spans more than the mapped IPv4 space, so it cannot be narrowed to IPv4 without widening the match to 0.0.0.0/0.
+                if (prefixLength < 96)
+                    throw new ArgumentOutOfRangeException(nameof(prefixLength), "A mapped IPv6 address requires a prefix length of at least 96.");
+
                 address = address.MapToIPv4();
-                if (prefixLength >= 96)
-                    prefixLength = (byte)(prefixLength - 96);
-                else
-                    prefixLength = 0;
+                prefixLength = (byte)(prefixLength - 96);
             }
 
             _address = address.GetNetworkAddress(prefixLength);
@@ -117,6 +118,13 @@ namespace TechnitiumLibrary.Net
             switch (address.AddressFamily)
             {
                 case AddressFamily.InterNetwork:
+                    // IPAddress.TryParse accepts shorthand such as "10", "127.1" or "0x7f.1"; an ACL entry must spell all four decimal octets.
+                    if (!IsDottedQuadIPv4(parts[0]))
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
+
                     if (!prefixSpecified)
                         prefixLength = 32;
                     else if (prefixLength > 32)
@@ -135,6 +143,11 @@ namespace TechnitiumLibrary.Net
                         networkAddress = null;
                         return false;
                     }
+                    else if (address.IsIPv4MappedToIPv6 && (prefixLength < 96))
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
 
                     break;
 
@@ -145,6 +158,40 @@ namespace TechnitiumLibrary.Net
 
             networkAddress = new NetworkAddress(address, prefixLength, false);
             return true;
+        }
+
+        static bool IsDottedQuadIPv4(string value)
+        {
+            int octets = 0;
+            int digits = 0;
+            int octetValue = 0;
+
+            foreach (char c in value)
+            {
+                if (c == '.')
+                {
+                    if (digits == 0)
+                        return false;
+
+                    octets++;
+                    digits = 0;
+                    octetValue = 0;
+                }
+                else if ((c >= '0') && (c <= '9'))
+                {
+                    digits++;
+                    octetValue = (octetValue * 10) + (c - '0');
+
+                    if ((digits > 3) || (octetValue > 255))
+                        return false;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return (octets == 3) && (digits > 0);
         }
 
         public static NetworkAddress ReadFrom(BinaryReader bR)
