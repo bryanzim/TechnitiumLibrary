@@ -364,9 +364,7 @@ namespace TechnitiumLibrary.Net.Mail
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
-                if (!AllowPrivateMailExchangers && !IsAllowedMailExchangerHost(domain))
-                    throw new SmtpException("The mail exchanger host is not allowed: " + domain);
-
+                await EnsureMailExchangerAllowedAsync(domain, AllowPrivateMailExchangers);
                 await DeliverAsync(message, domain, _directDeliveryPort);
                 return;
             }
@@ -383,9 +381,7 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 try
                 {
-                    if (!AllowPrivateMailExchangers && !IsAllowedMailExchangerHost(mxDomain))
-                        throw new SmtpException("The mail exchanger host is not allowed: " + mxDomain);
-
+                    await EnsureMailExchangerAllowedAsync(mxDomain, AllowPrivateMailExchangers);
                     await DeliverAsync(message, mxDomain, _directDeliveryPort);
                     return;
                 }
@@ -424,9 +420,53 @@ namespace TechnitiumLibrary.Net.Mail
                 return false;
 
             if (IPAddress.TryParse(host, out IPAddress address))
-                return !NetUtilities.IsPrivateIP(address);
+                return AreMailExchangerAddressesAllowed(new[] { address });
 
-            return true;
+            return true; // hostname; resolve before connecting
+        }
+
+        internal static bool AreMailExchangerAddressesAllowed(IEnumerable<IPAddress> addresses)
+        {
+            if (addresses is null)
+                return false;
+
+            bool sawAddress = false;
+            foreach (IPAddress address in addresses)
+            {
+                if (address is null)
+                    continue;
+
+                sawAddress = true;
+                if (NetUtilities.IsPrivateIP(address))
+                    return false;
+            }
+
+            return sawAddress;
+        }
+
+        internal static async Task EnsureMailExchangerAllowedAsync(string host, bool allowPrivate)
+        {
+            if (allowPrivate)
+                return;
+
+            if (!IsAllowedMailExchangerHost(host))
+                throw new SmtpException("The mail exchanger host is not allowed: " + host);
+
+            if (IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
+                return;
+
+            IPAddress[] addresses;
+            try
+            {
+                addresses = await System.Net.Dns.GetHostAddressesAsync(host);
+            }
+            catch (Exception ex)
+            {
+                throw new SmtpException("Failed to resolve mail exchanger host: " + host, ex);
+            }
+
+            if (!AreMailExchangerAddressesAllowed(addresses))
+                throw new SmtpException("The mail exchanger host is not allowed: " + host);
         }
 
         internal static bool ShouldTryNextMailExchanger(Exception exception, int recipientCount)
