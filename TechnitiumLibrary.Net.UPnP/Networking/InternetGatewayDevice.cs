@@ -735,26 +735,38 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         public bool ForwardPort(ProtocolType protocol, int externalPort, IPEndPoint internalEP, string description = "", bool force = false, uint leaseDuration = 0)
         {
+            PortMappingEntry portMap;
+
             try
             {
-                PortMappingEntry portMap = GetSpecificPortMappingEntry(protocol, externalPort);
-
-                if (portMap != null)
-                {
-                    bool sameTarget = portMap.InternalEP.Equals(internalEP);
-                    PortForwardDecision decision = DecidePortForward(true, sameTarget, portMap.Enabled, portMap.LeaseDuration, leaseDuration, force);
-
-                    if (decision == PortForwardDecision.Keep)
-                        return true;
-
-                    if (decision == PortForwardDecision.Refuse)
-                        return false;
-
-                    DeletePortMapping(protocol, externalPort);
-                }
+                portMap = GetSpecificPortMappingEntry(protocol, externalPort);
+            }
+            catch (InternetGatewayDeviceException ex) when (ex.ErrorCode == 714)
+            {
+                portMap = null;
             }
             catch
-            { }
+            {
+                // Lookup failed for a reason other than "not found". Do not overwrite an existing mapping.
+                if (!force)
+                    return false;
+
+                portMap = null;
+            }
+
+            if (portMap != null)
+            {
+                bool sameTarget = portMap.InternalEP.Equals(internalEP);
+                PortForwardDecision decision = DecidePortForward(true, sameTarget, portMap.Enabled, portMap.LeaseDuration, leaseDuration, force);
+
+                if (decision == PortForwardDecision.Keep)
+                    return true;
+
+                if (decision == PortForwardDecision.Refuse)
+                    return false;
+
+                DeletePortMapping(protocol, externalPort);
+            }
 
             try
             {
