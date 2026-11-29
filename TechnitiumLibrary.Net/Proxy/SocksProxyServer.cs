@@ -139,7 +139,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
-                    ProxyServerSession session = new ProxyServerSession(socket, _connectionManager, _authenticationManager);
+                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
@@ -432,6 +432,7 @@ namespace TechnitiumLibrary.Net.Proxy
             #region variables
 
             readonly Socket _localSocket;
+            readonly IPEndPoint _proxyLocalEP;
             readonly IProxyServerConnectionManager _connectionManager;
             readonly IProxyServerAuthenticationManager? _authenticationManager;
 
@@ -443,9 +444,10 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public ProxyServerSession(Socket localSocket, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
+            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager)
             {
                 _localSocket = localSocket;
+                _proxyLocalEP = proxyLocalEP;
                 _connectionManager = connectionManager;
                 _authenticationManager = authenticationManager;
             }
@@ -657,17 +659,15 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
-                                    EndPoint connectEP = request.DestinationEndPoint;
-                                    if (_localSocket.LocalEndPoint is IPEndPoint proxyLocal)
+                                    EndPoint connectEP;
+                                    try
                                     {
-                                        try
-                                        {
-                                            connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, proxyLocal, _connectionManager.ResolvesDestinationsLocally);
-                                        }
-                                        catch (HttpProxyServerException)
-                                        {
-                                            throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
-                                        }
+                                        // Use the listener endpoint (not the accepted socket address) so Any/:: listeners still reject loopback self-connects.
+                                        connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally);
+                                    }
+                                    catch (HttpProxyServerException)
+                                    {
+                                        throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
                                     }
 
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
