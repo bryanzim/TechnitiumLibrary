@@ -70,6 +70,8 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.True(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: true, isInbound: true));
             Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: false, isAllow: true, isInbound: true));
+            Assert.True(FirewallRuleSelection.MatchesRemovablePortRule("53", 53, enabled: false, isAllow: true, isInbound: true));
+            Assert.False(FirewallRuleSelection.MatchesRemovablePortRule("53", 53, enabled: false, isAllow: false, isInbound: true));
             Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: false, isInbound: true));
             Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: true, isInbound: false));
             Assert.False(FirewallRuleSelection.MatchesManagedPortRule("*", 53, enabled: true, isAllow: true, isInbound: true));

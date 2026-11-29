@@ -192,6 +192,8 @@ namespace TechnitiumLibrary.Net.Firewall
         public static RuleStatus RuleExistsVista(string name, string applicationPath, Protocol protocol = Protocol.Unknown)
         {
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
+            RuleStatus? disabled = null;
+            RuleStatus? enabled = null;
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
@@ -207,16 +209,22 @@ namespace TechnitiumLibrary.Net.Firewall
 
                 if (rule.Enabled)
                 {
-                    if (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW)
-                        return RuleStatus.Allowed;
-                    else
-                        return RuleStatus.Blocked;
+                    // Windows applies block over allow; prefer Blocked when both exist.
+                    RuleStatus status = (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_BLOCK) ? RuleStatus.Blocked : RuleStatus.Allowed;
+                    if ((enabled is null) || (status == RuleStatus.Blocked))
+                        enabled = status;
                 }
-                else
+                else if (disabled is null)
                 {
-                    return RuleStatus.Disabled;
+                    disabled = RuleStatus.Disabled;
                 }
             }
+
+            if (enabled.HasValue)
+                return enabled.Value;
+
+            if (disabled.HasValue)
+                return disabled.Value;
 
             return RuleStatus.DoesNotExists;
         }
@@ -234,7 +242,7 @@ namespace TechnitiumLibrary.Net.Firewall
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
                 if ((rule.Protocol == (int)protocol)
-                    && FirewallRuleSelection.MatchesManagedPortRule(
+                    && FirewallRuleSelection.MatchesRemovablePortRule(
                         rule.LocalPorts,
                         port,
                         rule.Enabled,

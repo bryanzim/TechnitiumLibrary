@@ -22,11 +22,21 @@ namespace TechnitiumLibrary.Net.Firewall
             return LocalPortsInclude(localPorts, port, false);
         }
 
-        // AddPort creates enabled inbound allow rules. RemovePort/PortExists must not touch
-        // block rules, outbound rules, or disabled rules that happen to list the same port.
+        // AddPort creates inbound allow rules (sometimes disabled). PortExists requires enabled;
+        // RemovePort also cleans disabled allow inbound rules it created with enable:false.
         internal static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound)
         {
-            if (!enabled || !isAllow || !isInbound)
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, requireEnabled: true);
+        }
+
+        internal static bool MatchesRemovablePortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound)
+        {
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, requireEnabled: false);
+        }
+
+        static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, bool requireEnabled)
+        {
+            if ((requireEnabled && !enabled) || !isAllow || !isInbound)
                 return false;
 
             return LocalPortsTargetPort(localPorts, port);
