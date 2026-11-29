@@ -172,7 +172,67 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (IPAddress.TryParse(host, out IPAddress address))
                 return !IsDiscardedPeerAddress(address);
 
-            return true;
+            return true; // hostname; resolve-time filter applies before connect
+        }
+
+        internal static bool AreTrackerAddressesAllowed(IEnumerable<IPAddress> addresses)
+        {
+            if (addresses is null)
+                return false;
+
+            bool sawAddress = false;
+            foreach (IPAddress address in addresses)
+            {
+                if (address is null)
+                    continue;
+
+                sawAddress = true;
+                if (IsDiscardedPeerAddress(address))
+                    return false;
+            }
+
+            return sawAddress;
+        }
+
+        internal static async Task EnsureTrackerHostAllowedAsync(string host, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            host = host.Trim().TrimEnd('.');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            if (IPAddress.TryParse(host, out IPAddress literal))
+            {
+                if (IsDiscardedPeerAddress(literal))
+                    throw new TrackerClientException("Tracker URI host is not allowed.");
+
+                return;
+            }
+
+            IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+            if (!AreTrackerAddressesAllowed(addresses))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+        }
+
+        internal static string FormatTrackerFailureReason(Bencoding failure)
+        {
+            if ((failure is null) || (failure.Type != BencodingType.String) || (failure.ValueString is null))
+                return "unknown failure";
+
+            string text = failure.ValueString;
+            if (text.Length > 256)
+                text = text.Substring(0, 256);
+
+            Span<char> buffer = text.ToCharArray();
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                if ((buffer[i] < 0x20) || (buffer[i] == 0x7F))
+                    buffer[i] = ' ';
+            }
+
+            return new string(buffer);
         }
 
         // Shared HTTP/UDP peer policy: reject port 0, loopback, unspecified, multicast, broadcast, and other special-use.
@@ -227,6 +287,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
         {
             if (_customUpdateInterval > 0)
                 return _customUpdateInterval;
+
+            // A successful announce that omits interval must not hot-loop at 0 seconds.
+            if (_interval < MinAnnounceIntervalSeconds)
+                return MinAnnounceIntervalSeconds;
 
             return _interval;
         }

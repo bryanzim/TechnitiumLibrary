@@ -15,10 +15,11 @@ namespace TechnitiumLibrary.Net.Tests
             for (int i = 0; i < peerCount; i++)
             {
                 int offset = 20 + (i * 6);
-                response[offset] = 203;
-                response[offset + 1] = 0;
-                response[offset + 2] = 113;
-                response[offset + 3] = (byte)(i % 250);
+                // Use public unicast addresses (not documentation/special-use) so peer policy keeps them.
+                response[offset] = 1;
+                response[offset + 1] = 1;
+                response[offset + 2] = (byte)((i / 250) % 250);
+                response[offset + 3] = (byte)(1 + (i % 250));
                 response[offset + 4] = 0;
                 response[offset + 5] = 80;
             }

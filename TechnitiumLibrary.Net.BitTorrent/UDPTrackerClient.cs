@@ -290,6 +290,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (_proxy == null)
             {
                 trackerEP = await trackerEP.GetIPEndPointAsync();
+                if ((trackerEP is IPEndPoint resolved) && IsDiscardedPeerAddress(resolved.Address))
+                    throw new TrackerClientException("Tracker URI host is not allowed.");
+
                 udpSocket = new Socket(trackerEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             }
             else

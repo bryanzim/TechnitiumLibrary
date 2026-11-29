@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -218,10 +219,47 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (_clientID.NoPeerID)
                 queryString += "&no_peer_id=1";
 
+            await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost);
+
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.Proxy = _proxy;
             handler.AllowAutoRedirect = false;
             handler.AutomaticDecompression = GetDecompressionMethods(_clientID.HttpAcceptEncoding);
+
+            // ConnectCallback only sees the destination on a direct connect. With a proxy it sees the proxy hop.
+            if (_proxy is null)
+            {
+                handler.ConnectCallback = async (context, cancellationToken) =>
+                {
+                    DnsEndPoint dns = context.DnsEndPoint;
+                    await EnsureTrackerHostAllowedAsync(dns.Host, cancellationToken).ConfigureAwait(false);
+
+                    IPAddress[] addresses;
+                    if (IPAddress.TryParse(dns.Host, out IPAddress literal))
+                        addresses = new[] { literal };
+                    else
+                        addresses = await System.Net.Dns.GetHostAddressesAsync(dns.Host, cancellationToken).ConfigureAwait(false);
+
+                    foreach (IPAddress address in addresses)
+                    {
+                        if (IsDiscardedPeerAddress(address))
+                            continue;
+
+                        Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                        try
+                        {
+                            await socket.ConnectAsync(new IPEndPoint(address, dns.Port), cancellationToken).ConfigureAwait(false);
+                            return new NetworkStream(socket, ownsSocket: true);
+                        }
+                        catch
+                        {
+                            socket.Dispose();
+                        }
+                    }
+
+                    throw new TrackerClientException("Tracker URI host is not allowed.");
+                };
+            }
 
             using (HttpClient httpClient = new HttpClient(handler))
             {
@@ -233,12 +271,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 using (Stream responseStream = new MemoryStream(await httpClient.GetByteArrayAsync(_trackerURI.AbsoluteUri + queryString), false))
                 {
                     Bencoding x = Bencoding.Decode(responseStream);
+                    if (x is null)
+                        throw new TrackerClientException("Invalid data received from tracker. Expected bencoded dictionary.");
 
                     if (x.Type != BencodingType.Dictionary)
                         throw new TrackerClientException("Invalid data received from tracker. Expected bencoded dictionary.");
 
                     if (x.ValueDictionary.TryGetValue("failure reason", out Bencoding failure))
-                        throw new TrackerClientException("Tracker returned: " + failure.ValueString);
+                        throw new TrackerClientException("Tracker returned: " + FormatTrackerFailureReason(failure));
 
                     _peers.Clear();
                     ApplyAnnounceIntervals(x.ValueDictionary, ref _interval, ref _minInterval);
