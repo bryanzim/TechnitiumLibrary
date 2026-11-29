@@ -137,6 +137,9 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _proxyUdpHandler.ReceiveFromAsync(buffer);
 
+                    if (!IsExpectedRemote(_remoteEP, result.RemoteEndPoint))
+                        continue;
+
                     if (_tunnelRemoteEP is not null)
                         await _tunnelSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), SocketFlags.None, _tunnelRemoteEP);
                 }
