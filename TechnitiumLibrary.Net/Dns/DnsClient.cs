@@ -3001,8 +3001,10 @@ namespace TechnitiumLibrary.Net.Dns
                                         if (!RequiresInsecureDelegationProof(response))
                                             break;
 
-                                        DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, question.Name, DnsResourceRecordType.DS, context);
-                                        ApplyReferralDsProof(response, question.Name, proofOfNonExistence);
+                                        // Prove DS absence at the delegation point (NS owner), not at a deeper qname.
+                                        string delegationName = ReferralDelegationName(response, question.Name);
+                                        DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, delegationName, DnsResourceRecordType.DS, context);
+                                        ApplyReferralDsProof(response, delegationName, proofOfNonExistence);
                                     }
                                     break;
 
@@ -3112,6 +3114,17 @@ namespace TechnitiumLibrary.Net.Dns
 
             DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
             return (firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS);
+        }
+
+        // The DS denial must be proved for the cut (NS owner). A qname below the cut is covered by the
+        // ancestor-delegation NSEC/NSEC3 but cannot be proved by it.
+        internal static string ReferralDelegationName(DnsDatagram response, string qname)
+        {
+            DnsResourceRecord? firstAuthority = response?.FindFirstAuthorityRecord();
+            if ((firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS) && !string.IsNullOrEmpty(firstAuthority.Name))
+                return firstAuthority.Name;
+
+            return qname ?? string.Empty;
         }
 
         //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.

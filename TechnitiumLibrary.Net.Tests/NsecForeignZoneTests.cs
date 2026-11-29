@@ -107,6 +107,18 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ReferralDelegationNameUsesTheNsOwner()
+        {
+            DnsResourceRecord ns = new DnsResourceRecord("insecure.ch", DnsResourceRecordType.NS, DnsClass.IN, 60, new DnsNSRecordData("ns.example.net"));
+            DnsDatagram response = new DnsDatagram(1, true, DnsOpcode.StandardQuery, false, false, false, false, false, false, DnsResponseCode.NoError,
+                [new DnsQuestionRecord("www.insecure.ch", DnsResourceRecordType.A, DnsClass.IN)],
+                null,
+                [ns]);
+
+            Assert.Equal("insecure.ch", DnsClient.ReferralDelegationName(response, "www.insecure.ch"));
+        }
+
+        [Fact]
         public async Task AnNsec3FromAnotherZoneDoesNotProveInsecureDelegation()
         {
             byte[] salt = new byte[] { 1, 2, 3 };
