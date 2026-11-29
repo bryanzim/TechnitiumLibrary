@@ -242,12 +242,54 @@ namespace TechnitiumLibrary.Net.Proxy
             return workingConnectionManagers[GetRandomNumber() % workingConnectionManagers.Count];
         }
 
+        private IProxyServerConnectionManager GetConnectionManagerAnyFamily()
+        {
+            IReadOnlyList<IProxyServerConnectionManager> ipv4 = _workingIpv4ConnectionManagers;
+            IReadOnlyList<IProxyServerConnectionManager> ipv6 = _workingIpv6ConnectionManagers;
+
+            int total = ipv4.Count + ipv6.Count;
+            if (total == 0)
+                throw new SocketException((int)SocketError.NetworkUnreachable);
+
+            int index = (total == 1) || _redundancyOnly ? 0 : GetRandomNumber() % total;
+
+            return index < ipv4.Count ? ipv4[index] : ipv6[index - ipv4.Count];
+        }
+
         #endregion
 
         #region public
 
+        // Local resolution is safe only when every child resolves locally; otherwise any child may be picked
+        // and a hostname resolved here would leak to local DNS / break .onion style routing.
+        public bool ResolvesDestinationsLocally
+        {
+            get
+            {
+                foreach (IProxyServerConnectionManager connectionManager in _ipv4ConnectionManagers)
+                {
+                    if (!connectionManager.ResolvesDestinationsLocally)
+                        return false;
+                }
+
+                foreach (IProxyServerConnectionManager connectionManager in _ipv6ConnectionManagers)
+                {
+                    if (!connectionManager.ResolvesDestinationsLocally)
+                        return false;
+                }
+
+                return true;
+            }
+        }
+
         public async Task<Socket> ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
+            if ((remoteEP.AddressFamily == AddressFamily.Unspecified) && !ResolvesDestinationsLocally)
+            {
+                // Pass the unresolved name to the selected manager so it (e.g. a SOCKS/Tor proxy) resolves it remotely.
+                return await GetConnectionManagerAnyFamily().ConnectAsync(remoteEP, cancellationToken);
+            }
+
             if (remoteEP.AddressFamily == AddressFamily.Unspecified)
             {
                 bool ipv4Available = _workingIpv4ConnectionManagers.Count > 0;
