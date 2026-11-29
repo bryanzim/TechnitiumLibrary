@@ -184,6 +184,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (nsecRecord.Type != DnsResourceRecordType.NSEC)
                     continue;
 
+                // Only Secure NSECs may prove denial. An Insecure NSEC at a cut is not a parent-zone proof.
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
+                    continue;
+
                 DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
 
                 if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, domain))
@@ -227,6 +231,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             foreach (DnsResourceRecord nsecRecord in nsecRecords)
             {
                 if (nsecRecord.Type != DnsResourceRecordType.NSEC)
+                    continue;
+
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
                     continue;
 
                 DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
@@ -275,6 +282,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             foreach (DnsResourceRecord nsecRecord in nsecRecords)
             {
                 if (nsecRecord.Type != DnsResourceRecordType.NSEC)
+                    continue;
+
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
                     continue;
 
                 DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
@@ -358,6 +368,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return !unsignedSignerExcludesName;
 
             return UnsignedSpanCanProve(nsecRecord.Name, nsec._nextDomainName, name);
+        }
+
+        // Denial proofs must use cryptographically validated NSEC/NSEC3 RRsets only.
+        internal static bool IsAuthenticatedDenialRecord(DnsResourceRecord record)
+        {
+            return (record is not null) && (record.DnssecStatus == DnssecStatus.Secure);
         }
 
         private static bool UnsignedSpanCanProve(string owner, string next, string name)

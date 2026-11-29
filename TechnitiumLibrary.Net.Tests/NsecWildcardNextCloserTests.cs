@@ -91,7 +91,9 @@ namespace TechnitiumLibrary.Net.Tests
         static DnsResourceRecord Nsec(string owner, string nextDomain, params DnsResourceRecordType[] types)
         {
             DnsNSECRecordData nsec = new DnsNSECRecordData(nextDomain, types);
-            return new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, nsec);
+            DnsResourceRecord record = new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, nsec);
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
     }
 }

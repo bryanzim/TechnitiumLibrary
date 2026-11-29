@@ -80,7 +80,9 @@ namespace TechnitiumLibrary.Net.Tests
 
         static DnsResourceRecord Nsec(string name, params DnsResourceRecordType[] types)
         {
-            return new DnsResourceRecord(name, DnsResourceRecordType.NSEC, DnsClass.IN, 300, new DnsNSECRecordData("zzzz.example.com", types));
+            DnsResourceRecord record = new DnsResourceRecord(name, DnsResourceRecordType.NSEC, DnsClass.IN, 300, new DnsNSECRecordData("zzzz.example.com", types));
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
     }
 }

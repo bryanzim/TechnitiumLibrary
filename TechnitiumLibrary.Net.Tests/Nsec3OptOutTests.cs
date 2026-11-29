@@ -122,7 +122,9 @@ namespace TechnitiumLibrary.Net.Tests
             DnsNSEC3RecordData nsec3 = new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, flags, 0, salt, hash, new DnsResourceRecordType[] { DnsResourceRecordType.NS, DnsResourceRecordType.SOA });
 
             // Owner hash equals the next hash, so the span covers every other name in the zone, including the next closer.
-            return new DnsResourceRecord(nsec3.ComputeHashedOwnerName(zone) + "." + zone, DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            DnsResourceRecord record = new DnsResourceRecord(nsec3.ComputeHashedOwnerName(zone) + "." + zone, DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
 
         static DnsResourceRecord SecureAddress(string name, IPAddress address)

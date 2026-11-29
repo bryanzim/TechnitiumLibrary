@@ -58,13 +58,26 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void AnUnsignedSameZoneNsecStillProvesNxDomain()
+        public void AnInsecureSameZoneNsecDoesNotProveNxDomain()
         {
             DnsResourceRecord nsec = Nsec("example.com", "z.example.com", DnsResourceRecordType.SOA, DnsResourceRecordType.NS);
+            nsec.SetDnssecStatus(DnssecStatus.Insecure, force: true);
 
             DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new[] { nsec }, "www.example.com", DnsResourceRecordType.A, false);
 
-            Assert.Equal(DnssecProofOfNonExistence.NxDomain, proof);
+            Assert.Equal(DnssecProofOfNonExistence.NoProof, proof);
+        }
+
+        [Fact]
+        public void AnInsecureCutNsecDoesNotProveNxDomainForASiblingName()
+        {
+            // An insecure delegation NSEC (owner=cut, next=sibling) must not deny a signed sibling.
+            DnsResourceRecord nsec = Nsec("insecure.ch", "aaa.ch", DnsResourceRecordType.NS);
+            nsec.SetDnssecStatus(DnssecStatus.Insecure, force: true);
+
+            DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new[] { nsec }, "victim.ch", DnsResourceRecordType.A, false);
+
+            Assert.Equal(DnssecProofOfNonExistence.NoProof, proof);
         }
 
         [Fact]
@@ -100,6 +113,7 @@ namespace TechnitiumLibrary.Net.Tests
             byte[] hash = DnsNSEC3RecordData.ComputeHashedOwnerName("victim.com", DnssecNSEC3HashAlgorithm.SHA1, 0, salt);
             DnsNSEC3RecordData nsec3 = new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, DnssecNSEC3Flags.None, 0, salt, hash, new[] { DnsResourceRecordType.NS });
             DnsResourceRecord record = new DnsResourceRecord(nsec3.ComputeHashedOwnerName("victim.com") + ".evil.com", DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            record.SetDnssecStatus(DnssecStatus.Secure);
 
             DnssecProofOfNonExistence proof = await DnsNSEC3RecordData.GetValidatedProofOfNonExistenceAsync(new[] { record }, "victim.com", DnsResourceRecordType.DS, false, null, null);
 
@@ -113,6 +127,7 @@ namespace TechnitiumLibrary.Net.Tests
             byte[] hash = DnsNSEC3RecordData.ComputeHashedOwnerName("victim.com", DnssecNSEC3HashAlgorithm.SHA1, 0, salt);
             DnsNSEC3RecordData nsec3 = new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, DnssecNSEC3Flags.None, 0, salt, hash, new[] { DnsResourceRecordType.NS, DnsResourceRecordType.SOA });
             DnsResourceRecord record = new DnsResourceRecord(nsec3.ComputeHashedOwnerName("victim.com") + ".evil.com", DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            record.SetDnssecStatus(DnssecStatus.Secure);
 
             DnssecProofOfNonExistence proof = await DnsNSEC3RecordData.GetValidatedProofOfNonExistenceAsync(new[] { record }, "www.victim.com", DnsResourceRecordType.A, false, null, null);
 
@@ -121,7 +136,9 @@ namespace TechnitiumLibrary.Net.Tests
 
         static DnsResourceRecord Nsec(string owner, string nextDomain, params DnsResourceRecordType[] types)
         {
-            return new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, new DnsNSECRecordData(nextDomain, types));
+            DnsResourceRecord record = new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, new DnsNSECRecordData(nextDomain, types));
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
 
         static DnsResourceRecord Rrsig(string owner, string signer)

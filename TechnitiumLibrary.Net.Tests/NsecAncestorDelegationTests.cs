@@ -163,13 +163,17 @@ namespace TechnitiumLibrary.Net.Tests
         static DnsResourceRecord Nsec(string owner, string nextDomain, params DnsResourceRecordType[] types)
         {
             DnsNSECRecordData nsec = new DnsNSECRecordData(nextDomain, types);
-            return new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, nsec);
+            DnsResourceRecord record = new DnsResourceRecord(owner, DnsResourceRecordType.NSEC, DnsClass.IN, 60, nsec);
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
 
         static DnsResourceRecord Nsec3(string ownerName, string zone, byte[] nextHash, params DnsResourceRecordType[] types)
         {
             DnsNSEC3RecordData nsec3 = new DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm.SHA1, DnssecNSEC3Flags.None, 0, Array.Empty<byte>(), nextHash, types);
-            return new DnsResourceRecord(nsec3.ComputeHashedOwnerName(ownerName) + "." + zone, DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            DnsResourceRecord record = new DnsResourceRecord(nsec3.ComputeHashedOwnerName(ownerName) + "." + zone, DnsResourceRecordType.NSEC3, DnsClass.IN, 60, nsec3);
+            record.SetDnssecStatus(DnssecStatus.Secure);
+            return record;
         }
 
         static byte[] Hash(string name)

@@ -223,6 +223,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     if (!TryUseSupportedNsec3(nsec3))
                         continue;
 
+                    if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
+                        continue;
+
                     string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
                     if (!NameIsInZone(domain, nsec3ZoneName))
                         continue;
@@ -281,6 +284,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                 DnsNSEC3RecordData nsec3 = nsec3Record.RDATA as DnsNSEC3RecordData;
                 if (!TryUseSupportedNsec3(nsec3))
+                    continue;
+
+                if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
                     continue;
 
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
@@ -349,6 +355,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                 DnsNSEC3RecordData nsec3 = nsec3Record.RDATA as DnsNSEC3RecordData;
                 if (!TryUseSupportedNsec3(nsec3))
+                    continue;
+
+                if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
                     continue;
 
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
