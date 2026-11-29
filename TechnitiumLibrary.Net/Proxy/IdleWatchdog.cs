@@ -27,6 +27,7 @@ namespace TechnitiumLibrary.Net.Proxy
     internal sealed class IdleWatchdog : IDisposable
     {
         readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        readonly CancellationToken _token;
         readonly TimeSpan _idleTimeout;
         int _disposed;
 
@@ -36,14 +37,15 @@ namespace TechnitiumLibrary.Net.Proxy
                 throw new ArgumentOutOfRangeException(nameof(idleTimeout));
 
             _idleTimeout = idleTimeout;
+            _token = _cts.Token; // captured so a copy loop still running after Dispose reads a cancelled token instead of hitting a disposed source
             _cts.CancelAfter(idleTimeout);
         }
 
         public CancellationToken Token
-        { get { return _cts.Token; } }
+        { get { return _token; } }
 
         public bool IsIdle
-        { get { return _cts.IsCancellationRequested; } }
+        { get { return _token.IsCancellationRequested; } }
 
         public void Touch()
         {

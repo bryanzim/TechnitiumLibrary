@@ -52,6 +52,10 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
         readonly int _maxSessions;
         readonly bool _allowLocalDestinations;
+        TimeSpan _udpAssociateIdleTimeout = DefaultUdpAssociateIdleTimeout;
+
+        // A UDP ASSOCIATE session that forwards no datagram in either direction for this long is closed, even if the TCP control connection stays open.
+        internal static readonly TimeSpan DefaultUdpAssociateIdleTimeout = TimeSpan.FromMinutes(5);
 
         #endregion
 
@@ -143,7 +147,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
-                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager, _allowLocalDestinations);
+                    ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager, _allowLocalDestinations, _udpAssociateIdleTimeout);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
                     {
@@ -436,6 +440,19 @@ namespace TechnitiumLibrary.Net.Proxy
         public IPEndPoint LocalEndPoint
         { get { return _localEP; } }
 
+        // Applies to UDP ASSOCIATE sessions accepted after the value is set.
+        public TimeSpan UdpAssociateIdleTimeout
+        {
+            get { return _udpAssociateIdleTimeout; }
+            set
+            {
+                if (value <= TimeSpan.Zero)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+
+                _udpAssociateIdleTimeout = value;
+            }
+        }
+
         #endregion
 
         class ProxyServerSession : IDisposable
@@ -453,6 +470,7 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly IProxyServerConnectionManager _connectionManager;
             readonly IProxyServerAuthenticationManager? _authenticationManager;
             readonly bool _blockLocalDestinations;
+            readonly TimeSpan _udpAssociateIdleTimeout;
 
             Socket? _remoteSocket;
             IProxyServerBindHandler? _bindHandler;
@@ -462,8 +480,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager, bool allowLocalDestinations = false)
+            public ProxyServerSession(Socket localSocket, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, IProxyServerAuthenticationManager? authenticationManager, bool allowLocalDestinations = false, TimeSpan? udpAssociateIdleTimeout = null)
             {
+                _udpAssociateIdleTimeout = udpAssociateIdleTimeout ?? DefaultUdpAssociateIdleTimeout;
                 _localSocket = localSocket;
                 _proxyLocalEP = proxyLocalEP;
                 _connectionManager = connectionManager;
@@ -514,7 +533,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             // When allowedRemotes is set, client→remote traffic records destinations and remote→client
             // traffic is dropped unless the source was previously recorded (or matches by port for domains).
-            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations)
+            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null)
             {
                 try
                 {
@@ -526,7 +545,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                         try
                         {
-                            result = await src.ReceiveFromAsync(buffer);
+                            result = await src.ReceiveFromAsync(buffer, idleWatchdog?.Token ?? CancellationToken.None);
                         }
                         catch (Exception ex) when (IsMalformedUdpDatagram(ex))
                         {
@@ -540,6 +559,8 @@ namespace TechnitiumLibrary.Net.Proxy
                             else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
                                 continue;
                         }
+
+                        idleWatchdog?.Touch();
 
                         try
                         {
@@ -855,8 +876,13 @@ namespace TechnitiumLibrary.Net.Proxy
                                     using (IProxyServerUdpAssociateHandler udpLocalHandler = new SocksProxyUdpAssociateHandler(_localSocket, _udpRelaySocket, new IPEndPoint((_localSocket.RemoteEndPoint as IPEndPoint).Address, destinationPort)))
                                     {
                                         var allowedRemotes = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
-                                        _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false);
-                                        await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true);
+
+                                        // One idle timer covers both directions: the session ends when no datagram is forwarded either way for the idle period.
+                                        using (IdleWatchdog idleWatchdog = new IdleWatchdog(_udpAssociateIdleTimeout))
+                                        {
+                                            _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false, idleWatchdog);
+                                            await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true, idleWatchdog);
+                                        }
                                     }
                                 }
                             }
