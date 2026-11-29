@@ -118,7 +118,9 @@ namespace TechnitiumLibrary.Net.Tests
                 Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2));
             }
 
-            Assert.Equal("spam", Bencoding.Decode(Encoding.ASCII.GetBytes("00000004:spam")).ValueString);
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("00000004:spam")));
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("01:a")));
+            Assert.Equal("", Bencoding.Decode(Encoding.ASCII.GetBytes("0:")).ValueString);
         }
 
         [Fact]

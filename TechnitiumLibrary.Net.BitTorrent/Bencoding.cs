@@ -167,6 +167,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     throw new FormatException("Invalid bencoded string length.");
 
                 int digit = preByte - (byte)'0';
+                // Reject leading zeros ("01:a"); only a single "0" length is valid.
+                if ((digitCount > 1) && (stringLength == 0))
+                    throw new FormatException("Invalid bencoded string length.");
+
                 if (stringLength > ((int.MaxValue - digit) / 10))
                     throw new FormatException("Invalid bencoded string length.");
 
