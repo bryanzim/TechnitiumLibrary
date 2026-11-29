@@ -72,6 +72,10 @@ namespace TechnitiumLibrary.Net.Http.Client
             _innerHandler.EnableMultipleHttp2Connections = true;
             _innerHandler.AutomaticDecompression = DecompressionMethods.All;
 
+            // Without this, SocketsHttpHandler picks up the system/environment proxy and ConnectCallback would
+            // dial that proxy instead of the destination, bypassing the configured NetProxy and DNS handling.
+            _innerHandler.UseProxy = false;
+
             _innerHandler.ConnectCallback = ConnectCallback;
         }
 

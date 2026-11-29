@@ -25,6 +25,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading.Tasks;
+using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Net.BitTorrent
 {
@@ -48,6 +49,16 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         // Compact peer lists are otherwise bounded only by the HTTP body cap (~1.4M endpoints).
         internal const int MaxPeers = 2000;
+
+        // Without an explicit proxy, UseProxy must be off or SocketsHttpHandler would route through the
+        // system/environment proxy and bypass the tracker host policy enforced in ConnectCallback.
+        internal static SocketsHttpHandler CreateHandler(NetProxy proxy)
+        {
+            SocketsHttpHandler handler = new SocketsHttpHandler();
+            handler.UseProxy = proxy is not null;
+            handler.Proxy = proxy;
+            return handler;
+        }
 
         internal static void ParseCompactPeersIPv4(byte[] data, List<IPEndPoint> peers)
         {
@@ -221,8 +232,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: _proxy is null);
 
-            SocketsHttpHandler handler = new SocketsHttpHandler();
-            handler.Proxy = _proxy;
+            SocketsHttpHandler handler = CreateHandler(_proxy);
             handler.AllowAutoRedirect = false;
             handler.AutomaticDecompression = GetDecompressionMethods(_clientID.HttpAcceptEncoding);
 
