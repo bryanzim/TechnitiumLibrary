@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
@@ -54,6 +55,17 @@ namespace TechnitiumLibrary.Net
         #endregion
 
         #region static
+
+        static bool IsNumeric(string value)
+        {
+            foreach (char c in value)
+            {
+                if ((c < '0') || (c > '9'))
+                    return false;
+            }
+
+            return value.Length > 0;
+        }
 
         public new static InterfaceEndPoint Parse(string value)
         {
@@ -135,6 +147,13 @@ namespace TechnitiumLibrary.Net
                 }
             }
 
+            if ((interfaceString is not null) && (ipAddress.AddressFamily == AddressFamily.InterNetworkV6) && IsNumeric(interfaceString) && !uint.TryParse(interfaceString, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            {
+                //scope id does not fit in an unsigned 32-bit value
+                intEP = null;
+                return false;
+            }
+
             intEP = new InterfaceEndPoint(ipAddress, port, interfaceString);
             return true;
         }
@@ -205,8 +224,12 @@ namespace TechnitiumLibrary.Net
                     if (Address.AddressFamily == AddressFamily.InterNetworkV6)
                         Address = new IPAddress(Address.GetAddressBytes(), 0);
                 }
-                else if ((Address.AddressFamily == AddressFamily.InterNetworkV6) && int.TryParse(value, out int scopeId))
+                else if ((Address.AddressFamily == AddressFamily.InterNetworkV6) && IsNumeric(value))
                 {
+                    // digits only: must be a valid unsigned 32-bit scope id; never fall back to treating a numeric value as a name
+                    if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out uint scopeId))
+                        throw new ArgumentOutOfRangeException(nameof(value), "IPv6 scope id is out of range.");
+
                     _interfaceName = null;
                     Address = new IPAddress(Address.GetAddressBytes(), scopeId);
                 }
