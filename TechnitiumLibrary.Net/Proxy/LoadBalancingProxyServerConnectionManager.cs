@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -136,12 +136,19 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
                 catch (Exception ex)
                 {
-                    Errors?.Invoke(this, ex);
+                    RaiseError(ex);
                 }
                 finally
                 {
-                    if (!_disposed)
-                        _networkCheckTimer?.Change(NETWORK_CHECK_TIMER_PERIODIC_INTERVAL, Timeout.Infinite);
+                    try
+                    {
+                        if (!_disposed)
+                            _networkCheckTimer?.Change(NETWORK_CHECK_TIMER_PERIODIC_INTERVAL, Timeout.Infinite);
+                    }
+                    catch
+                    {
+                        //timer was disposed concurrently; nothing to reschedule
+                    }
                 }
             }, null, Timeout.Infinite, Timeout.Infinite);
 
@@ -152,7 +159,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region IDisposable
 
-        bool _disposed;
+        volatile bool _disposed;
 
         public void Dispose()
         {
@@ -190,6 +197,18 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region private
 
+        private void RaiseError(Exception ex)
+        {
+            try
+            {
+                Errors?.Invoke(this, ex);
+            }
+            catch
+            {
+                //a throwing subscriber must never fault the timer callback (async void would crash the process)
+            }
+        }
+
         private async Task<IProxyServerConnectionManager?> CheckConnectivityAsync(IProxyServerConnectionManager connectionManager)
         {
             Exception? lastException = null;
@@ -211,7 +230,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
             }
 
-            Errors?.Invoke(this, lastException!);
+            RaiseError(lastException!);
             return null;
         }
 
