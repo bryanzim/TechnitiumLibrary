@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2020  Shreyas Zare (shreyas@technitium.com)
 
@@ -40,7 +40,6 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                                                 "MX:3\r\n\r\n");
 
         readonly static HttpClient _httpClient = new HttpClient(CreateHandler());
-
         readonly IPAddress _deviceIP;
         readonly IPAddress _localIP;
         readonly Uri _controlUrlWanIP;
@@ -120,14 +119,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                     continue;
 
                                 //find service URL
-                                XmlDocument desc = new XmlDocument();
+                                XmlDocument desc;
 
                                 using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null))
                                 {
                                     if (descResponse.StatusCode != 200)
                                         throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + descResponse.StatusDescription);
 
-                                    desc.Load(descResponse.GetResponseStream());
+                                    desc = LoadXmlDocument(descResponse.GetResponseStream());
                                 }
 
                                 XmlNamespaceManager nsMgr = new XmlNamespaceManager(desc.NameTable);
@@ -252,6 +251,21 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             };
         }
 
+        // UPnP description and SOAP XML must not expand DTDs (billion laughs from a LAN device).
+        internal static XmlDocument LoadXmlDocument(Stream stream)
+        {
+            XmlReaderSettings settings = new XmlReaderSettings();
+            settings.DtdProcessing = DtdProcessing.Prohibit;
+            settings.XmlResolver = null;
+
+            using (XmlReader reader = XmlReader.Create(stream, settings))
+            {
+                XmlDocument document = new XmlDocument();
+                document.Load(reader);
+                return document;
+            }
+        }
+
         internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
         {
             if ((uri is null) || (deviceIP is null) || !uri.IsAbsoluteUri)
@@ -355,8 +369,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 case 500:
                     try
                     {
-                        XmlDocument xResp = new XmlDocument();
-                        xResp.Load(response.GetResponseStream());
+                        XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                         XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                         nsMgr.AddNamespace("s", "http://schemas.xmlsoap.org/soap/envelope/");
@@ -498,8 +511,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                     XmlNode node = xResp.SelectSingleNode("//NewExternalIPAddress/text()", nsMgr);
@@ -546,8 +558,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
 
@@ -602,8 +613,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                     XmlNode node1 = xResp.SelectSingleNode("//NewRemoteHost/text()", nsMgr);
@@ -679,7 +689,6 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         { get { return _localIP; } }
 
         #endregion
-
         static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction)
         {
             using (HttpRequestMessage request = new HttpRequestMessage(method, uri))
