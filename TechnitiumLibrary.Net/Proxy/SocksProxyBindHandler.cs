@@ -35,6 +35,7 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly EndPoint _bindEP;
 
         EndPoint? _remoteEP;
+        EndPoint? _expectedRemoteEP;
 
         #endregion
 
@@ -96,8 +97,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public void SetExpectedRemoteEndPoint(EndPoint expectedRemoteEndPoint)
         {
-            // The upstream proxy accepts the incoming TCP connection and reports it in the second reply.
-            _ = expectedRemoteEndPoint;
+            _expectedRemoteEP = expectedRemoteEndPoint;
         }
 
         public async Task<Socket> AcceptAsync(CancellationToken cancellationToken = default)
@@ -114,10 +114,38 @@ namespace TechnitiumLibrary.Net.Proxy
 
             _remoteEP = reply.BindEndPoint;
 
+            if (!await IsExpectedBindPeerAsync(reply.BindEndPoint, cancellationToken))
+            {
+                try
+                {
+                    _socket.Dispose();
+                }
+                catch
+                { }
+
+                _socket = null;
+                throw new SocksProxyException("SOCKS BIND peer did not match the expected remote endpoint.");
+            }
+
             Socket socket = _socket;
             _socket = null; //prevent socket from getting disposed
 
             return socket;
+        }
+
+        async Task<bool> IsExpectedBindPeerAsync(EndPoint reported, CancellationToken cancellationToken)
+        {
+            if (_expectedRemoteEP is null)
+                return true;
+
+            IPEndPoint[] expectedPeers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken);
+            if ((expectedPeers is null) || (expectedPeers.Length == 0))
+                return true;
+
+            if (reported is not IPEndPoint reportedIp)
+                return false;
+
+            return DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(reportedIp, expectedPeers);
         }
 
         #endregion
