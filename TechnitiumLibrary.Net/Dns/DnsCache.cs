@@ -161,6 +161,34 @@ namespace TechnitiumLibrary.Net.Dns
             return null;
         }
 
+        private static bool IsNegativeCacheAuthentic(DnsSpecialCacheRecordData cacheRecord)
+        {
+            // AD is set only when every SOA and denial-of-existence record is Secure.
+            // Insecure, Indeterminate, or an empty authority section leaves AD clear.
+            IReadOnlyList<DnsResourceRecord> authority = cacheRecord.OriginalAuthority;
+            if ((authority is null) || (authority.Count == 0))
+                return false;
+
+            bool sawSoaOrDenial = false;
+
+            foreach (DnsResourceRecord record in authority)
+            {
+                switch (record.Type)
+                {
+                    case DnsResourceRecordType.SOA:
+                    case DnsResourceRecordType.NSEC:
+                    case DnsResourceRecordType.NSEC3:
+                        if (record.DnssecStatus != DnssecStatus.Secure)
+                            return false;
+
+                        sawSoaOrDenial = true;
+                        break;
+                }
+            }
+
+            return sawSoaOrDenial;
+        }
+
         private void InternalCacheRecords(IReadOnlyList<DnsResourceRecord> resourceRecords, NetworkAddress eDnsClientSubnet, DnsDatagramMetadata responseMetadata)
         {
             foreach (DnsResourceRecord resourceRecord in resourceRecords)
@@ -402,7 +430,7 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (dnsSpecialCacheRecord.Type)
                             {
                                 case DnsSpecialCacheRecordType.NegativeCache:
-                                    authenticData = true;
+                                    authenticData = IsNegativeCacheAuthentic(dnsSpecialCacheRecord);
                                     break;
 
                                 default:
