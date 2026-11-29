@@ -364,8 +364,8 @@ namespace TechnitiumLibrary.Net.Mail
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
-                await EnsureMailExchangerAllowedAsync(domain, AllowPrivateMailExchangers);
-                await DeliverAsync(message, domain, _directDeliveryPort);
+                IPAddress connectAddress = await ResolveAllowedMailExchangerAsync(domain, AllowPrivateMailExchangers);
+                await DeliverAsync(message, domain, _directDeliveryPort, connectAddress);
                 return;
             }
 
@@ -381,8 +381,8 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 try
                 {
-                    await EnsureMailExchangerAllowedAsync(mxDomain, AllowPrivateMailExchangers);
-                    await DeliverAsync(message, mxDomain, _directDeliveryPort);
+                    IPAddress connectAddress = await ResolveAllowedMailExchangerAsync(mxDomain, AllowPrivateMailExchangers);
+                    await DeliverAsync(message, mxDomain, _directDeliveryPort, connectAddress);
                     return;
                 }
                 catch (Exception ex)
@@ -446,27 +446,56 @@ namespace TechnitiumLibrary.Net.Mail
 
         internal static async Task EnsureMailExchangerAllowedAsync(string host, bool allowPrivate)
         {
-            if (allowPrivate)
-                return;
+            await ResolveAllowedMailExchangerAsync(host, allowPrivate);
+        }
 
-            if (!IsAllowedMailExchangerHost(host))
+        // Resolve once, validate, and return the address that must be used for the connect (prevents DNS rebinding).
+        internal static async Task<IPAddress> ResolveAllowedMailExchangerAsync(string host, bool allowPrivate)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                throw new SmtpException("The mail exchanger host is not allowed.");
+
+            string trimmed = host.Trim().TrimEnd('.');
+
+            if (IPAddress.TryParse(trimmed, out IPAddress literal))
+            {
+                if (!allowPrivate && !AreMailExchangerAddressesAllowed(new[] { literal }))
+                    throw new SmtpException("The mail exchanger host is not allowed: " + host);
+
+                return literal;
+            }
+
+            if (!allowPrivate && !IsAllowedMailExchangerHost(trimmed))
                 throw new SmtpException("The mail exchanger host is not allowed: " + host);
-
-            if (IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
-                return;
 
             IPAddress[] addresses;
             try
             {
-                addresses = await System.Net.Dns.GetHostAddressesAsync(host);
+                addresses = await System.Net.Dns.GetHostAddressesAsync(trimmed);
             }
             catch (Exception ex)
             {
                 throw new SmtpException("Failed to resolve mail exchanger host: " + host, ex);
             }
 
+            if (allowPrivate)
+            {
+                if ((addresses is null) || (addresses.Length == 0) || (addresses[0] is null))
+                    throw new SmtpException("Failed to resolve mail exchanger host: " + host);
+
+                return addresses[0];
+            }
+
             if (!AreMailExchangerAddressesAllowed(addresses))
                 throw new SmtpException("The mail exchanger host is not allowed: " + host);
+
+            foreach (IPAddress address in addresses)
+            {
+                if ((address is not null) && !NetUtilities.IsPrivateIP(address))
+                    return address;
+            }
+
+            throw new SmtpException("The mail exchanger host is not allowed: " + host);
         }
 
         internal static bool ShouldTryNextMailExchanger(Exception exception, int recipientCount)
@@ -493,18 +522,22 @@ namespace TechnitiumLibrary.Net.Mail
             return 0;
         }
 
-        async Task DeliverAsync(MailMessage message, string host, int port)
+        async Task DeliverAsync(MailMessage message, string host, int port, IPAddress connectAddress = null)
         {
+            // Certificate checks use the SMTP hostname; the socket connects to the already-validated address.
             _smtpTargetHost = host;
+
+            if (connectAddress is null)
+                connectAddress = await ResolveAllowedMailExchangerAsync(host, AllowPrivateMailExchangers);
 
             if ((_proxy == null) && !_smtpOverTls)
             {
-                base.Host = host;
+                base.Host = connectAddress.ToString();
                 base.Port = port;
             }
             else
             {
-                await EnsureTunnelAsync(EndPointExtensions.GetEndPoint(host, port), _smtpOverTls, _ignoreCertificateErrors, _proxy);
+                await EnsureTunnelAsync(new IPEndPoint(connectAddress, port), _smtpOverTls, _ignoreCertificateErrors, _proxy);
             }
 
             await base.SendMailAsync(message);
@@ -537,11 +570,10 @@ namespace TechnitiumLibrary.Net.Mail
                 _tunnelProxyOwner = proxy;
             }
 
-            // SmtpClient connects to the tunnel address, so keep the SMTP hostname for the certificate check.
+            // SmtpClient connects to the tunnel address. Prefer an explicit DomainEndPoint host for certs;
+            // otherwise keep the caller-provided _smtpTargetHost (hostname before IP connect).
             if (remoteEP is DomainEndPoint domainEndPoint)
                 _smtpTargetHost = domainEndPoint.Address;
-            else if (remoteEP is IPEndPoint ipEndPoint)
-                _smtpTargetHost = ipEndPoint.Address.ToString();
 
             base.Host = _tunnelProxy.TunnelEndPoint.Address.ToString();
             base.Port = _tunnelProxy.TunnelEndPoint.Port;
@@ -711,8 +743,9 @@ namespace TechnitiumLibrary.Net.Mail
 
             for (int i = 0; i < value.Length; i++)
             {
-                if (value[i] > 0x7F)
-                    throw new ArgumentException("Local host name must be ASCII.", nameof(value));
+                char c = value[i];
+                if ((c <= 0x20) || (c == 0x7F) || (c > 0x7F))
+                    throw new ArgumentException("Local host name must be printable ASCII without control characters.", nameof(value));
             }
         }
 

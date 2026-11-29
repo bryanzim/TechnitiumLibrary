@@ -59,6 +59,7 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 server.Start();
                 smtp.DnsClient = new LocalMxClient();
+                smtp.AllowPrivateMailExchangers = true;
                 smtp.DirectDeliveryPort = server.Port;
                 smtp.Timeout = 8000;
 
@@ -99,6 +100,7 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 server.Start();
                 smtp.DnsClient = new LocalMxClient();
+                smtp.AllowPrivateMailExchangers = true;
                 smtp.DirectDeliveryPort = server.Port;
                 smtp.Timeout = 8000;
 
