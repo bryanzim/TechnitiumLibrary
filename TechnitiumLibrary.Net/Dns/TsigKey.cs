@@ -53,6 +53,8 @@ namespace TechnitiumLibrary.Net.Dns
 
         public TsigKey(string keyName, string sharedSecret, TsigAlgorithm algorithm)
         {
+            ValidateSharedSecret(sharedSecret);
+
             _keyName = keyName;
             _sharedSecret = sharedSecret;
             _algorithm = algorithm;
@@ -62,6 +64,8 @@ namespace TechnitiumLibrary.Net.Dns
 
         public TsigKey(string keyName, string sharedSecret, string algorithmName)
         {
+            ValidateSharedSecret(sharedSecret);
+
             _keyName = keyName;
             _sharedSecret = sharedSecret;
             _algorithmName = algorithmName;
@@ -114,6 +118,36 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region private
+
+        /// <summary>
+        /// Minimum length, in bytes, of the decoded shared secret.
+        /// </summary>
+        public const int MinimumSharedSecretLength = 16;
+
+        /// <summary>
+        /// Decodes a shared secret the same way it is used for computing the MAC: as base64 when it is valid base64,
+        /// otherwise (legacy fallback) as its UTF-8 bytes.
+        /// </summary>
+        internal static byte[] DecodeSharedSecret(string sharedSecret)
+        {
+            try
+            {
+                return Convert.FromBase64String(sharedSecret);
+            }
+            catch (FormatException)
+            {
+                return System.Text.Encoding.UTF8.GetBytes(sharedSecret);
+            }
+        }
+
+        private static void ValidateSharedSecret(string sharedSecret)
+        {
+            if (string.IsNullOrWhiteSpace(sharedSecret))
+                throw new ArgumentException("TSIG shared secret must not be null, empty, or whitespace.", nameof(sharedSecret));
+
+            if (DecodeSharedSecret(sharedSecret).Length < MinimumSharedSecretLength)
+                throw new ArgumentException("TSIG shared secret must decode to at least " + MinimumSharedSecretLength + " bytes.", nameof(sharedSecret));
+        }
 
         private static string GetTsigAlgorithmName(TsigAlgorithm algorithm)
         {

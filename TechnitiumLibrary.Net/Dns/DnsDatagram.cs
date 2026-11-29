@@ -2468,16 +2468,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         private static byte[] ComputeTsigMac(string algorithmName, string sharedSecret, int truncationLength, Stream s)
         {
-            byte[] key;
-
-            try
-            {
-                key = Convert.FromBase64String(sharedSecret);
-            }
-            catch (FormatException)
-            {
-                key = Encoding.UTF8.GetBytes(sharedSecret);
-            }
+            byte[] key = TsigKey.DecodeSharedSecret(sharedSecret);
 
             byte[] mac;
 
