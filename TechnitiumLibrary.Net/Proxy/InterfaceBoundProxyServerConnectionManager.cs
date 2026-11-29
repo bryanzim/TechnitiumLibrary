@@ -85,16 +85,30 @@ namespace TechnitiumLibrary.Net.Proxy
 
             Socket socket = new Socket(remoteEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            if (_bindToInterfaceName is not null)
-                socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, _bindToInterfaceName);
+            try
+            {
+                if (_bindToInterfaceName is not null)
+                    socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, _bindToInterfaceName);
 
-            socket.Bind(_bindEP);
+                socket.Bind(_bindEP);
 
-            await socket.ConnectAsync(remoteEP, cancellationToken);
+                await socket.ConnectAsync(remoteEP, cancellationToken);
 
-            socket.NoDelay = true;
+                socket.NoDelay = true;
 
-            return socket;
+                return socket;
+            }
+            catch
+            {
+                try
+                {
+                    socket.Dispose();
+                }
+                catch
+                { }
+
+                throw;
+            }
         }
 
         public override Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
