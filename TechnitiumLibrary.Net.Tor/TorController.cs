@@ -293,7 +293,7 @@ namespace TechnitiumLibrary.Net.Tor
                 // Proxy credentials stay in a torrc under DataDirectory so they are not on the process command line.
                 string configPath = Path.Combine(dataDir, "technitium.torrc");
                 StringBuilder config = new StringBuilder();
-                config.Append("DataDirectory ").Append(dataDir).Append('\n');
+                config.Append("DataDirectory ").Append(QuoteTorrcValue(dataDir)).Append('\n');
                 config.Append("ControlPort ").Append(_controlPort).Append('\n');
                 config.Append("HashedControlPassword ").Append(HashPassword(password)).Append('\n');
                 config.Append("SocksPort ").Append(_Socks5EP.ToString()).Append('\n');
@@ -308,7 +308,25 @@ namespace TechnitiumLibrary.Net.Tor
                 processInfo.UseShellExecute = false;
                 processInfo.CreateNoWindow = true;
 
-                Process process = Process.Start(processInfo);
+                Process process;
+
+                try
+                {
+                    process = Process.Start(processInfo);
+                }
+                catch
+                {
+                    TryDeleteTorrc(_configPath);
+                    _configPath = null;
+                    throw;
+                }
+
+                if (process is null)
+                {
+                    TryDeleteTorrc(_configPath);
+                    _configPath = null;
+                    throw new TorControllerException("Unable to start the Tor process.");
+                }
 
                 int retry = 1;
                 while (true)
@@ -342,6 +360,10 @@ namespace TechnitiumLibrary.Net.Tor
                             throw new TorControllerException("Server returned: " + response);
 
                         _process = process;
+
+                        // Tor has read its configuration and accepted our credentials; the torrc (proxy credentials, hashed control password) is no longer needed.
+                        TryDeleteTorrc(_configPath);
+                        _configPath = null;
                         break;
                     }
                     catch
@@ -418,6 +440,30 @@ namespace TechnitiumLibrary.Net.Tor
                 TryDeleteTorrc(_configPath);
                 _configPath = null;
             }
+        }
+
+        // torrc quoted-string syntax: wrap in double quotes and backslash-escape '\' and '"'; line breaks cannot be represented.
+        internal static string QuoteTorrcValue(string value)
+        {
+            if (value is null)
+                throw new ArgumentNullException(nameof(value));
+
+            StringBuilder quoted = new StringBuilder(value.Length + 2);
+            quoted.Append('"');
+
+            foreach (char c in value)
+            {
+                if ((c == '\r') || (c == '\n') || (c == '\0'))
+                    throw new ArgumentException("Value cannot contain line breaks or NUL characters.", nameof(value));
+
+                if ((c == '\\') || (c == '"'))
+                    quoted.Append('\\');
+
+                quoted.Append(c);
+            }
+
+            quoted.Append('"');
+            return quoted.ToString();
         }
 
         internal static void TryDeleteTorrc(string path)

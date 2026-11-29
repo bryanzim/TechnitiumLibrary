@@ -97,6 +97,24 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Theory]
+        [InlineData("C:\\Tor Browser\\data", "\"C:\\\\Tor Browser\\\\data\"")]
+        [InlineData("/opt/tor/data", "\"/opt/tor/data\"")]
+        [InlineData("/opt/\"quoted\"/data", "\"/opt/\\\"quoted\\\"/data\"")]
+        public void QuoteTorrcValueQuotesAndEscapesPaths(string value, string expected)
+        {
+            Assert.Equal(expected, TorController.QuoteTorrcValue(value));
+        }
+
+        [Theory]
+        [InlineData("/opt/tor\nControlPort 1")]
+        [InlineData("/opt/tor\rControlPort 1")]
+        [InlineData("/opt/tor\0")]
+        public void QuoteTorrcValueRejectsLineBreaks(string value)
+        {
+            Assert.Throws<ArgumentException>(() => TorController.QuoteTorrcValue(value));
+        }
+
         [Fact]
         public void TryDeleteTorrcRemovesAnExistingFile()
         {
