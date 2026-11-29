@@ -90,9 +90,16 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             if (exponentLength < 1)
                 throw new DnsClientException("DNSSEC RSA public key exponent length must be at least 1.");
 
+            // RFC 3110 §2: exponent length is at most 4096 bits (512 bytes). Keep a tighter practical cap.
+            if (exponentLength > MaxExponentBytes)
+                throw new DnsClientException("DNSSEC RSA public key exponent length exceeds the allowed maximum.");
+
             int modulusLength = _rawPublicKey.Length - exponentLength - headerLength;
-            if (modulusLength < 1)
-                throw new DnsClientException("DNSSEC RSA public key modulus length must be at least 1.");
+            if (modulusLength < MinModulusBytes)
+                throw new DnsClientException("DNSSEC RSA public key modulus is too small.");
+
+            if (modulusLength > MaxModulusBytes)
+                throw new DnsClientException("DNSSEC RSA public key modulus exceeds the allowed maximum.");
 
             _rsaPublicKey.Exponent = new byte[exponentLength];
             _rsaPublicKey.Modulus = new byte[modulusLength];
@@ -100,6 +107,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             Buffer.BlockCopy(_rawPublicKey, headerLength, _rsaPublicKey.Exponent, 0, exponentLength);
             Buffer.BlockCopy(_rawPublicKey, headerLength + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
         }
+
+        internal const int MaxExponentBytes = 512;
+        internal const int MinModulusBytes = 64;   // 512-bit floor for parsing; smaller keys are unsupported in practice
+        internal const int MaxModulusBytes = 512;  // 4096-bit
 
         #endregion
 
