@@ -186,6 +186,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                 DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
 
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, domain))
+                    continue;
+
                 if (DnsDatagram.EqualsIgnoreCaseAscii(nsecRecord.Name, domain))
                 {
                     //found proof of existence
@@ -227,6 +230,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     continue;
 
                 DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
+
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, wildcardDomain))
+                    continue;
 
                 if (DnsDatagram.EqualsIgnoreCaseAscii(nsecRecord.Name, wildcardDomain))
                 {
@@ -273,6 +279,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                 DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
 
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, nextCloserName))
+                    continue;
+
                 // A parent NSEC at a zone cut covers names below the cut, but it cannot prove them.
                 if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, nextCloserName, type))
                     continue;
@@ -288,6 +297,137 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             }
 
             return DnssecProofOfNonExistence.NoProof;
+        }
+
+        // An NSEC proves names only in its own zone. A signed NSEC uses the RRSIG signer.
+        // A secure signer wins over an extra bogus signer. With no signature, a span whose
+        // owner and next name sit in two different deeper branches is only a common parent,
+        // not one zone.
+        private static bool NsecZoneContainsName(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecord nsecRecord, DnsNSECRecordData nsec, string name)
+        {
+            if ((nsecRecord is null) || (nsec is null) || (name is null))
+                return false;
+
+            bool sawSigner = false;
+            bool sawSecureSigner = false;
+            bool secureSignerContainsName = false;
+            bool unsignedSignerExcludesName = false;
+
+            if (records is not null)
+            {
+                foreach (DnsResourceRecord record in records)
+                {
+                    if (record.Type != DnsResourceRecordType.RRSIG)
+                        continue;
+
+                    if (!DnsDatagram.EqualsIgnoreCaseAscii(record.Name, nsecRecord.Name))
+                        continue;
+
+                    if (record.RDATA is not DnsRRSIGRecordData rrsig)
+                        continue;
+
+                    if (rrsig.TypeCovered != DnsResourceRecordType.NSEC)
+                        continue;
+
+                    if (string.IsNullOrEmpty(rrsig.SignersName))
+                        continue;
+
+                    bool containsName = NameIsInZone(name, rrsig.SignersName)
+                        && NameIsInZone(nsecRecord.Name, rrsig.SignersName)
+                        && NameIsInZone(nsec._nextDomainName, rrsig.SignersName);
+
+                    if (record.DnssecStatus == DnssecStatus.Secure)
+                    {
+                        sawSecureSigner = true;
+                        if (containsName)
+                            secureSignerContainsName = true;
+                    }
+                    else if ((record.DnssecStatus == DnssecStatus.Unknown) || (record.DnssecStatus == DnssecStatus.Disabled))
+                    {
+                        sawSigner = true;
+                        if (!containsName)
+                            unsignedSignerExcludesName = true;
+                    }
+                }
+            }
+
+            if (sawSecureSigner)
+                return secureSignerContainsName;
+
+            if (sawSigner)
+                return !unsignedSignerExcludesName;
+
+            return UnsignedSpanCanProve(nsecRecord.Name, nsec._nextDomainName, name);
+        }
+
+        private static bool UnsignedSpanCanProve(string owner, string next, string name)
+        {
+            string zone = ClosestZone(owner, next);
+            if (string.IsNullOrEmpty(zone) || !NameIsInZone(name, zone))
+                return false;
+
+            if (!TryChildLabel(owner, zone, out string ownerChild) || !TryChildLabel(next, zone, out string nextChild))
+                return true;
+
+            if (DnsDatagram.EqualsIgnoreCaseAscii(ownerChild, nextChild))
+                return true;
+
+            // a.evil.com → x.victim.com shares only "com". Both names are below that parent, so
+            // the span is not an NSEC from one zone.
+            if (HasLabelBelowChild(owner, zone, ownerChild) && HasLabelBelowChild(next, zone, nextChild))
+                return false;
+
+            return true;
+        }
+
+        private static bool TryChildLabel(string name, string zone, out string child)
+        {
+            child = null;
+
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(zone) || DnsDatagram.EqualsIgnoreCaseAscii(name, zone))
+                return false;
+
+            string suffix = "." + zone;
+            if (!DnsDatagram.EndsWithIgnoreCaseAscii(name, suffix))
+                return false;
+
+            string head = name.Substring(0, name.Length - suffix.Length);
+            int dot = head.LastIndexOf('.');
+            child = dot < 0 ? head : head.Substring(dot + 1);
+            return child.Length > 0;
+        }
+
+        private static bool HasLabelBelowChild(string name, string zone, string child)
+        {
+            return DnsDatagram.IsNameUnder(name, child + "." + zone);
+        }
+
+        private static string ClosestZone(string owner, string next)
+        {
+            string zone = owner ?? "";
+
+            while (true)
+            {
+                if (NameIsInZone(next, zone))
+                    return zone;
+
+                int dot = zone.IndexOf('.');
+                if (dot < 0)
+                    return "";
+
+                zone = zone.Substring(dot + 1);
+            }
+        }
+
+        private static bool NameIsInZone(string name, string zone)
+        {
+            if (name is null)
+                return false;
+
+            if (string.IsNullOrEmpty(zone))
+                return true;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(name, zone) || DnsDatagram.IsNameUnder(name, zone);
         }
 
         private static bool AncestorDelegationCoversChildName(DnsNSECRecordData nsec, string nsecOwner, string name, DnsResourceRecordType type)

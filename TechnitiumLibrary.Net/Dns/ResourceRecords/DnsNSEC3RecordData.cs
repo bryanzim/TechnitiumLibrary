@@ -224,6 +224,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         continue;
 
                     string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                    if (!NameIsInZone(domain, nsec3ZoneName))
+                        continue;
+
                     string hashedClosestEncloser = await HashNsec3NameAsync(nsec3, closestEncloser);
                     if (hashedClosestEncloser is null)
                         return DnssecProofOfNonExistence.TooManyNsec3HashOperations;
@@ -281,6 +284,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     continue;
 
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                if (!NameIsInZone(domain, nsec3ZoneName))
+                    continue;
 
                 if ((closestEncloserZoneName is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(nsec3ZoneName, closestEncloserZoneName))
                     continue;
@@ -347,6 +352,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     continue;
 
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                if (!NameIsInZone(domain, nsec3ZoneName))
+                    continue;
 
                 if ((closestEncloserZoneName is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(nsec3ZoneName, closestEncloserZoneName))
                     continue;
@@ -448,6 +455,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return domain;
 
             return domain.Substring(0, i);
+        }
+
+        private static bool NameIsInZone(string name, string zone)
+        {
+            if (name is null)
+                return false;
+
+            if (string.IsNullOrEmpty(zone))
+                return true;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(name, zone) || DnsDatagram.IsNameUnder(name, zone);
         }
 
         private static string GetHashedOwnerNameZoneNameFrom(string domain)
