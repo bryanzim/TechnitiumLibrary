@@ -272,9 +272,10 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
 
-            string[] tmp = response.Substring(4).Split(spaceSeparator);
+            if (!TryParseStatResponse(response, out int totalMessages, out long totalSize))
+                throw new Pop3Exception("Invalid STAT response.");
 
-            return new Pop3Stats() { TotalMessages = Convert.ToInt32(tmp[0]), TotalSize = Convert.ToInt32(tmp[1]) };
+            return new Pop3Stats() { TotalMessages = totalMessages, TotalSize = totalSize > int.MaxValue ? int.MaxValue : (int)totalSize };
         }
 
         public Pop3MessageInfo[] LIST()
@@ -381,12 +382,56 @@ namespace TechnitiumLibrary.Net.Mail
                 if (info.Count >= maxEntries)
                     throw new Pop3Exception("POP3 list exceeds the allowed maximum.");
 
-                string[] tmp2 = tmp.Split(spaceSeparator);
+                if (!TryParseListEntry(tmp, out int messageNumber, out long messageSize))
+                    throw new Pop3Exception("Invalid LIST response entry.");
 
-                info.Add(new Pop3MessageInfo() { MessageNumber = Convert.ToInt32(tmp2[0]), MessageSize = Convert.ToInt32(tmp2[1]) });
+                info.Add(new Pop3MessageInfo() { MessageNumber = messageNumber, MessageSize = messageSize > int.MaxValue ? int.MaxValue : (int)messageSize });
             }
 
             return info.ToArray();
+        }
+
+        internal static bool TryParseStatResponse(string response, out int totalMessages, out long totalSize)
+        {
+            totalMessages = 0;
+            totalSize = 0;
+
+            if (!IsPop3Ok(response) || (response.Length < 4))
+                return false;
+
+            string payload = (response.Length == 3) ? string.Empty : response.Substring(4).Trim();
+            string[] parts = payload.Split(spaceSeparator, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+                return false;
+
+            if (!int.TryParse(parts[0], out totalMessages) || (totalMessages < 0))
+                return false;
+
+            if (!long.TryParse(parts[1], out totalSize) || (totalSize < 0))
+                return false;
+
+            return true;
+        }
+
+        internal static bool TryParseListEntry(string line, out int messageNumber, out long messageSize)
+        {
+            messageNumber = 0;
+            messageSize = 0;
+
+            if (string.IsNullOrWhiteSpace(line))
+                return false;
+
+            string[] parts = line.Split(spaceSeparator, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2)
+                return false;
+
+            if (!int.TryParse(parts[0], out messageNumber) || (messageNumber < 1))
+                return false;
+
+            if (!long.TryParse(parts[1], out messageSize) || (messageSize < 0))
+                return false;
+
+            return true;
         }
 
         internal static byte[] ReadPop3MessageBody(TextReader reader, int maxLength)
@@ -483,7 +528,28 @@ namespace TechnitiumLibrary.Net.Mail
             if (end < 0)
                 return null;
 
-            return banner.Substring(start, end - start + 1);
+            string timestamp = banner.Substring(start, end - start + 1);
+            return IsValidApopTimestamp(timestamp) ? timestamp : null;
+        }
+
+        // RFC 1939: msg-id = "<" addr-spec ">"; keep it free of whitespace and control bytes.
+        internal static bool IsValidApopTimestamp(string timestamp)
+        {
+            if ((timestamp is null) || (timestamp.Length < 3) || (timestamp[0] != '<') || (timestamp[timestamp.Length - 1] != '>'))
+                return false;
+
+            bool sawAt = false;
+            for (int i = 1; i < timestamp.Length - 1; i++)
+            {
+                char c = timestamp[i];
+                if ((c <= 0x20) || (c == '<') || (c == '>') || (c > 0x7E))
+                    return false;
+
+                if (c == '@')
+                    sawAt = true;
+            }
+
+            return sawAt;
         }
 
         internal static bool IsPop3Ok(string response)
