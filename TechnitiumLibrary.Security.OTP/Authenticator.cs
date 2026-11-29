@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Threading;
 
 namespace TechnitiumLibrary.Security.OTP
 {
@@ -42,13 +43,17 @@ namespace TechnitiumLibrary.Security.OTP
 
         #region constructor
 
-        public Authenticator(AuthenticatorKeyUri keyUri)
+        public Authenticator(AuthenticatorKeyUri keyUri, long lastAcceptedStep = -1)
         {
             if (!keyUri.Type.Equals("totp", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException($"The authenticator key URI type '{keyUri.Type}' is not supported.");
 
+            if (lastAcceptedStep < -1)
+                throw new ArgumentOutOfRangeException(nameof(lastAcceptedStep));
+
             _keyUri = keyUri;
             _key = Base32.FromBase32String(_keyUri.Secret);
+            _lastAcceptedStep = lastAcceptedStep;
         }
 
         #endregion
@@ -207,11 +212,25 @@ namespace TechnitiumLibrary.Security.OTP
 
         bool AcceptStep(long step)
         {
-            if (step <= _lastAcceptedStep)
-                return false;
+            while (true)
+            {
+                long current = Interlocked.Read(ref _lastAcceptedStep);
+                if (step <= current)
+                    return false;
 
-            _lastAcceptedStep = step;
-            return true;
+                if (Interlocked.CompareExchange(ref _lastAcceptedStep, step, current) == current)
+                    return true;
+            }
+        }
+
+        public void SeedLastAcceptedStep(long step)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (step < -1)
+                throw new ArgumentOutOfRangeException(nameof(step));
+
+            Interlocked.Exchange(ref _lastAcceptedStep, step);
         }
 
         static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
