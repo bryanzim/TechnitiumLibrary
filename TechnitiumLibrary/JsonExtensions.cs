@@ -355,7 +355,7 @@ namespace TechnitiumLibrary
                     return defaultValue;
 
                 // Reject numeric and comma-combined values that Enum.Parse would otherwise accept.
-                if (ContainsDigitOrComma(text))
+                if (IsNumericOrCombinedEnumText(text))
                     throw new FormatException("JSON property '" + propertyName + "' is not a valid " + typeof(T).Name + " value.");
 
                 if (!Enum.TryParse(text, true, out T parsed) || !Enum.IsDefined(typeof(T), parsed))
@@ -367,16 +367,18 @@ namespace TechnitiumLibrary
             return defaultValue;
         }
 
-        static bool ContainsDigitOrComma(string text)
+        // Enum names may legitimately contain digits (Tls13, Http2); only a leading digit or sign (numeric form) or any comma (flag combination) is rejected.
+        static bool IsNumericOrCombinedEnumText(string text)
         {
-            for (int i = 0; i < text.Length; i++)
-            {
-                char c = text[i];
-                if ((c == ',') || char.IsDigit(c))
-                    return true;
-            }
+            string trimmed = text.Trim();
+            if (trimmed.Length == 0)
+                return false;
 
-            return false;
+            if (text.Contains(','))
+                return true;
+
+            char first = trimmed[0];
+            return char.IsDigit(first) || (first == '+') || (first == '-');
         }
 
         public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T>? values)

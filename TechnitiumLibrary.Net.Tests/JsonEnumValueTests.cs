@@ -7,10 +7,12 @@ namespace TechnitiumLibrary.Net.Tests
 {
     public sealed class JsonEnumValueTests
     {
-        enum Sample
+        public enum Sample
         {
             Alpha = 1,
-            Beta = 2
+            Beta = 2,
+            Tls13 = 3,
+            Http2Only = 4
         }
 
         [Fact]
@@ -38,6 +40,35 @@ namespace TechnitiumLibrary.Net.Tests
             using (JsonDocument unknown = JsonDocument.Parse("{\"x\":\"Gamma\"}"))
             {
                 Assert.Throws<FormatException>(() => unknown.RootElement.GetPropertyEnumValue("x", Sample.Alpha));
+            }
+        }
+
+        [Theory]
+        [InlineData("Tls13", Sample.Tls13)]
+        [InlineData("tls13", Sample.Tls13)]
+        [InlineData("Http2Only", Sample.Http2Only)]
+        [InlineData("  Beta  ", Sample.Beta)]
+        public void NamesContainingDigitsAreAccepted(string text, Sample expected)
+        {
+            using (JsonDocument document = JsonDocument.Parse("{\"x\":\"" + text + "\"}"))
+            {
+                Assert.Equal(expected, document.RootElement.GetPropertyEnumValue("x", Sample.Alpha));
+            }
+        }
+
+        [Theory]
+        [InlineData("3")]
+        [InlineData("+3")]
+        [InlineData("-1")]
+        [InlineData(" 3")]
+        [InlineData("Tls13,Beta")]
+        [InlineData("Beta,")]
+        [InlineData("Tls14")]
+        public void NumericSignedCommaAndUndefinedTextIsRejected(string text)
+        {
+            using (JsonDocument document = JsonDocument.Parse("{\"x\":\"" + text + "\"}"))
+            {
+                Assert.Throws<FormatException>(() => document.RootElement.GetPropertyEnumValue("x", Sample.Alpha));
             }
         }
     }
