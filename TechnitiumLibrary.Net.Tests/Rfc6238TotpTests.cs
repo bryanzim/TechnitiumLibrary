@@ -51,10 +51,13 @@ namespace TechnitiumLibrary.Net.Tests
 
             Authenticator authenticator = Create(6);
             string current = authenticator.GetTOTP();
+#pragma warning disable CS0618 // IsTOTPValid is obsolete; still exercised for compatibility.
             Assert.True(authenticator.IsTOTPValid(current));
+            Assert.False(authenticator.IsTOTPValid(current)); // consumes the step like TryValidateTOTP
 
             string farFuture = authenticator.GetTOTP(DateTime.UtcNow.AddSeconds(authenticator.KeyUri.Period * 10));
             Assert.False(authenticator.IsTOTPValid(farFuture, 255));
+#pragma warning restore CS0618
         }
 
         [Fact]

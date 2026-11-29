@@ -156,10 +156,10 @@ namespace TechnitiumLibrary.Security.OTP
         // Default fudge is one period on each side. Cap at MaxTotpFudge so callers cannot open a multi-minute window.
         public const byte MaxTotpFudge = 2;
 
+        [Obsolete("Use TryValidateTOTP, which consumes the matched step to prevent replay.")]
         public bool IsTOTPValid(string totp, byte fudge = 1)
         {
-            // Compatibility path: does not consume the step. Prefer TryValidateTOTP for replay protection.
-            return TryMatchTotp(totp, out _, fudge);
+            return TryValidateTOTP(totp, out _, fudge);
         }
 
         // RFC 6238 §5.2: a successful step must not be accepted again.
