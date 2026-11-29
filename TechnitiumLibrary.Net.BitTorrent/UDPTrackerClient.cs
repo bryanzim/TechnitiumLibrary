@@ -351,11 +351,11 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                         Buffer.BlockCopy(announceResponse, 12, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _leachers = BitConverter.ToInt32(buffer, 0);
+                        _leachers = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
 
                         Buffer.BlockCopy(announceResponse, 16, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _seeders = BitConverter.ToInt32(buffer, 0);
+                        _seeders = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
 
                         _peers.Clear();
 

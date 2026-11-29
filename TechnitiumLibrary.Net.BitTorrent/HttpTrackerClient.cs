@@ -274,12 +274,12 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                             case "complete":
                                 if (item.Value.Type == BencodingType.Integer)
-                                    _seeders = Convert.ToInt32(item.Value.Value);
+                                    _seeders = ClampTrackerCount(item.Value.ValueInteger);
                                 break;
 
                             case "incomplete":
                                 if (item.Value.Type == BencodingType.Integer)
-                                    _leachers = Convert.ToInt32(item.Value.Value);
+                                    _leachers = ClampTrackerCount(item.Value.ValueInteger);
                                 break;
                         }
                     }

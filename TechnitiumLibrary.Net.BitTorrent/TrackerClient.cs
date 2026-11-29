@@ -137,6 +137,17 @@ namespace TechnitiumLibrary.Net.BitTorrent
             return (int)interval;
         }
 
+        internal static int ClampTrackerCount(long value)
+        {
+            if (value < 0)
+                return 0;
+
+            if (value > int.MaxValue)
+                return int.MaxValue;
+
+            return (int)value;
+        }
+
         #endregion
 
         #region private

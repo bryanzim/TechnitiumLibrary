@@ -253,6 +253,17 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void SwarmCountsAreClampedToANonNegativeInt()
+        {
+            Assert.Equal(0, TrackerClient.ClampTrackerCount(-1));
+            Assert.Equal(0, TrackerClient.ClampTrackerCount(long.MinValue));
+            Assert.Equal(4, TrackerClient.ClampTrackerCount(4));
+            Assert.Equal(int.MaxValue, TrackerClient.ClampTrackerCount(int.MaxValue));
+            Assert.Equal(int.MaxValue, TrackerClient.ClampTrackerCount((long)int.MaxValue + 1));
+            Assert.Equal(int.MaxValue, TrackerClient.ClampTrackerCount(long.MaxValue));
+        }
+
+        [Fact]
         public void AnnounceBufferCoversNumWantAndStaysBounded()
         {
             Assert.Equal(1024, UdpTrackerClient.GetAnnounceResponseBufferSize(0));

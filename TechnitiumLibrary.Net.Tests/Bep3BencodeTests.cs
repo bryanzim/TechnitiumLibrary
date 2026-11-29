@@ -14,6 +14,10 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(0, Bencoding.Decode(Encoding.ASCII.GetBytes("i0e")).ValueInteger);
             Assert.Equal(3, Bencoding.Decode(Encoding.ASCII.GetBytes("i3e")).ValueInteger);
             Assert.Equal(-3, Bencoding.Decode(Encoding.ASCII.GetBytes("i-3e")).ValueInteger);
+            Assert.Equal(long.MaxValue, Bencoding.Decode(Encoding.ASCII.GetBytes("i9223372036854775807e")).ValueInteger);
+            Assert.Equal(long.MinValue, Bencoding.Decode(Encoding.ASCII.GetBytes("i-9223372036854775808e")).ValueInteger);
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("i9223372036854775808e")));
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("i-9223372036854775809e")));
             Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("i03e")));
             Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("i-0e")));
             Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("i+1e")));
@@ -37,6 +41,12 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Equal("spam", new Bencoding(BencodingType.String, "spam").ValueString);
             Assert.Equal(3, new Bencoding(BencodingType.Integer, 3).ValueInteger);
+
+            using (MemoryStream encoded = new MemoryStream())
+            {
+                new Bencoding(BencodingType.Integer, long.MinValue).Encode(encoded);
+                Assert.Equal(long.MinValue, Bencoding.Decode(encoded.ToArray()).ValueInteger);
+            }
         }
 
         [Fact]

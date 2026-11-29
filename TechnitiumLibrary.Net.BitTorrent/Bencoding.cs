@@ -107,24 +107,39 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 return 0;
             }
 
-            long value = 0;
+            ulong magnitude = 0;
 
             while (b != 'e')
             {
                 if ((b < '0') || (b > '9'))
                     throw new FormatException("Invalid bencoded integer.");
 
-                checked
-                {
-                    value = (value * 10) + (b - '0');
-                }
+                ulong digit = (ulong)(b - '0');
+                if (magnitude > ((ulong.MaxValue - digit) / 10))
+                    throw new FormatException("Invalid bencoded integer.");
+
+                magnitude = (magnitude * 10) + digit;
 
                 b = s.ReadByte();
                 if (b < 0)
                     throw new EndOfStreamException();
             }
 
-            return negative ? -value : value;
+            if (negative)
+            {
+                if (magnitude > ((ulong)long.MaxValue + 1UL))
+                    throw new FormatException("Invalid bencoded integer.");
+
+                if (magnitude == ((ulong)long.MaxValue + 1UL))
+                    return long.MinValue;
+
+                return -(long)magnitude;
+            }
+
+            if (magnitude > (ulong)long.MaxValue)
+                throw new FormatException("Invalid bencoded integer.");
+
+            return (long)magnitude;
         }
 
         private static void EncodeString(byte[] value, Stream s)
