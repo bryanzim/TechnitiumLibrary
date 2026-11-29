@@ -133,9 +133,18 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             try
             {
-                while (true)
+                while (!_disposed)
                 {
-                    Socket socket = await _listener.AcceptAsync();
+                    Socket socket;
+
+                    try
+                    {
+                        socket = await _listener.AcceptAsync();
+                    }
+                    catch (Exception ex) when (SocksProxyServer.ShouldContinueAcceptLoop(ex, _disposed))
+                    {
+                        continue;
+                    }
 
                     ProxyServerSession session = new ProxyServerSession(this, socket, _connectionManager, _method);
 

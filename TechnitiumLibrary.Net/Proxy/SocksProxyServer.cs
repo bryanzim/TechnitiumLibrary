@@ -114,9 +114,18 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             try
             {
-                while (true)
+                while (!_disposed)
                 {
-                    Socket socket = await _listener.AcceptAsync();
+                    Socket socket;
+
+                    try
+                    {
+                        socket = await _listener.AcceptAsync();
+                    }
+                    catch (Exception ex) when (ShouldContinueAcceptLoop(ex, _disposed))
+                    {
+                        continue;
+                    }
 
                     ProxyServerSession session = new ProxyServerSession(socket, _connectionManager, _authenticationManager);
 
@@ -133,6 +142,14 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 Dispose();
             }
+        }
+
+        internal static bool ShouldContinueAcceptLoop(Exception ex, bool disposed)
+        {
+            if (disposed || (ex is ObjectDisposedException))
+                return false;
+
+            return ex is SocketException;
         }
 
         #endregion
