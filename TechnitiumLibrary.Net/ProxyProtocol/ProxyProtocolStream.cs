@@ -148,23 +148,30 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 switch (proxy._protocolVersion)
                 {
                     case 1:
-                        for (int i = 0; i < proxy._length - 1; i++)
                         {
-                            if (
-                                (proxy._buffer[i] == '\r') &&
-                                (proxy._buffer[i + 1] == '\n')
-                               )
+                            bool foundCrlf = false;
+                            for (int i = 0; i < proxy._length - 1; i++)
                             {
-                                // PROXY v1 line is capped at 107 bytes including CRLF (RFC 7239-era HAProxy limit).
-                                if (i + 2 > 107)
-                                    throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
+                                if (
+                                    (proxy._buffer[i] == '\r') &&
+                                    (proxy._buffer[i + 1] == '\n')
+                                   )
+                                {
+                                    // PROXY v1 line is capped at 107 bytes including CRLF (RFC 7239-era HAProxy limit).
+                                    if (i + 2 > 107)
+                                        throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
 
-                                proxy.ParseVersion1(Encoding.ASCII.GetString(proxy._buffer, 0, i));
-                                proxy._offset = i + 2;
-                                proxy._dataOffset = proxy._offset;
+                                    proxy.ParseVersion1(Encoding.ASCII.GetString(proxy._buffer, 0, i));
+                                    proxy._offset = i + 2;
+                                    proxy._dataOffset = proxy._offset;
 
-                                return proxy;
+                                    return proxy;
+                                }
                             }
+
+                            // Fail before buffering past the 107-byte v1 ceiling when CRLF never arrives.
+                            if (!foundCrlf && (proxy._length >= 107))
+                                throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
                         }
                         break;
 

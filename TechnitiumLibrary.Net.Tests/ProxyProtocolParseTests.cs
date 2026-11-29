@@ -50,5 +50,13 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Equal(2048, ProxyProtocolStream.MaxHeaderBufferLength);
         }
+
+        [Fact]
+        public async Task Version1RejectsLinesWithoutCrlfPast107Bytes()
+        {
+            byte[] header = System.Text.Encoding.ASCII.GetBytes("PROXY TCP4 192.0.2.1 198.51.100.2 56324 443 " + new string('A', 80));
+            Assert.True(header.Length >= 107);
+            await Assert.ThrowsAsync<InvalidDataException>(() => ProxyProtocolStream.CreateAsServerAsync(new MemoryStream(header)));
+        }
     }
 }
