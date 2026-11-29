@@ -39,6 +39,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         EndPoint? _tunnelRemoteEP;
         IPEndPoint? _pinnedRemotePeer;
+        volatile bool _sentOutbound;
 
         #endregion
 
@@ -117,6 +118,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (!TryPinTunnelRemote(result.RemoteEndPoint))
                         continue;
 
+                    _sentOutbound = true;
                     await _proxyUdpHandler.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
                 }
             }
@@ -177,6 +179,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (!TryPinTunnelRemote(result.RemoteEndPoint))
                         continue;
 
+                    _sentOutbound = true;
                     await _remoteSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
                 }
             }
@@ -245,6 +248,7 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         // Domain remotes pin the first IP:port peer so an Internet host cannot inject by matching port alone.
+        // The pin is only taken after a datagram has been sent out, so an unsolicited datagram cannot claim it first.
         bool MatchesRemotePeer(EndPoint actual)
         {
             if (actual is null)
@@ -255,17 +259,10 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (actual is not IPEndPoint actualIp)
                     return false;
 
-                if ((domain.Port != 0) && (domain.Port != actualIp.Port))
-                    return false;
-
                 IPEndPoint? pinned = _pinnedRemotePeer;
-                if (pinned is null)
-                {
-                    _pinnedRemotePeer = new IPEndPoint(actualIp.Address, actualIp.Port);
-                    return true;
-                }
-
-                return IsExpectedRemote(pinned, actualIp);
+                bool matched = TryPinDomainRemotePeer(ref pinned, domain, actualIp, _sentOutbound);
+                _pinnedRemotePeer = pinned;
+                return matched;
             }
 
             return IsExpectedRemote(_remoteEP, actual);
@@ -286,8 +283,8 @@ namespace TechnitiumLibrary.Net.Proxy
             return expected.Equals(actual);
         }
 
-        // Test helper: first matching port pins; later peers must match the pinned IP:port.
-        internal static bool TryPinDomainRemotePeer(ref IPEndPoint? pinned, DomainEndPoint expected, IPEndPoint actual)
+        // The first matching-port peer pins once outbound traffic has been sent; later peers must match the pinned IP:port.
+        internal static bool TryPinDomainRemotePeer(ref IPEndPoint? pinned, DomainEndPoint expected, IPEndPoint actual, bool outboundSent = true)
         {
             if ((expected is null) || (actual is null))
                 return false;
@@ -297,6 +294,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
             if (pinned is null)
             {
+                if (!outboundSent)
+                    return false;
+
                 pinned = new IPEndPoint(actual.Address, actual.Port);
                 return true;
             }
