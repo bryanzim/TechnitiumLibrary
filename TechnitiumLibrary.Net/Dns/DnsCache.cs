@@ -189,6 +189,29 @@ namespace TechnitiumLibrary.Net.Dns
             return sawSoaOrDenial;
         }
 
+        private static bool AreAnswersAuthentic(IReadOnlyList<DnsResourceRecord> answers)
+        {
+            // AD is set only when every non-RRSIG answer is Secure.
+            // An empty answer section leaves AD clear. RRSIG status does not affect AD.
+            if ((answers is null) || (answers.Count == 0))
+                return false;
+
+            bool sawNonRrsig = false;
+
+            foreach (DnsResourceRecord answer in answers)
+            {
+                if (answer.Type == DnsResourceRecordType.RRSIG)
+                    continue;
+
+                if (answer.DnssecStatus != DnssecStatus.Secure)
+                    return false;
+
+                sawNonRrsig = true;
+            }
+
+            return sawNonRrsig;
+        }
+
         private void InternalCacheRecords(IReadOnlyList<DnsResourceRecord> resourceRecords, NetworkAddress eDnsClientSubnet, DnsDatagramMetadata responseMetadata)
         {
             foreach (DnsResourceRecord resourceRecord in resourceRecords)
@@ -529,7 +552,7 @@ namespace TechnitiumLibrary.Net.Dns
                             break;
                     }
 
-                    return Task.FromResult(new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, request.RecursionDesired, true, answers[0].DnssecStatus == DnssecStatus.Secure, request.CheckingDisabled, DnsResponseCode.NoError, request.Question, answers, authority, additional));
+                    return Task.FromResult(new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, request.RecursionDesired, true, AreAnswersAuthentic(answers), request.CheckingDisabled, DnsResponseCode.NoError, request.Question, answers, authority, additional));
                 }
             }
 
