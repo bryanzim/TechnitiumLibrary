@@ -533,35 +533,35 @@ namespace TechnitiumLibrary.Net.Dns
                         //find ip address of authoritative name server from additional records
                         foreach (DnsResourceRecord rr in response.Additional)
                         {
-                            if (DnsDatagram.EqualsIgnoreCaseAscii(nsRecord.NameServer, rr.Name))
+                            if (!IsUsableReferralGlue(rr, nsRecord.NameServer, authorityRecord.Name))
+                                continue;
+
+                            switch (rr.Type)
                             {
-                                switch (rr.Type)
-                                {
-                                    case DnsResourceRecordType.A:
-                                        {
-                                            IPEndPoint endPoint = new IPEndPoint(((DnsARecordData)rr.RDATA).Address, 53);
+                                case DnsResourceRecordType.A:
+                                    {
+                                        IPEndPoint endPoint = new IPEndPoint(((DnsARecordData)rr.RDATA).Address, 53);
 
-                                            if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
-                                                continue;
+                                        if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
+                                            continue;
 
-                                            nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
-                                            ipv4GlueFound = true;
-                                        }
-                                        break;
+                                        nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
+                                        ipv4GlueFound = true;
+                                    }
+                                    break;
 
-                                    case DnsResourceRecordType.AAAA:
-                                        if (ipv6Mode != IPv6Mode.Disabled)
-                                        {
-                                            IPEndPoint endPoint = new IPEndPoint(((DnsAAAARecordData)rr.RDATA).Address, 53);
+                                case DnsResourceRecordType.AAAA:
+                                    if (ipv6Mode != IPv6Mode.Disabled)
+                                    {
+                                        IPEndPoint endPoint = new IPEndPoint(((DnsAAAARecordData)rr.RDATA).Address, 53);
 
-                                            if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
-                                                continue;
+                                        if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
+                                            continue;
 
-                                            nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
-                                            ipv6GlueFound = true;
-                                        }
-                                        break;
-                                }
+                                        nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
+                                        ipv6GlueFound = true;
+                                    }
+                                    break;
                             }
                         }
 
@@ -580,6 +580,28 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             return nameServers;
+        }
+
+        // Glue is only followed when it names the NS host, sits in the NS owner's bailiwick,
+        // and was not marked Bogus by DNSSEC validation.
+        internal static bool IsUsableReferralGlue(DnsResourceRecord glue, string nameServerHost, string nsOwnerName)
+        {
+            if ((glue is null) || (nameServerHost is null) || (nsOwnerName is null))
+                return false;
+
+            if ((glue.Type != DnsResourceRecordType.A) && (glue.Type != DnsResourceRecordType.AAAA))
+                return false;
+
+            if (glue.DnssecStatus == DnssecStatus.Bogus)
+                return false;
+
+            if (!DnsDatagram.EqualsIgnoreCaseAscii(nameServerHost, glue.Name))
+                return false;
+
+            if (nsOwnerName.Length == 0)
+                return true; //root delegation may place glue anywhere under the root
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(glue.Name, nsOwnerName) || DnsDatagram.IsNameUnder(glue.Name, nsOwnerName);
         }
 
         #endregion
