@@ -1,4 +1,4 @@
-/*
+﻿/*
 Technitium Library
 Copyright (C) 2020  Shreyas Zare (shreyas@technitium.com)
 
@@ -40,6 +40,9 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                                                 "MX:3\r\n\r\n");
 
         readonly static HttpClient _httpClient = new HttpClient(CreateHandler());
+
+        internal const int MaxResponseLength = 2 * 1024 * 1024;
+
         readonly IPAddress _deviceIP;
         readonly IPAddress _localIP;
         readonly Uri _controlUrlWanIP;
@@ -689,6 +692,26 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         { get { return _localIP; } }
 
         #endregion
+
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
+        {
+            if (maxLength < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > maxLength)
+                    throw new InternetGatewayDeviceException("UPnP response exceeds the allowed maximum.");
+
+                destination.Write(buffer, 0, read);
+            }
+        }
+
         static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction)
         {
             using (HttpRequestMessage request = new HttpRequestMessage(method, uri))
@@ -712,7 +735,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                         {
                             using (MemoryStream copy = new MemoryStream())
                             {
-                                stream.CopyTo(copy);
+                                CopyResponseBody(stream, copy, MaxResponseLength);
                                 return new UpnpResponse((int)response.StatusCode, response.ReasonPhrase ?? "", copy.ToArray());
                             }
                         }
