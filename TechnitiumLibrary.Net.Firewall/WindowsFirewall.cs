@@ -218,13 +218,12 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static void RemovePort(Protocol protocol, int port)
         {
-            string portText = port.ToString();
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
             List<INetFwRule> removeRules = new List<INetFwRule>(2);
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && LocalPortsInclude(rule.LocalPorts, portText))
+                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsInclude(rule.LocalPorts, port))
                     removeRules.Add(rule);
             }
 
@@ -251,26 +250,11 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static bool PortExists(Protocol protocol, int port)
         {
-            string portText = port.ToString();
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && LocalPortsInclude(rule.LocalPorts, portText))
-                    return true;
-            }
-
-            return false;
-        }
-
-        static bool LocalPortsInclude(string? localPorts, string portText)
-        {
-            if (string.IsNullOrEmpty(localPorts))
-                return false;
-
-            foreach (string part in localPorts.Split(','))
-            {
-                if (part.Trim().Equals(portText, StringComparison.Ordinal))
+                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsInclude(rule.LocalPorts, port))
                     return true;
             }
 

@@ -42,5 +42,17 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(privateProfile, FirewallRuleSelection.Policy2AllProfiles & privateProfile);
             Assert.Equal(publicProfile, FirewallRuleSelection.Policy2AllProfiles & publicProfile);
         }
+
+        [Fact]
+        public void LocalPortsIncludeRangesAndWildcard()
+        {
+            Assert.True(FirewallRuleSelection.LocalPortsInclude("80-90", 80));
+            Assert.True(FirewallRuleSelection.LocalPortsInclude("80-90", 90));
+            Assert.False(FirewallRuleSelection.LocalPortsInclude("80-90", 79));
+            Assert.True(FirewallRuleSelection.LocalPortsInclude("*", 80));
+            Assert.True(FirewallRuleSelection.LocalPortsInclude("443", 443));
+            Assert.False(FirewallRuleSelection.LocalPortsInclude("443", 80));
+            Assert.True(FirewallRuleSelection.LocalPortsInclude("80, 443, 8080-8081", 8081));
+        }
     }
 }
