@@ -188,19 +188,25 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (s.CanSeek && (stringLength > (s.Length - s.Position)))
                 throw new EndOfStreamException();
 
-            byte[] buffer = new byte[stringLength];
-            int offset = 0;
-
-            while (offset < buffer.Length)
+            // Grow only as bytes arrive so a large declared length cannot pin MaxStringLength on a stall.
+            using (MemoryStream copy = new MemoryStream(Math.Min(stringLength, 8192)))
             {
-                int bytesRead = s.Read(buffer, offset, buffer.Length - offset);
-                if (bytesRead < 1)
-                    throw new EndOfStreamException();
+                byte[] chunk = new byte[Math.Min(8192, Math.Max(stringLength, 1))];
+                int remaining = stringLength;
 
-                offset += bytesRead;
+                while (remaining > 0)
+                {
+                    int toRead = Math.Min(chunk.Length, remaining);
+                    int bytesRead = s.Read(chunk, 0, toRead);
+                    if (bytesRead < 1)
+                        throw new EndOfStreamException();
+
+                    copy.Write(chunk, 0, bytesRead);
+                    remaining -= bytesRead;
+                }
+
+                return copy.ToArray();
             }
-
-            return buffer;
         }
 
         private static void EncodeList(List<Bencoding> list, Stream s)
