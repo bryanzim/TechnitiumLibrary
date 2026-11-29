@@ -36,6 +36,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly Socket _remoteSocket;
         readonly EndPoint _remoteEP;
+        readonly string _sslTargetHost;
         readonly bool _enableSsl;
         readonly bool _ignoreCertificateErrors;
 
@@ -47,10 +48,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region constructor
 
-        public TunnelProxy(Socket remoteSocket, EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors)
+        public TunnelProxy(Socket remoteSocket, EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost = null)
         {
             _remoteSocket = remoteSocket;
             _remoteEP = remoteEP;
+            _sslTargetHost = string.IsNullOrWhiteSpace(sslTargetHost) ? remoteEP.GetAddress() : sslTargetHost.Trim().TrimEnd('.');
             _enableSsl = enableSsl;
             _ignoreCertificateErrors = ignoreCertificateErrors;
 
@@ -128,7 +130,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region static
 
-        public static async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, CancellationToken cancellationToken = default)
+        public static Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, CancellationToken cancellationToken = default)
+        {
+            return CreateTunnelProxyAsync(remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost: null, cancellationToken);
+        }
+
+        public static async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, CancellationToken cancellationToken = default)
         {
             IPEndPoint ep = await remoteEP.GetIPEndPointAsync(cancellationToken: cancellationToken);
 
@@ -140,7 +147,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 socket.NoDelay = true;
 
-                return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors);
+                return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost);
             }
             catch
             {
@@ -184,7 +191,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
                     {
-                        return sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _remoteEP.GetAddress() }, cancellationToken1);
+                        return sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _sslTargetHost }, cancellationToken1);
                     }, TUNNEL_WAIT_TIMEOUT);
 
                     remoteStream = sslStream;
@@ -207,6 +214,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public EndPoint RemoteEndPoint
         { get { return _remoteEP; } }
+
+        internal string SslTargetHost
+        { get { return _sslTargetHost; } }
 
         public IPEndPoint TunnelEndPoint
         { get { return _tunnelEP; } }

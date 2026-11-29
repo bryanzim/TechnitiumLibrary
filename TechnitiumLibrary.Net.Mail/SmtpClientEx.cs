@@ -126,8 +126,9 @@ namespace TechnitiumLibrary.Net.Mail
 
                 bool currentTunnel = IsCurrentSmtpTunnel(smtpClient, sender);
 
-                // IP-connect sets SmtpClient.Host to the address string, which triggers NameMismatch; allow it when the cert names _smtpTargetHost.
-                bool allowNameMismatch = currentTunnel || IPAddress.TryParse(smtpClient.Host, out _);
+                // IP-connect sets SmtpClient.Host (base) to the address string, which triggers NameMismatch; allow it when the cert names _smtpTargetHost.
+                // Do not use the hidden Host property (_host relay name); that is often a hostname even on IP connects.
+                bool allowNameMismatch = currentTunnel || IPAddress.TryParse(((SmtpClient)smtpClient).Host, out _);
                 if (AcceptSmtpCertificate(sslPolicyErrors, allowNameMismatch, smtpClient._smtpTargetHost, certificate))
                     return true;
 
@@ -607,9 +608,9 @@ namespace TechnitiumLibrary.Net.Mail
                 }
 
                 if (proxy == null)
-                    _tunnelProxy = await TunnelProxy.CreateTunnelProxyAsync(remoteEP, useSsl, ignoreCertificateErrors);
+                    _tunnelProxy = await TunnelProxy.CreateTunnelProxyAsync(remoteEP, useSsl, ignoreCertificateErrors, _smtpTargetHost);
                 else
-                    _tunnelProxy = await proxy.CreateTunnelProxyAsync(remoteEP, useSsl, ignoreCertificateErrors);
+                    _tunnelProxy = await proxy.CreateTunnelProxyAsync(remoteEP, useSsl, ignoreCertificateErrors, _smtpTargetHost);
 
                 _tunnelUsesSsl = useSsl;
                 _tunnelIgnoresCertificateErrors = ignoreCertificateErrors;
