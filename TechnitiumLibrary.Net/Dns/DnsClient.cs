@@ -2409,6 +2409,22 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        // True when Answer contains TLSA RRs that were skipped because they are not DnssecStatus.Secure.
+        internal static bool HasNonSecureTlsaAnswer(DnsDatagram response)
+        {
+            if ((response is null) || (response.Answer is null) || (response.Answer.Count == 0))
+                return false;
+
+            for (int i = 0; i < response.Answer.Count; i++)
+            {
+                DnsResourceRecord record = response.Answer[i];
+                if ((record.Type == DnsResourceRecordType.TLSA) && (record.DnssecStatus != DnssecStatus.Secure))
+                    return true;
+            }
+
+            return false;
+        }
+
         internal static string FollowTlsaOwnerName(IReadOnlyList<DnsResourceRecord> records, string ownerName)
         {
             if (string.IsNullOrEmpty(ownerName) || (records == null) || (records.Count == 0))

@@ -441,6 +441,8 @@ namespace TechnitiumLibrary.Net.Http.Client
             {
                 try
                 {
+                    EnsureDaneUsesDnssecValidatingClient(_dnsClient);
+
                     // baseDomain is the TLSA owner name after the secure CNAME chain. It is not the SNI name.
                     // An insecure CNAME stops the chain, so TLSA is queried only at the final trusted name.
                     string baseDomain = Dns.DnsClient.FollowTlsaOwnerName(response.Answer, host);
@@ -453,6 +455,15 @@ namespace TechnitiumLibrary.Net.Http.Client
                         tlsaBaseDomain = baseDomain;
                         tlsaRecords = tlsaRecords1!;
                     }
+                    else if (Dns.DnsClient.HasNonSecureTlsaAnswer(tlsaResponse))
+                    {
+                        // TLSA was published but not Secure — fail closed rather than silently downgrade to PKIX.
+                        throw new HttpRequestException("HttpClientNetworkHandler could not DNSSEC-validate DANE TLSA records for host: " + host);
+                    }
+                }
+                catch (HttpRequestException)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -461,6 +472,20 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
 
             return new DnsResolutionResult([.. addresses], tlsaBaseDomain, tlsaRecords);
+        }
+
+        // Caller-supplied DnsClient must validate DNSSEC or DANE would silently ignore TLSA answers.
+        internal static void EnsureDaneUsesDnssecValidatingClient(IDnsClient? dnsClient)
+        {
+            if (dnsClient is DnsClient concrete)
+            {
+                if (!concrete.DnssecValidation)
+                    throw new HttpRequestException("DANE requires a DNSSEC-validating DnsClient.");
+
+                return;
+            }
+
+            // Custom IDnsClient implementations must still produce Secure TLSA; HasNonSecureTlsaAnswer covers that path.
         }
 
         static IReadOnlyList<IPAddress> ReadAddresses(DnsDatagram response, bool ipv4, ref Exception error)
