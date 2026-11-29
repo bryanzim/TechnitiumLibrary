@@ -27,6 +27,10 @@ namespace TechnitiumLibrary.Net.Proxy
 {
     public interface IProxyServerConnectionManager
     {
+        // When false, the proxy server must not resolve DomainEndPoint with local DNS; pass the name through to the manager (e.g. Tor/SOCKS).
+        bool ResolvesDestinationsLocally
+        { get { return true; } }
+
         Task<Socket> ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken = default);
 
         Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family);

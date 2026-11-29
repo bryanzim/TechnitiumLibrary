@@ -657,11 +657,12 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
+                                    EndPoint connectEP = request.DestinationEndPoint;
                                     if (_localSocket.LocalEndPoint is IPEndPoint proxyLocal)
                                     {
                                         try
                                         {
-                                            await HttpProxyServer.EnsureDestinationNotSelfAsync(request.DestinationEndPoint, proxyLocal);
+                                            connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, proxyLocal, _connectionManager.ResolvesDestinationsLocally);
                                         }
                                         catch (HttpProxyServerException)
                                         {
@@ -670,9 +671,9 @@ namespace TechnitiumLibrary.Net.Proxy
                                     }
 
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                                        _remoteSocket = await extendedConnectionManager.ConnectAsync(request.DestinationEndPoint, username);
+                                        _remoteSocket = await extendedConnectionManager.ConnectAsync(connectEP, username);
                                     else
-                                        _remoteSocket = await _connectionManager.ConnectAsync(request.DestinationEndPoint);
+                                        _remoteSocket = await _connectionManager.ConnectAsync(connectEP);
 
                                     reply = SocksProxyReplyCode.Succeeded;
                                     bindEP = _remoteSocket.LocalEndPoint!;

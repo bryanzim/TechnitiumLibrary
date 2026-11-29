@@ -300,6 +300,10 @@ namespace TechnitiumLibrary.Net.Proxy
                 return await ConnectAsync(remoteEP, await _viaProxy.ConnectAsync(_proxyEP, cancellationToken), cancellationToken);
         }
 
+        // Upstream proxies (SOCKS/HTTP/Tor) must receive hostnames unresolved so they can route .onion and avoid local DNS leaks.
+        public bool ResolvesDestinationsLocally
+        { get { return false; } }
+
         public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
         {
             throw new NotSupportedException("Bind feature is not supported by the proxy protocol.");
