@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -41,6 +41,8 @@ namespace TechnitiumLibrary.Net.Dns
         bool _allowInsecureHttp;
         DomainEndPoint? _domainEndPoint;
         IPEndPoint? _ipEndPoint;
+        DomainEndPoint? _identityDomainEndPoint; //private copies taken at construction; Equals/GetHashCode use these so identity cannot drift
+        IPEndPoint? _identityIPEndPoint; //IP supplied at construction (e.g. glue); unlike _ipEndPoint, resolve calls never overwrite it
         string? _ptrDomainName; //reverse lookup result for display only; never used as TLS host/SNI or identity
 
         bool _ipEndPointExpires;
@@ -75,6 +77,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             _protocol = DnsTransportProtocol.Https;
             _originalAddress = _dohEndPoint.AbsoluteUri;
+            CaptureIdentity();
         }
 
         public NameServerAddress(Uri dohEndPoint, IPAddress address)
@@ -95,6 +98,8 @@ namespace TechnitiumLibrary.Net.Dns
                 _originalAddress = _dohEndPoint.AbsoluteUri + " ([" + address.ToString() + "])";
             else
                 _originalAddress = _dohEndPoint.AbsoluteUri + " (" + address.ToString() + ")";
+
+            CaptureIdentity();
         }
 
         public NameServerAddress(IPAddress address, DnsTransportProtocol protocol = DnsTransportProtocol.Udp)
@@ -103,6 +108,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             _protocol = protocol;
             _originalAddress = address.ToString();
+            CaptureIdentity();
 
             ValidateProtocol();
         }
@@ -119,6 +125,8 @@ namespace TechnitiumLibrary.Net.Dns
             else
                 _originalAddress = domain + " (" + address.ToString() + ")";
 
+            CaptureIdentity();
+
             ValidateProtocol();
         }
 
@@ -133,6 +141,8 @@ namespace TechnitiumLibrary.Net.Dns
                 _originalAddress = domain + " ([" + ipEndPoint.Address.ToString() + "]:" + ipEndPoint.Port + ")";
             else
                 _originalAddress = domain + " (" + ipEndPoint.ToString() + ")";
+
+            CaptureIdentity();
 
             ValidateProtocol();
         }
@@ -157,6 +167,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             _protocol = protocol;
+            CaptureIdentity();
 
             ValidateProtocol();
         }
@@ -206,11 +217,21 @@ namespace TechnitiumLibrary.Net.Dns
                 default:
                     throw new InvalidDataException("NameServerAddress version not supported");
             }
+
+            CaptureIdentity();
         }
 
         #endregion
 
         #region private
+
+        // Snapshots the identity (as constructed) used by Equals/GetHashCode. The IP is copied so that later ResolveIPAddressAsync calls
+        // (or a caller mutating the instance it passed in) cannot change the hash code of an instance already used as a dictionary key.
+        private void CaptureIdentity()
+        {
+            _identityDomainEndPoint = _domainEndPoint is null ? null : new DomainEndPoint(_domainEndPoint.Address, _domainEndPoint.Port);
+            _identityIPEndPoint = _ipEndPoint is null ? null : new IPEndPoint(_ipEndPoint.Address, _ipEndPoint.Port);
+        }
 
         private void ValidateProtocol()
         {
@@ -518,6 +539,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             nameServerAddress._protocol = protocol;
             nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
+            nameServerAddress.CaptureIdentity();
             nameServerAddress.ValidateProtocol();
 
             return nameServerAddress;
@@ -533,6 +555,7 @@ namespace TechnitiumLibrary.Net.Dns
             NameServerAddress nameServerAddress = new NameServerAddress();
 
             nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
+            nameServerAddress.CaptureIdentity();
             nameServerAddress.GuessProtocol();
 
             return nameServerAddress;
@@ -677,6 +700,8 @@ namespace TechnitiumLibrary.Net.Dns
             nameServer._allowInsecureHttp = _allowInsecureHttp;
             nameServer._domainEndPoint = _domainEndPoint;
             nameServer._ipEndPoint = ep;
+            nameServer._identityDomainEndPoint = _identityDomainEndPoint;
+            nameServer._identityIPEndPoint = new IPEndPoint(ep.Address, ep.Port);
             nameServer._originalAddress = nameServer.ToString();
             nameServer._metadata = _metadata;
 
@@ -779,6 +804,21 @@ namespace TechnitiumLibrary.Net.Dns
             nsAddress._ipEndPointExpiresOn = _ipEndPointExpiresOn;
             nsAddress._metadata = _metadata;
             nsAddress._ptrDomainName = _ptrDomainName;
+
+            nsAddress.CaptureIdentity();
+
+            if (nsAddress._ipEndPoint is not null)
+            {
+                //identity IP is the construction-time IP (never a resolved one); re-derive it for the new port
+                IPAddress? identityAddress = null;
+
+                if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? dohHostAddress))
+                    identityAddress = dohHostAddress;
+                else if (_identityIPEndPoint is not null)
+                    identityAddress = _identityIPEndPoint.Address;
+
+                nsAddress._identityIPEndPoint = identityAddress is null ? null : new IPEndPoint(identityAddress, nsAddress._ipEndPoint.Port);
+            }
 
             nsAddress.ValidateProtocol();
 
@@ -1010,10 +1050,11 @@ namespace TechnitiumLibrary.Net.Dns
                 if (!EqualityComparer<Uri>.Default.Equals(_dohEndPoint, other._dohEndPoint))
                     return false;
 
-                if (!EqualityComparer<DomainEndPoint>.Default.Equals(_domainEndPoint, other._domainEndPoint))
+                if (!EqualityComparer<DomainEndPoint>.Default.Equals(_identityDomainEndPoint, other._identityDomainEndPoint))
                     return false;
 
-                if (!EqualityComparer<IPEndPoint>.Default.Equals(_ipEndPoint, other._ipEndPoint))
+                //identity uses only construction-time fields; resolved IP (_ipEndPoint) and PTR name are mutable and must not affect equality or hash code
+                if (!EqualityComparer<IPEndPoint>.Default.Equals(_identityIPEndPoint, other._identityIPEndPoint))
                     return false;
 
                 return true;
@@ -1024,7 +1065,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(_protocol, _dohEndPoint, _domainEndPoint, _ipEndPoint);
+            return HashCode.Combine(_protocol, _dohEndPoint, _identityDomainEndPoint, _identityIPEndPoint);
         }
 
         #endregion
