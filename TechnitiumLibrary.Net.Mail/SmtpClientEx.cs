@@ -370,8 +370,7 @@ namespace TechnitiumLibrary.Net.Mail
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
-                IPAddress connectAddress = await ResolveAllowedMailExchangerAsync(domain, AllowPrivateMailExchangers);
-                await DeliverAsync(message, domain, _directDeliveryPort, connectAddress);
+                await DeliverToMailExchangerAsync(message, domain);
                 return;
             }
 
@@ -387,8 +386,7 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 try
                 {
-                    IPAddress connectAddress = await ResolveAllowedMailExchangerAsync(mxDomain, AllowPrivateMailExchangers);
-                    await DeliverAsync(message, mxDomain, _directDeliveryPort, connectAddress);
+                    await DeliverToMailExchangerAsync(message, mxDomain);
                     return;
                 }
                 catch (Exception ex)
@@ -401,6 +399,38 @@ namespace TechnitiumLibrary.Net.Mail
             }
 
             throw lastError;
+        }
+
+        // Under a proxy, hostnames are not resolved locally (avoid DNS leak); only hostname policy is applied and DeliverAsync passes DomainEndPoint.
+        async Task DeliverToMailExchangerAsync(MailMessage message, string mailExchangerHost)
+        {
+            IPAddress connectAddress = null;
+            if (ShouldResolveMailExchangerLocally(_proxy, mailExchangerHost))
+                connectAddress = await ResolveAllowedMailExchangerAsync(mailExchangerHost, AllowPrivateMailExchangers);
+            else
+                EnsureMailExchangerHostAllowedWithoutResolve(mailExchangerHost, AllowPrivateMailExchangers);
+
+            await DeliverAsync(message, mailExchangerHost, _directDeliveryPort, connectAddress);
+        }
+
+        internal static bool ShouldResolveMailExchangerLocally(NetProxy? proxy, string host)
+        {
+            if (proxy is null)
+                return true;
+
+            if (string.IsNullOrWhiteSpace(host))
+                return true;
+
+            return IPAddress.TryParse(host.Trim().TrimEnd('.'), out _);
+        }
+
+        internal static void EnsureMailExchangerHostAllowedWithoutResolve(string host, bool allowPrivate)
+        {
+            if (allowPrivate)
+                return;
+
+            if (!IsAllowedMailExchangerHost(host))
+                throw new SmtpException("The mail exchanger host is not allowed: " + host);
         }
 
         internal static bool IsNullMailExchanger(string exchange)
