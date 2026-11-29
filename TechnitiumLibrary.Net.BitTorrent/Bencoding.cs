@@ -38,6 +38,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         const int MaxNestingDepth = 64;
         const int MaxStringLength = 8 * 1024 * 1024;
+        const int MaxStringLengthDigits = 8;
+        const int MaxCollectionCount = 100000;
+        const int MaxLengthDigits = 8;
+        const int MaxCollectionItems = 100000;
 
         readonly BencodingType _type;
         readonly object _value;
@@ -158,6 +162,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if (preByte == 58) //:
                     break;
 
+                if (TMP.Length >= MaxLengthDigits)
+                    throw new FormatException("Invalid bencoded string length.");
+
                 TMP += Convert.ToChar(preByte);
 
                 int next = s.ReadByte();
@@ -226,6 +233,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if (b == null)
                     break;
 
+                if (list.Count >= MaxCollectionItems)
+                    throw new FormatException("Bencoded list exceeds the allowed maximum.");
+
                 list.Add(b);
             }
 
@@ -265,6 +275,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Bencoding value = Decode(s, depth);
                 if (value is null)
                     throw new Exception("Invalid bencoded dictionary format.");
+
+                if (dict.Count >= MaxCollectionItems)
+                    throw new FormatException("Bencoded dictionary exceeds the allowed maximum.");
 
                 dict.Add(b.ValueString, value);
             }

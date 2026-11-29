@@ -56,5 +56,11 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("999999999:")));
             Assert.Throws<EndOfStreamException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("4:sp")));
         }
+
+        [Fact]
+        public void ALongLengthPrefixIsRejectedBeforeTheBody()
+        {
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes(new string('9', 10000) + ":")));
+        }
     }
 }
