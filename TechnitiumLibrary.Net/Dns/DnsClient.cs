@@ -3058,13 +3058,13 @@ namespace TechnitiumLibrary.Net.Dns
 
         //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
         //A plain NoData DS proof means the name is not a cut — a referral claiming otherwise is Bogus.
+        //Unsupported NSEC3 iterations are not a proof of an insecure cut. Treat them like NoProof and fail closed.
         internal static void ApplyReferralDsProof(DnsDatagram response, string qname, DnssecProofOfNonExistence proofOfNonExistence)
         {
             switch (proofOfNonExistence)
             {
                 case DnssecProofOfNonExistence.InsecureDelegation:
                 case DnssecProofOfNonExistence.OptOut:
-                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                     //proved that DS is missing and the zone is unsigned
                     //mark NS records as Insecure as a signal to identify the unsigned zone cut
                     foreach (DnsResourceRecord record in response.Authority)
@@ -3717,7 +3717,7 @@ namespace TechnitiumLibrary.Net.Dns
             return dsRecords;
         }
 
-        private static async Task<Tuple<bool, IReadOnlyList<DnsResourceRecord>>> TryGetDSFromResponseAsync(DnsDatagram response, string ownerName, ResolverContext context = null)
+        internal static async Task<Tuple<bool, IReadOnlyList<DnsResourceRecord>>> TryGetDSFromResponseAsync(DnsDatagram response, string ownerName, ResolverContext context = null)
         {
             IReadOnlyList<DnsResourceRecord> dsRecords;
 
@@ -3732,7 +3732,6 @@ namespace TechnitiumLibrary.Net.Dns
                         {
                             case DnssecProofOfNonExistence.InsecureDelegation:
                             case DnssecProofOfNonExistence.OptOut:
-                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                 dsRecords = null;
                                 return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
 
@@ -3817,7 +3816,6 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 case DnssecProofOfNonExistence.InsecureDelegation:
                                 case DnssecProofOfNonExistence.OptOut:
-                                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                     //proved that DS is missing and the zone is unsigned
                                     dsRecords = null;
                                     return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
@@ -3892,7 +3890,6 @@ namespace TechnitiumLibrary.Net.Dns
                         {
                             case DnssecProofOfNonExistence.InsecureDelegation:
                             case DnssecProofOfNonExistence.OptOut:
-                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                 //proved that DS is missing and the zone is unsigned
                                 dsRecords = null;
                                 return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
