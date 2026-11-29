@@ -40,9 +40,26 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void DohResponsesAreCappedAtTheDnsMessageMaximum()
+        {
+            using (HttpsClientConnection connection = new HttpsClientConnection(new NameServerAddress(new Uri("https://dns.example.com/dns-query")), null))
+            {
+                HttpClient client = FindHttpClient(connection);
+
+                Assert.Equal(HttpsClientConnection.MaxDnsMessageLength, client.MaxResponseContentBufferSize);
+                Assert.Equal(65535, HttpsClientConnection.MaxDnsMessageLength);
+            }
+        }
+
+        static HttpClient FindHttpClient(HttpsClientConnection connection)
+        {
+            return (HttpClient)typeof(HttpsClientConnection).GetField("_httpClient", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(connection);
+        }
+
         static SocketsHttpHandler FindHandler(HttpsClientConnection connection)
         {
-            object client = typeof(HttpsClientConnection).GetField("_httpClient", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(connection);
+            object client = FindHttpClient(connection);
             HttpMessageHandler handler = null;
 
             for (Type type = client.GetType(); (type != null) && (handler == null); type = type.BaseType)

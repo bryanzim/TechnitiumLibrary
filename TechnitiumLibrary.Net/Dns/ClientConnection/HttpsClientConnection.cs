@@ -36,6 +36,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
     {
         #region variables
 
+        internal const int MaxDnsMessageLength = 65535;
+
         readonly HttpClient _httpClient;
         UdpTunnelProxy? _udpTunnelProxy;
 
@@ -70,6 +72,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             }
 
             _httpClient = new HttpClient(handler);
+            _httpClient.MaxResponseContentBufferSize = MaxDnsMessageLength;
             _httpClient.DefaultRequestHeaders.Add("accept", "application/dns-message");
             _httpClient.DefaultRequestHeaders.Add("user-agent", "DoH client");
         }
