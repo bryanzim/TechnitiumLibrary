@@ -39,7 +39,17 @@ namespace TechnitiumLibrary.Net.Firewall
             if ((requireEnabled && !enabled) || !isAllow || !isInbound)
                 return false;
 
-            return LocalPortsTargetPort(localPorts, port);
+            // Only exact single-port rules created by AddPort. Ranges and multi-port lists are unrelated policy.
+            return LocalPortsExactPort(localPorts, port);
+        }
+
+        internal static bool LocalPortsExactPort(string localPorts, int port)
+        {
+            if (string.IsNullOrEmpty(localPorts) || (port < 0) || (port > 65535))
+                return false;
+
+            string token = localPorts.Trim();
+            return int.TryParse(token, out int exact) && (exact == port);
         }
 
         // AddApplication/AddRuleVista defaults are enabled inbound allow. Removals and existence
