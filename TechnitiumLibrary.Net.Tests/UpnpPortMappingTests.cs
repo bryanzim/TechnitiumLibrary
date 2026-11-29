@@ -1,4 +1,5 @@
 using System.Net;
+using System.Xml;
 using TechnitiumLibrary.Net.UPnP.Networking;
 using Xunit;
 
@@ -12,6 +13,19 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("", InternetGatewayDevice.DescriptionOrEmpty(null));
             Assert.Equal("", InternetGatewayDevice.DescriptionOrEmpty(""));
             Assert.Equal("dns", InternetGatewayDevice.DescriptionOrEmpty("dns"));
+        }
+
+        [Fact]
+        public void AMissingRequiredNodeIsAProtocolErrorNotANullReference()
+        {
+            XmlDocument doc = new XmlDocument();
+            doc.LoadXml("<r><NewLeaseDuration>3600</NewLeaseDuration><Bad>abc</Bad></r>");
+
+            Assert.Equal(3600, InternetGatewayDevice.ParseInt32Node(doc.SelectSingleNode("//NewLeaseDuration/text()"), "NewLeaseDuration"));
+            Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseInt32Node(doc.SelectSingleNode("//Missing/text()"), "Missing"));
+            Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseInt32Node(doc.SelectSingleNode("//Bad/text()"), "Bad"));
+            Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.RequireNodeValue(null, "NewEnabled"));
+            Assert.Equal("abc", InternetGatewayDevice.RequireNodeValue(doc.SelectSingleNode("//Bad/text()"), "Bad"));
         }
 
         [Fact]

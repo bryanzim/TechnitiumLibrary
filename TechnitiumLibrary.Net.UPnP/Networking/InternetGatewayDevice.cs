@@ -134,6 +134,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 if (!IsTrustedDeviceUri(descriptionUri, deviceIP))
                                     continue;
 
+                                // A specific device was requested: do not fetch descriptions from any other sender.
+                                if ((expectedDeviceIP is not null) && !deviceIP.Equals(expectedDeviceIP))
+                                    continue;
+
                                 // Skip description fetch when this sender was already accepted.
                                 if ((expectedDeviceIP is null) && devices.ContainsKey(deviceIP))
                                     continue;
@@ -215,6 +219,25 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         internal static string DescriptionOrEmpty(string value)
         {
             return value ?? "";
+        }
+
+        // A device may omit a required SOAP element; report that as a protocol error instead of a NullReferenceException.
+        internal static string RequireNodeValue(XmlNode node, string elementName)
+        {
+            if ((node is null) || (node.Value is null))
+                throw new InternetGatewayDeviceException("UPnP device response is missing the " + elementName + " value.");
+
+            return node.Value;
+        }
+
+        internal static int ParseInt32Node(XmlNode node, string elementName)
+        {
+            string value = RequireNodeValue(node, elementName);
+
+            if (!int.TryParse(value.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int result))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return result;
         }
 
         internal static IPAddress ParseExternalAddress(string value)
@@ -673,7 +696,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node4 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node5 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new PortMappingEntry(Convert.ToInt32(node1.Value), IPAddress.Parse(node2.Value), ParseBoolean(node3.Value), DescriptionOrEmpty(node4 == null ? null : node4.Value), Convert.ToInt32(node5.Value));
+                    return new PortMappingEntry(ParseInt32Node(node1, "NewInternalPort"), IPAddress.Parse(RequireNodeValue(node2, "NewInternalClient")), ParseBoolean(RequireNodeValue(node3, "NewEnabled")), DescriptionOrEmpty(node4 == null ? null : node4.Value), ParseInt32Node(node5, "NewLeaseDuration"));
 
                 case 714:
                     //The specified value does not exists in the array
@@ -737,7 +760,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node7 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node8 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new GenericPortMappingEntry(RemoteHost, Convert.ToInt32(node2.Value), (ProtocolType)Enum.Parse(typeof(ProtocolType), node3.Value, true), Convert.ToInt32(node4.Value), IPAddress.Parse(node5.Value), ParseBoolean(node6.Value), DescriptionOrEmpty(node7 == null ? null : node7.Value), Convert.ToInt32(node8.Value));
+                    return new GenericPortMappingEntry(RemoteHost, ParseInt32Node(node2, "NewExternalPort"), (ProtocolType)Enum.Parse(typeof(ProtocolType), RequireNodeValue(node3, "NewProtocol"), true), ParseInt32Node(node4, "NewInternalPort"), IPAddress.Parse(RequireNodeValue(node5, "NewInternalClient")), ParseBoolean(RequireNodeValue(node6, "NewEnabled")), DescriptionOrEmpty(node7 == null ? null : node7.Value), ParseInt32Node(node8, "NewLeaseDuration"));
 
                 case 713:
                     //The specified array index is out of bound
