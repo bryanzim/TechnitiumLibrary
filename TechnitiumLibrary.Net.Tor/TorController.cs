@@ -145,6 +145,36 @@ namespace TechnitiumLibrary.Net.Tor
             return HashControlPassword(password);
         }
 
+        // Keep hashed control password and proxy credentials owner-readable only when the OS supports it.
+        internal static void WritePrivateConfigFile(string path, string contents)
+        {
+            if (path is null)
+                throw new ArgumentNullException(nameof(path));
+
+            if (contents is null)
+                throw new ArgumentNullException(nameof(contents));
+
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
+            {
+                using (FileStream stream = new FileStream(path, new FileStreamOptions
+                {
+                    Mode = FileMode.Create,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    Options = FileOptions.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                }))
+                using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)))
+                {
+                    writer.Write(contents);
+                }
+
+                return;
+            }
+
+            File.WriteAllText(path, contents);
+        }
+
         internal static string FormatSocksPortArgument(IPEndPoint socksEndPoint)
         {
             if (socksEndPoint == null)
@@ -265,7 +295,7 @@ namespace TechnitiumLibrary.Net.Tor
                 config.Append("HashedControlPassword ").Append(HashPassword(password)).Append('\n');
                 config.Append("SocksPort ").Append(_Socks5EP.ToString()).Append('\n');
                 config.Append(FormatProxyTorrcLines(_proxyType, _proxyHost, _proxyPort, _proxyCredential));
-                File.WriteAllText(configPath, config.ToString());
+                WritePrivateConfigFile(configPath, config.ToString());
                 _configPath = configPath;
 
                 string arguments = "-f \"" + configPath + "\"";
