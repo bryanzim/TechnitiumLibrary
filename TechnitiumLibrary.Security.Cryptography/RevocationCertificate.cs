@@ -19,7 +19,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -201,6 +203,46 @@ namespace TechnitiumLibrary.Security.Cryptography
             { }
         }
 
+        internal static bool IsAllowedRevocationHost(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (!IPAddress.TryParse(host, out IPAddress address))
+                return true; // hostname; DNS resolution is left to HttpClient
+
+            if (IPAddress.IsLoopback(address))
+                return false;
+
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] bytes = address.GetAddressBytes();
+                if (bytes[0] == 10)
+                    return false;
+                if ((bytes[0] == 172) && (bytes[1] >= 16) && (bytes[1] <= 31))
+                    return false;
+                if ((bytes[0] == 192) && (bytes[1] == 168))
+                    return false;
+                if ((bytes[0] == 169) && (bytes[1] == 254))
+                    return false;
+                if (bytes[0] == 127)
+                    return false;
+            }
+            else if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6UniqueLocal)
+                    return false;
+            }
+
+            return true;
+        }
+
         internal static Uri BuildRevocationRequestUri(Uri revocationUrl, string serialNumber)
         {
             if (revocationUrl == null)
@@ -212,6 +254,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (!revocationUrl.IsAbsoluteUri
                 || ((revocationUrl.Scheme != Uri.UriSchemeHttp) && (revocationUrl.Scheme != Uri.UriSchemeHttps)))
                 throw new CryptoException("Revocation URL must use http or https.");
+
+            if (!IsAllowedRevocationHost(revocationUrl.Host))
+                throw new CryptoException("Revocation URL host is not allowed.");
 
             UriBuilder builder = new UriBuilder(revocationUrl);
             string serialParameter = "sn=" + Uri.EscapeDataString(serialNumber);

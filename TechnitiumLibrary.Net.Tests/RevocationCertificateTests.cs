@@ -22,6 +22,18 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void RevocationHostsRejectLoopbackAndPrivateAddresses()
+        {
+            Assert.True(RevocationCertificate.IsAllowedRevocationHost("ca.example"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationHost("localhost"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationHost("127.0.0.1"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationHost("10.0.0.1"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationHost("192.168.1.1"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationHost("169.254.1.1"));
+            Assert.Throws<CryptoException>(() => RevocationCertificate.BuildRevocationRequestUri(new Uri("http://127.0.0.1/revoke"), "ABC"));
+        }
+
+        [Fact]
         public void RequestUriKeepsAnExistingQuery()
         {
             Uri uri = RevocationCertificate.BuildRevocationRequestUri(new Uri("https://ca.example/revocation?token=1"), "a/b c");
