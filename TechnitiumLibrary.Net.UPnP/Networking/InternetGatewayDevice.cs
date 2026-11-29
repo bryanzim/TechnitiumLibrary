@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2020  Shreyas Zare (shreyas@technitium.com)
 
@@ -387,7 +387,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             if ((uri.Scheme != Uri.UriSchemeHttp) && (uri.Scheme != Uri.UriSchemeHttps))
                 return false;
 
-            // Only accept SSDP responders on private/link-local space (or loopback for tests).
+            // Only accept SSDP responders on private/link-local space; loopback is refused unless the test seam is enabled.
             if (!IsTrustedSsdpSender(deviceIP))
                 return false;
 
@@ -397,13 +397,16 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             return hostIP.Equals(deviceIP);
         }
 
+        // Test seam only (internal; visible to the test assembly through InternalsVisibleTo). Production never sets it, so a local process cannot pose as the gateway.
+        internal static volatile bool AllowLoopbackSsdpSender;
+
         internal static bool IsTrustedSsdpSender(IPAddress deviceIP)
         {
             if (deviceIP is null)
                 return false;
 
             if (IPAddress.IsLoopback(deviceIP))
-                return true;
+                return AllowLoopbackSsdpSender;
 
             return NetUtilities.IsPrivateIP(deviceIP);
         }
