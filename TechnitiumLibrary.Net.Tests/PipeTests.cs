@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Reflection;
 using System.Threading;
 using TechnitiumLibrary.IO;
 using Xunit;
@@ -107,6 +109,66 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.True(writer.Join(TimeSpan.FromSeconds(2)));
             Assert.IsType<ObjectDisposedException>(error);
+        }
+
+        [Fact]
+        public void WakeupWithNoBytesDoesNotEndTheRead()
+        {
+            Pipe pipe = new Pipe();
+            byte[] payload = new byte[] { 9, 8, 7, 6 };
+            byte[] actual = new byte[payload.Length];
+            int read = -1;
+
+            Thread reader = new Thread(() =>
+            {
+                read = pipe.Stream2.Read(actual, 0, actual.Length);
+            });
+
+            reader.IsBackground = true;
+            reader.Start();
+
+            Assert.False(reader.Join(TimeSpan.FromMilliseconds(200)));
+
+            // Stream2 reads Stream1's buffer. Pulse that lock without writing.
+            object bufferLock = BufferLock(pipe.Stream1);
+
+            for (int i = 0; i < 3; i++)
+            {
+                lock (bufferLock)
+                {
+                    Monitor.Pulse(bufferLock);
+                }
+
+                Assert.False(reader.Join(TimeSpan.FromMilliseconds(50)));
+            }
+
+            pipe.Stream1.Write(payload, 0, payload.Length);
+
+            Assert.True(reader.Join(TimeSpan.FromSeconds(2)));
+            Assert.Equal(payload.Length, read);
+            Assert.Equal(payload, actual);
+        }
+
+        [Fact]
+        public void ReadTimeoutStillThrowsWhenNoBytesArrive()
+        {
+            Pipe pipe = new Pipe();
+            pipe.Stream2.ReadTimeout = 50;
+
+            byte[] buffer = new byte[4];
+            IOException error = Assert.Throws<IOException>(() => pipe.Stream2.Read(buffer, 0, buffer.Length));
+
+            Assert.Equal("Read timed out.", error.Message);
+        }
+
+        static object BufferLock(Stream stream)
+        {
+            FieldInfo field = stream.GetType().GetField("_bufferLock", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.NotNull(field);
+
+            object bufferLock = field.GetValue(stream);
+            Assert.NotNull(bufferLock);
+            return bufferLock;
         }
     }
 }

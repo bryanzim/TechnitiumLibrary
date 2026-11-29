@@ -307,7 +307,8 @@ namespace TechnitiumLibrary.IO
                 lock (_bufferLock)
                 {
                     int bytesAvailable = _length - _position;
-                    if (bytesAvailable < 1)
+
+                    while (bytesAvailable < 1)
                     {
                         if (_disposed)
                             return 0;
@@ -316,8 +317,6 @@ namespace TechnitiumLibrary.IO
                             throw new IOException("Read timed out.");
 
                         bytesAvailable = _length - _position;
-                        if (bytesAvailable < 1)
-                            return 0;
                     }
 
                     if (count > bytesAvailable)
