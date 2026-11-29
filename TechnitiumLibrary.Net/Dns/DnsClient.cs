@@ -2882,6 +2882,9 @@ namespace TechnitiumLibrary.Net.Dns
 
         private static async Task DnssecValidateResponseAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
+            // KeyTrap counters must always be active, including forwarder DNSSEC validation.
+            context ??= new ResolverContext();
+
             //find current DNSKEY
             IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords = await GetDnsKeyForAsync(lastDSRecords, dnsClient, cache, udpPayloadSize, context, cancellationToken);
 
@@ -5496,7 +5499,7 @@ namespace TechnitiumLibrary.Net.Dns
                         //dnssec validate response
                         try
                         {
-                            await DnssecValidateResponseAsync(response, GetTrustAnchorsFor(response), this, cache, _udpPayloadSize, null, cancellationToken1);
+                            await DnssecValidateResponseAsync(response, GetTrustAnchorsFor(response), this, cache, _udpPayloadSize, new ResolverContext(), cancellationToken1);
                         }
                         catch (DnsClientResponseDnssecValidationException ex)
                         {
