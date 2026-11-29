@@ -464,6 +464,11 @@ namespace TechnitiumLibrary.Net.Http.Client
                         // TLSA was published but not Secure — fail closed rather than silently downgrade to PKIX.
                         throw new HttpRequestException("HttpClientNetworkHandler could not DNSSEC-validate DANE TLSA records for host: " + host);
                     }
+                    else if (HasUnusableSecureTlsaRecords(tlsaResponse))
+                    {
+                        // A Secure TLSA RRset exists but none of its records is usable (RFC 6698 section 4.1 / RFC 7671 section 5.1): the host asked for DANE, so do not fall back to PKIX-only.
+                        throw new HttpRequestException("HttpClientNetworkHandler found only unusable DANE TLSA records for host: " + host);
+                    }
                 }
                 catch (HttpRequestException)
                 {
@@ -476,6 +481,23 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
 
             return new DnsResolutionResult([.. addresses], tlsaBaseDomain, tlsaRecords);
+        }
+
+        // Call only after ParseResponseTLSA produced no usable record: true when a Secure TLSA RR for the owner name was present but skipped as unusable.
+        internal static bool HasUnusableSecureTlsaRecords(DnsDatagram tlsaResponse)
+        {
+            if ((tlsaResponse is null) || (tlsaResponse.RCODE != Dns.DnsResponseCode.NoError) || (tlsaResponse.Answer is null) || (tlsaResponse.Answer.Count == 0) || (tlsaResponse.Question.Count == 0))
+                return false;
+
+            string owner = Dns.DnsClient.FollowTlsaOwnerName(tlsaResponse.Answer, tlsaResponse.Question[0].Name);
+
+            foreach (DnsResourceRecord record in tlsaResponse.Answer)
+            {
+                if ((record.Type == DnsResourceRecordType.TLSA) && (record.DnssecStatus == DnssecStatus.Secure) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, owner))
+                    return true;
+            }
+
+            return false;
         }
 
         // Caller-supplied DnsClient must validate DNSSEC or DANE would silently ignore TLSA answers.
