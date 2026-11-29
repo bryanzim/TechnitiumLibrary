@@ -99,12 +99,14 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 if (proxy._length < 8)
                     continue;
 
+                // Require the full "PROXY " signature (6 bytes) so "PROXYFOO…" is rejected.
                 if (
                     (proxy._buffer[0] == 0x50) &&
                     (proxy._buffer[1] == 0x52) &&
                     (proxy._buffer[2] == 0x4F) &&
                     (proxy._buffer[3] == 0x58) &&
-                    (proxy._buffer[4] == 0x59)
+                    (proxy._buffer[4] == 0x59) &&
+                    (proxy._buffer[5] == 0x20)
                    )
                 {
                     proxy._protocolVersion = 1;
@@ -153,6 +155,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                                 (proxy._buffer[i + 1] == '\n')
                                )
                             {
+                                // PROXY v1 line is capped at 107 bytes including CRLF (RFC 7239-era HAProxy limit).
+                                if (i + 2 > 107)
+                                    throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
+
                                 proxy.ParseVersion1(Encoding.ASCII.GetString(proxy._buffer, 0, i));
                                 proxy._offset = i + 2;
                                 proxy._dataOffset = proxy._offset;
@@ -249,22 +255,56 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
             _socketType = SocketType.Stream;
 
-            if (!IPAddress.TryParse(sourceAddress, out IPAddress? parsedSource) || !IPAddress.TryParse(destinationAddress, out IPAddress? parsedDestination))
+            if (!TryParseProxyV1Address(sourceAddress, _addressFamily, out IPAddress? parsedSource)
+                || !TryParseProxyV1Address(destinationAddress, _addressFamily, out IPAddress? parsedDestination))
                 throw new InvalidDataException("Invalid PROXY protocol v1 address.");
 
             if (!ushort.TryParse(sourcePort, out ushort parsedSourcePort) || !ushort.TryParse(destinationPort, out ushort parsedDestinationPort))
                 throw new InvalidDataException("Invalid PROXY protocol v1 port.");
 
-            if ((_addressFamily == AddressFamily.InterNetwork) && ((parsedSource.AddressFamily != AddressFamily.InterNetwork) || (parsedDestination.AddressFamily != AddressFamily.InterNetwork)))
-                throw new InvalidDataException("PROXY protocol TCP4 addresses must be IPv4.");
-
-            if ((_addressFamily == AddressFamily.InterNetworkV6) && ((parsedSource.AddressFamily != AddressFamily.InterNetworkV6) || (parsedDestination.AddressFamily != AddressFamily.InterNetworkV6)))
-                throw new InvalidDataException("PROXY protocol TCP6 addresses must be IPv6.");
-
             _sourceAddress = parsedSource;
             _destinationAddress = parsedDestination;
             _sourcePort = parsedSourcePort;
             _destinationPort = parsedDestinationPort;
+        }
+
+        internal static bool TryParseProxyV1Address(string value, AddressFamily expectedFamily, out IPAddress? address)
+        {
+            address = null;
+            if (string.IsNullOrEmpty(value))
+                return false;
+
+            if (expectedFamily == AddressFamily.InterNetwork)
+            {
+                // Strict dotted-quad only; reject 127.1, 0x7f.1, octal, and IPv6 forms.
+                string[] parts = value.Split('.');
+                if (parts.Length != 4)
+                    return false;
+
+                Span<byte> bytes = stackalloc byte[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, null, out bytes[i]))
+                        return false;
+                }
+
+                address = new IPAddress(bytes);
+                return true;
+            }
+
+            if (expectedFamily == AddressFamily.InterNetworkV6)
+            {
+                if (value.IndexOf('%') >= 0)
+                    return false;
+
+                if (!IPAddress.TryParse(value, out IPAddress? parsed) || (parsed.AddressFamily != AddressFamily.InterNetworkV6) || parsed.IsIPv4MappedToIPv6)
+                    return false;
+
+                address = parsed;
+                return true;
+            }
+
+            return false;
         }
 
         private void ParseVersion2()
@@ -300,10 +340,13 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                     if (addressLength < 12)
                         throw new InvalidDataException("PROXY protocol v2 IPv4 address block is too short.");
 
-                    _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 4));
-                    _destinationAddress = new IPAddress(new Span<byte>(_buffer, 20, 4));
-                    _sourcePort = (ushort)(_buffer[24] << 8 | _buffer[25]);
-                    _destinationPort = (ushort)(_buffer[26] << 8 | _buffer[27]);
+                    if (!_isLocal)
+                    {
+                        _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 4));
+                        _destinationAddress = new IPAddress(new Span<byte>(_buffer, 20, 4));
+                        _sourcePort = (ushort)(_buffer[24] << 8 | _buffer[25]);
+                        _destinationPort = (ushort)(_buffer[26] << 8 | _buffer[27]);
+                    }
                     break;
 
                 case 2:
@@ -312,10 +355,13 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                     if (addressLength < 36)
                         throw new InvalidDataException("PROXY protocol v2 IPv6 address block is too short.");
 
-                    _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 16));
-                    _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
-                    _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
-                    _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
+                    if (!_isLocal)
+                    {
+                        _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 16));
+                        _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
+                        _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
+                        _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
+                    }
                     break;
 
                 case 3:
