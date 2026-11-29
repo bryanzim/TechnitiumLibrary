@@ -91,10 +91,19 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static DEREncoding Decode(Stream s)
         {
-            DEREncodingASN1Type type = (DEREncodingASN1Type)s.ReadByte();
+            const int MaxBufferLength = 16 * 1024 * 1024;
+
+            int typeByte = s.ReadByte();
+            if (typeByte < 0)
+                throw new EndOfStreamException();
+
+            DEREncodingASN1Type type = (DEREncodingASN1Type)typeByte;
+
+            int length1 = s.ReadByte();
+            if (length1 < 0)
+                throw new EndOfStreamException();
 
             int valueLength;
-            int length1 = s.ReadByte();
 
             if (length1 > 127)
             {
@@ -117,6 +126,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 valueLength = length1;
             }
+
+            if (valueLength > MaxBufferLength)
+                throw new IOException("DER encoding length exceeds the allowed maximum.");
 
             byte[] value = new byte[valueLength];
             s.ReadExactly(value, 0, valueLength);
