@@ -11,7 +11,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void RoundTripClearsBitsOutsideTheSourcePrefix()
         {
-            EDnsOption[] options = EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(20, 0, IPAddress.Parse("192.0.2.255"));
+            EDnsOption[] options = [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(20, 0, IPAddress.Parse("192.0.2.255"))];
             DnsDatagram message = new DnsDatagram(9, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError,
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)],
                 udpPayloadSize: 1232,

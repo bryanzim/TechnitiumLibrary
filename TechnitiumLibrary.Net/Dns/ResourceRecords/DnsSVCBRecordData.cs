@@ -295,6 +295,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 case DnsSvcParamKey.IPv4Hint:
                     return new DnsSvcIPv4HintParamValue(s);
 
+                case DnsSvcParamKey.ECH:
+                    return new DnsSvcEchParamValue(s);
+
                 case DnsSvcParamKey.IPv6Hint:
                     return new DnsSvcIPv6HintParamValue(s);
 

@@ -101,7 +101,7 @@ namespace TechnitiumLibrary.Net.Tests
                 [question],
                 [answer],
                 udpPayloadSize: 1232,
-                options: EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, scopePrefix, IPAddress.Parse(clientAddress)));
+                options: [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, scopePrefix, IPAddress.Parse(clientAddress))]);
 
             cache.CacheResponse(response);
         }
@@ -122,7 +122,7 @@ namespace TechnitiumLibrary.Net.Tests
                     [question],
                     [answer],
                     udpPayloadSize: 1232,
-                    options: EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, scopePrefix, IPAddress.Parse(clientAddress)));
+                    options: [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, scopePrefix, IPAddress.Parse(clientAddress))]);
             }
 
             cache.CacheResponse(response);
@@ -142,7 +142,7 @@ namespace TechnitiumLibrary.Net.Tests
             return new DnsDatagram(2, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError,
                 [question],
                 udpPayloadSize: 1232,
-                options: EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, 0, IPAddress.Parse(clientAddress)));
+                options: [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(sourcePrefix, 0, IPAddress.Parse(clientAddress))]);
         }
 
         static string AddressOf(DnsDatagram response)

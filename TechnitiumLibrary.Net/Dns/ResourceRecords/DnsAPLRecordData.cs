@@ -283,7 +283,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         break;
 
                     default:
-                        throw new NotSupportedException();
+                        //Unknown address families are retained for round-trip but ignored by access lists.
+                        break;
                 }
             }
 

@@ -173,17 +173,15 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 if (networkInfo is null)
                 {
-                    if (networkInfo == null)
-                    {
-                        _replyCode = SocksProxyReplyCode.NetworkUnreachable;
-                        _bindEP = new IPEndPoint(IPAddress.Any, 0);
-                    }
-                    else
-                    {
-                        _socket = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                        _socket.Bind(localEP);
-                        _socket.Listen(BIND_BACKLOG);
-                        _socket.NoDelay = true;
+                    _replyCode = SocksProxyReplyCode.NetworkUnreachable;
+                    _bindEP = new IPEndPoint(IPAddress.Any, 0);
+                }
+                else
+                {
+                    _socket = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    _socket.Bind(localEP);
+                    _socket.Listen(BIND_BACKLOG);
+                    _socket.NoDelay = true;
 
                     _replyCode = SocksProxyReplyCode.Succeeded;
                     _bindEP = new IPEndPoint(networkInfo.LocalIP, (_socket.LocalEndPoint as IPEndPoint)!.Port);

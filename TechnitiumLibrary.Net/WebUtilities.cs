@@ -24,6 +24,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Mime;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Http.Client;

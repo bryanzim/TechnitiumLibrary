@@ -44,20 +44,6 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             ArgumentNullException.ThrowIfNull(value);
             ValidateTag(tag);
 
-            foreach (char c in tag)
-            {
-                if ((c >= 97) && (c <= 122)) //[a-z]
-                    continue;
-
-                if ((c >= 65) && (c <= 90)) //[A-Z]
-                    continue;
-
-                if ((c >= 48) && (c <= 57)) //[0-9]
-                    continue;
-
-                throw new ArgumentException("Tag can only contain characters \"a\" through \"z\", \"A\" through \"Z\", and the numbers 0 through 9.", nameof(tag));
-            }
-
             _flags = flags;
             _tag = tag.ToLowerInvariant();
             _value = value;
@@ -179,8 +165,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (rdata is not null)
                 return new DnsCAARecordData(rdata);
 
-            byte flags = byte.Parse(await zoneFile.PopItemAsync());
-            string tag = await zoneFile.PopItemAsync();
+            byte flags = byte.Parse(await zoneFile.PopFieldAsync());
+            string tag = await zoneFile.PopFieldAsync();
             string value = await zoneFile.PopCharacterStringAsync();
 
             return new DnsCAARecordData(flags, tag, value);

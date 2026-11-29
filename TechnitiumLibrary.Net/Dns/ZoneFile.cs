@@ -327,6 +327,15 @@ namespace TechnitiumLibrary.Net.Dns
             return ttl;
         }
 
+        internal async Task<string> PopFieldAsync()
+        {
+            string? value = await PopItemAsync();
+            if (value is null)
+                throw new FormatException($"The zone file parser failed to parse field value on line # " + _lineNo + ".");
+
+            return value;
+        }
+
         internal Task<string> PopCharacterStringAsync()
         {
             return PopItemAsync(false, true);
