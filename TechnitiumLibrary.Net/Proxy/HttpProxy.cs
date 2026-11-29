@@ -32,6 +32,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
         private static readonly char[] spaceSeparator = new char[] { ' ' };
 
+        internal const int DefaultConnectHeaderTimeoutMilliseconds = 30000;
+
         #endregion
 
         #region constructors
@@ -73,34 +75,41 @@ namespace TechnitiumLibrary.Net.Proxy
                 await viaSocket.SendAsync(Encoding.ASCII.GetBytes(httpConnectRequest), SocketFlags.None, cancellationToken);
 
                 byte[] buffer = new byte[4096];
-                int headerLength = await ReadConnectHeaderLengthAsync(viaSocket, buffer, cancellationToken);
-                int consumed = 0;
-
-                while (consumed < headerLength)
+                // Peek/poll loops must not wait forever when the proxy never finishes headers.
+                using (CancellationTokenSource headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
-                    int bytesRecv = viaSocket.Receive(buffer, consumed, headerLength - consumed, SocketFlags.None);
-                    if (bytesRecv < 1)
-                        throw new HttpProxyException("No response was received from http proxy server.");
+                    int receiveTimeout = viaSocket.ReceiveTimeout;
+                    headerTimeout.CancelAfter(receiveTimeout > 0 ? receiveTimeout : DefaultConnectHeaderTimeoutMilliseconds);
 
-                    consumed += bytesRecv;
-                }
+                    int headerLength = await ReadConnectHeaderLengthAsync(viaSocket, buffer, headerTimeout.Token);
+                    int consumed = 0;
 
-                string httpResponse = Encoding.ASCII.GetString(buffer, 0, headerLength);
-                string[] httpResponseParts = httpResponse.Split('\r')[0].Split(spaceSeparator, 3);
+                    while (consumed < headerLength)
+                    {
+                        int bytesRecv = viaSocket.Receive(buffer, consumed, headerLength - consumed, SocketFlags.None);
+                        if (bytesRecv < 1)
+                            throw new HttpProxyException("No response was received from http proxy server.");
 
-                if (httpResponseParts.Length != 3)
-                    throw new HttpProxyException("Invalid response received from remote server: " + httpResponse);
+                        consumed += bytesRecv;
+                    }
 
-                switch (httpResponseParts[1])
-                {
-                    case "200":
-                        return viaSocket;
+                    string httpResponse = Encoding.ASCII.GetString(buffer, 0, headerLength);
+                    string[] httpResponseParts = httpResponse.Split('\r')[0].Split(spaceSeparator, 3);
 
-                    case "407":
-                        throw new HttpProxyAuthenticationFailedException("The remote server returned an error: (" + httpResponseParts[1] + ") Proxy Authorization Required");
+                    if (httpResponseParts.Length != 3)
+                        throw new HttpProxyException("Invalid response received from remote server: " + httpResponse);
 
-                    default:
-                        throw new HttpProxyException("The remote server returned an error: (" + httpResponseParts[1] + ") " + httpResponseParts[2]);
+                    switch (httpResponseParts[1])
+                    {
+                        case "200":
+                            return viaSocket;
+
+                        case "407":
+                            throw new HttpProxyAuthenticationFailedException("The remote server returned an error: (" + httpResponseParts[1] + ") Proxy Authorization Required");
+
+                        default:
+                            throw new HttpProxyException("The remote server returned an error: (" + httpResponseParts[1] + ") " + httpResponseParts[2]);
+                    }
                 }
             }
             catch
