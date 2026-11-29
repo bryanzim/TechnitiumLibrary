@@ -136,7 +136,10 @@ namespace TechnitiumLibrary.Net.Tests
                 Assert.Equal(1, legacy.IssuerSignature.Version);
                 Assert.Equal("expired", legacy.IssuerSignature.SigningCertificate.SerialNumber);
 
-                InvalidCertificateException error = Assert.Throws<InvalidCertificateException>(() => legacy.Verify(new Certificate[] { root }));
+                InvalidCertificateException rejected = Assert.Throws<InvalidCertificateException>(() => legacy.Verify(new Certificate[] { root }));
+                Assert.Contains("Version 1", rejected.Message);
+
+                InvalidCertificateException error = Assert.Throws<InvalidCertificateException>(() => legacy.Verify(new Certificate[] { root }, allowVersion1: true));
                 Assert.Contains("expired", error.Message);
             }
         }

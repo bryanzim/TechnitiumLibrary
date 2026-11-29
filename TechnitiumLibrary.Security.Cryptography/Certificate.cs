@@ -319,8 +319,17 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public void Verify(Certificate[] trustedRootCAs)
         {
+            Verify(trustedRootCAs, allowVersion1: false);
+        }
+
+        // Version 1 does not bind the attached issuer; reject it unless the caller opts into legacy verification.
+        public void Verify(Certificate[] trustedRootCAs, bool allowVersion1)
+        {
             if (_issuerSignature == null)
                 throw new InvalidCertificateException("Certificate is not signed.");
+
+            if ((_version < FormatVersion2) && !allowVersion1)
+                throw new InvalidCertificateException("Version 1 certificates are not accepted.");
 
             Certificate issuerCert = _issuerSignature.SigningCertificate;
 
