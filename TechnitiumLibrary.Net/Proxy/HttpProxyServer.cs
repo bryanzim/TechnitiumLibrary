@@ -320,6 +320,15 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 _copy = copy;
             }
+
+            internal bool IsCopyRunning
+            {
+                get
+                {
+                    Task copy = _copy;
+                    return (copy != null) && !copy.IsCompleted;
+                }
+            }
         }
 
         class ProxyServerSession : IDisposable
@@ -475,15 +484,24 @@ namespace TechnitiumLibrary.Net.Proxy
                         HttpRequest? httpRequest;
 
                         // Idle timeout covers the first request and later keep-alive reads.
-                        using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource(CLIENT_REQUEST_TIMEOUT))
+                        // While the origin response is still streaming, do not apply that idle
+                        // timeout or a long download is cut off after 30s.
+                        if (_originCopy.IsCopyRunning)
                         {
-                            try
+                            httpRequest = await HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH);
+                        }
+                        else
+                        {
+                            using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource(CLIENT_REQUEST_TIMEOUT))
                             {
-                                httpRequest = await HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH, timeoutCancellationTokenSource.Token);
-                            }
-                            catch (OperationCanceledException)
-                            {
-                                return; //request timed out; return will cause Dispose() call in finally
+                                try
+                                {
+                                    httpRequest = await HttpRequest.ReadRequestAsync(localStream, MAX_PROXY_CONTENT_LENGTH, timeoutCancellationTokenSource.Token);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    return; //request timed out; return will cause Dispose() call in finally
+                                }
                             }
                         }
 

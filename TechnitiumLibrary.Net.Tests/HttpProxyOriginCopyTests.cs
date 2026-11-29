@@ -42,5 +42,26 @@ namespace TechnitiumLibrary.Net.Tests
                 events.Add("copy");
             }
         }
+
+        [Fact]
+        public async Task IsCopyRunningIsTrueUntilTheOriginCopyCompletes()
+        {
+            HttpProxyServer.OriginCopyGate gate = new HttpProxyServer.OriginCopyGate();
+            TaskCompletionSource<bool> release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            gate.Attach(Wait());
+            Assert.True(gate.IsCopyRunning);
+
+            release.TrySetResult(true);
+            await Task.Yield();
+            await Task.Delay(10);
+
+            Assert.False(gate.IsCopyRunning);
+
+            async Task Wait()
+            {
+                await release.Task;
+            }
+        }
     }
 }
