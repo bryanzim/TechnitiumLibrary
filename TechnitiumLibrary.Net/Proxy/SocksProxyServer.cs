@@ -370,6 +370,9 @@ namespace TechnitiumLibrary.Net.Proxy
             if (addressBytes is null)
                 throw new ArgumentNullException(nameof(addressBytes));
 
+            if (addressBytes.Length == 0)
+                throw new SocksProxyException("SOCKS domain name must not be empty.");
+
             for (int i = 0; i < addressBytes.Length; i++)
             {
                 if (addressBytes[i] > 0x7F)

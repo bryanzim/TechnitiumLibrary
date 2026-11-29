@@ -44,6 +44,9 @@ namespace TechnitiumLibrary.Net
             if ((port < 0) || (port > 65535))
                 throw new ArgumentOutOfRangeException(nameof(port));
 
+            if (address.Length == 0)
+                throw new ArgumentException("Address must not be empty.", nameof(address));
+
             if (IPAddress.TryParse(address, out _))
                 throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
 
@@ -68,7 +71,7 @@ namespace TechnitiumLibrary.Net
         public static bool TryParse(string value, [NotNullWhen(true)] out DomainEndPoint? ep)
         {
             string[] parts = value.Split(':');
-            if (parts.Length > 2)
+            if ((parts.Length > 2) || (parts[0].Length == 0))
             {
                 ep = null;
                 return false;
@@ -165,6 +168,9 @@ namespace TechnitiumLibrary.Net
             set
             {
                 ArgumentNullException.ThrowIfNull(value);
+
+                if (value.Length == 0)
+                    throw new ArgumentException("Address must not be empty.", nameof(value));
 
                 if (IPAddress.TryParse(value, out _))
                     throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
