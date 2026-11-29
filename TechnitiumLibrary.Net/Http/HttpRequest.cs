@@ -71,10 +71,10 @@ namespace TechnitiumLibrary.Net.Http
                 byte[] buffer = new byte[BUFFER_SIZE];
                 int offset = 0;
                 int length = 0;
-                int crlfCount = 0;
+                int headerState = 0;
                 bool firstRead = true;
 
-                while (crlfCount != 4)
+                while (true)
                 {
                     length = await readStream.ReadAsync(buffer, cancellationToken);
                     if (length < 1)
@@ -86,36 +86,33 @@ namespace TechnitiumLibrary.Net.Http
                     }
 
                     firstRead = false;
+                    bool completed = false;
 
                     for (offset = 0; offset < length; offset++)
                     {
-                        switch (buffer[offset])
-                        {
-                            case 13: //CR
-                            case 10: //LF
-                                crlfCount++;
-                                break;
-
-                            default:
-                                crlfCount = 0;
-                                continue;
-                        }
-
-                        if (crlfCount == 4)
+                        if (HttpHeaderBlock.Advance(ref headerState, buffer[offset]))
                         {
                             offset++;
+                            completed = true;
                             break; //http request completed
                         }
                     }
 
                     headerBuffer.Write(buffer, 0, offset);
+
+                    if (completed)
+                        break;
                 }
 
                 //parse http header data from memory stream
-                headerBuffer.Position = 0;
-                StreamReader sR = new StreamReader(headerBuffer);
+                byte[] headerBytes = headerBuffer.GetBuffer();
+                int headerCount = (int)headerBuffer.Length;
+                int lineOffset = 0;
 
-                string[] requestParts = sR.ReadLine().Split(spaceSeparator, 3);
+                if (!HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string requestLine))
+                    throw new InvalidDataException("Invalid HTTP request.");
+
+                string[] requestParts = requestLine.Split(spaceSeparator, 3);
 
                 if (requestParts.Length != 3)
                     throw new InvalidDataException("Invalid HTTP request.");
@@ -148,11 +145,15 @@ namespace TechnitiumLibrary.Net.Http
                     }
                 }
 
-                while (true)
+                bool sawBlankLine = false;
+
+                while (HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string line))
                 {
-                    string line = sR.ReadLine();
-                    if (string.IsNullOrEmpty(line))
+                    if (line.Length == 0)
+                    {
+                        sawBlankLine = true;
                         break;
+                    }
 
                     string[] parts = line.Split(colonSeparator, 2);
                     if (parts.Length != 2)
@@ -160,6 +161,9 @@ namespace TechnitiumLibrary.Net.Http
 
                     httpRequest._headers.Add(parts[0], parts[1]);
                 }
+
+                if (!sawBlankLine)
+                    throw new InvalidDataException("Invalid HTTP request.");
 
                 string strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
                 if (!string.IsNullOrEmpty(strTransferEncoding))
