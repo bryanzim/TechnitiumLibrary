@@ -66,6 +66,8 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<ArgumentException>(() => new AuthenticatorKeyUri("totp", "Example", "user", "AAAA"));
             Assert.Throws<ArgumentException>(() => AuthenticatorKeyUri.Parse("otpauth://totp/Example:user?secret=&issuer=Example"));
             Assert.Throws<ArgumentOutOfRangeException>(() => AuthenticatorKeyUri.Generate("Example", "user", keySize: 8));
+            string strongSecret = Base32.ToBase32String(Encoding.ASCII.GetBytes("12345678901234567890"), true);
+            Assert.Throws<NotSupportedException>(() => new AuthenticatorKeyUri("totp", "Example", "user", strongSecret, algorithm: "MD5"));
 
             AuthenticatorKeyUri generated = AuthenticatorKeyUri.Generate("Example", "user");
             Assert.True(Base32.FromBase32String(generated.Secret).Length >= AuthenticatorKeyUri.MinSecretBytes);

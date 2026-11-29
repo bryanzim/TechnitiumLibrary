@@ -135,9 +135,13 @@ namespace TechnitiumLibrary.Security.OTP
             if (fudge > MaxTotpFudge)
                 fudge = MaxTotpFudge;
 
-            DateTime utcNow = DateTime.UtcNow;
+            if (totp is null)
+                return false;
 
-            if (GetTOTP(utcNow).Equals(totp))
+            DateTime utcNow = DateTime.UtcNow;
+            ReadOnlySpan<byte> presented = System.Text.Encoding.ASCII.GetBytes(totp);
+
+            if (FixedTimeCodeEquals(GetTOTP(utcNow), presented))
                 return true;
 
             int period = _keyUri.Period;
@@ -147,14 +151,23 @@ namespace TechnitiumLibrary.Security.OTP
             {
                 seconds = i * period;
 
-                if (GetTOTP(utcNow.AddSeconds(seconds)).Equals(totp))
+                if (FixedTimeCodeEquals(GetTOTP(utcNow.AddSeconds(seconds)), presented))
                     return true;
 
-                if (GetTOTP(utcNow.AddSeconds(-seconds)).Equals(totp))
+                if (FixedTimeCodeEquals(GetTOTP(utcNow.AddSeconds(-seconds)), presented))
                     return true;
             }
 
             return false;
+        }
+
+        static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
+        {
+            ReadOnlySpan<byte> expectedBytes = System.Text.Encoding.ASCII.GetBytes(expected);
+            if (expectedBytes.Length != presented.Length)
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(expectedBytes, presented);
         }
 
         #endregion

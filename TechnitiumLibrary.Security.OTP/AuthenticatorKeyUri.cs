@@ -52,6 +52,8 @@ namespace TechnitiumLibrary.Security.OTP
             if (algorithm is null)
                 algorithm = "SHA1";
 
+            EnsureSupportedAlgorithm(algorithm);
+
             if ((digits < 6) || (digits > 8))
                 throw new ArgumentOutOfRangeException(nameof(digits), "The digits value must be in 6-8 range.");
 
@@ -88,6 +90,20 @@ namespace TechnitiumLibrary.Security.OTP
             string secret = Base32.ToBase32String(key, true);
 
             return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+        }
+
+        internal static void EnsureSupportedAlgorithm(string algorithm)
+        {
+            switch (algorithm.ToUpperInvariant())
+            {
+                case "SHA1":
+                case "SHA256":
+                case "SHA512":
+                    return;
+
+                default:
+                    throw new NotSupportedException("OTP algorithm is not supported: " + algorithm);
+            }
         }
 
         internal static void EnsureSecretStrength(string secret)
