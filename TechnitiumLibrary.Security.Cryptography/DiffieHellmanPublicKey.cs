@@ -123,12 +123,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             return new BigInteger(buffer2);
         }
 
+        internal const int MaxCustomModulusBits = 8192;
+
         internal static void EnsureStrongCustomModulus(int keySize, BigInteger p, BigInteger g)
         {
-            if ((keySize < 2048) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
-                throw new CryptoException("DiffieHellman custom group modulus must be an odd integer of at least 2048 bits.");
+            if ((keySize < 2048) || (keySize > MaxCustomModulusBits) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
+                throw new CryptoException("DiffieHellman custom group modulus must be an odd integer between 2048 and " + MaxCustomModulusBits + " bits.");
 
-            if (p.GetBitLength() > keySize)
+            if ((p.GetBitLength() > keySize) || (p.GetBitLength() > MaxCustomModulusBits))
                 throw new CryptoException("DiffieHellman custom group modulus is longer than the key size.");
 
             BigInteger pm2 = p - 2;

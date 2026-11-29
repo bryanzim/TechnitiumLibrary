@@ -108,6 +108,16 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void CustomGroupRejectsAModulusAboveTheHardCap()
+        {
+            int bits = DiffieHellmanPublicKey.MaxCustomModulusBits + 8;
+            BigInteger wide = UnsignedOddModulus(bits);
+
+            CryptoException error = Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(bits, wide, new BigInteger(2), new BigInteger(4)));
+            Assert.Contains(DiffieHellmanPublicKey.MaxCustomModulusBits.ToString(), error.Message);
+        }
+
+        [Fact]
         public void EncodedCustomGroupRejectsAModulusLongerThanTheKeySize()
         {
             byte[] publicKey = EncodeCustomPublicKey(2048, UnsignedOddModulus(3072), new BigInteger(2), new BigInteger(4));
