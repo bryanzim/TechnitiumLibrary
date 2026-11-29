@@ -41,6 +41,7 @@ namespace TechnitiumLibrary.Net.Dns
         bool _allowInsecureHttp;
         DomainEndPoint? _domainEndPoint;
         IPEndPoint? _ipEndPoint;
+        string? _ptrDomainName; //reverse lookup result for display only; never used as TLS host/SNI or identity
 
         bool _ipEndPointExpires;
         DateTime _ipEndPointExpiresOn;
@@ -777,6 +778,7 @@ namespace TechnitiumLibrary.Net.Dns
             nsAddress._ipEndPointExpires = _ipEndPointExpires;
             nsAddress._ipEndPointExpiresOn = _ipEndPointExpiresOn;
             nsAddress._metadata = _metadata;
+            nsAddress._ptrDomainName = _ptrDomainName;
 
             nsAddress.ValidateProtocol();
 
@@ -919,7 +921,7 @@ namespace TechnitiumLibrary.Net.Dns
                 {
                     IReadOnlyList<string> ptrDomains = DnsClient.ParseResponsePTR(await dnsClient.ResolveAsync(new DnsQuestionRecord(_ipEndPoint.Address, DnsClass.IN), cancellationToken));
                     if (ptrDomains.Count > 0)
-                        _domainEndPoint = new DomainEndPoint(ptrDomains[0], _ipEndPoint.Port);
+                        _ptrDomainName = ptrDomains[0]; //PTR data is attacker-controlled; keep it out of Host so it never feeds TLS SNI/certificate validation
                 }
                 catch
                 { }
@@ -934,7 +936,7 @@ namespace TechnitiumLibrary.Net.Dns
                 {
                     IReadOnlyList<string> ptrDomains = DnsClient.ParseResponsePTR(await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(_ipEndPoint.Address, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken));
                     if (ptrDomains.Count > 0)
-                        _domainEndPoint = new DomainEndPoint(ptrDomains[0], _ipEndPoint.Port);
+                        _ptrDomainName = ptrDomains[0]; //display only; see ResolveDomainNameAsync
                 }
                 catch
                 { }
@@ -1119,6 +1121,10 @@ namespace TechnitiumLibrary.Net.Dns
 
         public IPEndPoint? IPEndPoint
         { get { return _ipEndPoint; } }
+
+        // Reverse-DNS (PTR) name found by ResolveDomainNameAsync; for display/logging only. It is not Host, not used for SNI/certificate validation, and not part of equality.
+        public string? PtrDomainName
+        { get { return _ptrDomainName; } }
 
         public EndPoint EndPoint
         {
