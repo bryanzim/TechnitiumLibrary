@@ -29,6 +29,12 @@ namespace TechnitiumLibrary.Net.BitTorrent
 {
     class HttpTrackerClient : TrackerClient
     {
+        #region variables
+
+        internal const int MaxAnnounceResponseLength = 8 * 1024 * 1024;
+
+        #endregion
+
         #region constructor
 
         public HttpTrackerClient(Uri trackerURI, byte[] infoHash, TrackerClientID clientID, int customUpdateInterval = 0)
@@ -224,11 +230,13 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.Proxy = _proxy;
+            handler.AllowAutoRedirect = false;
             handler.AutomaticDecompression = GetDecompressionMethods(_clientID.HttpAcceptEncoding);
 
             using (HttpClient httpClient = new HttpClient(handler))
             {
                 httpClient.Timeout = TimeSpan.FromMilliseconds(30000); //30 sec timeout
+                httpClient.MaxResponseContentBufferSize = MaxAnnounceResponseLength;
 
                 httpClient.DefaultRequestHeaders.Add("user-agent", _clientID.HttpUserAgent);
 
