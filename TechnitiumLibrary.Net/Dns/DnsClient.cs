@@ -281,8 +281,14 @@ namespace TechnitiumLibrary.Net.Dns
 
             List<DnsResourceRecord> rootZoneRecords = await ZoneFile.ReadZoneFileFromAsync(rootHintsFile);
 
-            List<NameServerAddress> ipv4RootHints = new List<NameServerAddress>(13);
-            List<NameServerAddress> ipv6RootHints = new List<NameServerAddress>(13);
+            ParseRootHints(rootZoneRecords, out List<NameServerAddress> ipv4Hints, out List<NameServerAddress> ipv6Hints);
+            ApplyRootHints(ipv4Hints, ipv6Hints);
+        }
+
+        internal static void ParseRootHints(IReadOnlyList<DnsResourceRecord> rootZoneRecords, out List<NameServerAddress> ipv4RootHints, out List<NameServerAddress> ipv6RootHints)
+        {
+            ipv4RootHints = new List<NameServerAddress>(13);
+            ipv6RootHints = new List<NameServerAddress>(13);
 
             foreach (DnsResourceRecord nsRecord in rootZoneRecords)
             {
@@ -312,9 +318,16 @@ namespace TechnitiumLibrary.Net.Dns
                     }
                 }
             }
+        }
 
-            IPv4_ROOT_HINTS = ipv4RootHints;
-            IPv6_ROOT_HINTS = ipv6RootHints;
+        // A named.root that parses to nothing for a family (empty, truncated, or without that family's glue) must not wipe the working hints, or recursion would have no servers to start from.
+        internal static void ApplyRootHints(IReadOnlyList<NameServerAddress> ipv4RootHints, IReadOnlyList<NameServerAddress> ipv6RootHints)
+        {
+            if ((ipv4RootHints is not null) && (ipv4RootHints.Count > 0))
+                IPv4_ROOT_HINTS = ipv4RootHints;
+
+            if ((ipv6RootHints is not null) && (ipv6RootHints.Count > 0))
+                IPv6_ROOT_HINTS = ipv6RootHints;
         }
 
         internal const string TrustAnchorDateFormat = "yyyy-MM-ddTHH:mm:sszzz";
