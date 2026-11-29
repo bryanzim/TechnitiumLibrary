@@ -33,7 +33,9 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
         readonly Stream _baseStream;
 
-        readonly byte[] _buffer = new byte[256];
+        // v2 length field allows TLVs after the address block; keep a firm upper bound.
+        internal const int MaxHeaderBufferLength = 2048;
+        readonly byte[] _buffer = new byte[MaxHeaderBufferLength];
         int _offset;
         int _dataOffset;
         int _length;
@@ -162,6 +164,9 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
                     case 2:
                         int addressLength = proxy._buffer[14] << 8 | proxy._buffer[15];
+                        if (addressLength > MaxHeaderBufferLength - 16)
+                            throw new InvalidDataException("PROXY protocol v2 address length exceeds the allowed maximum.");
+
                         if (proxy._length < 16 + addressLength)
                             break;
 
@@ -243,10 +248,23 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
             }
 
             _socketType = SocketType.Stream;
-            _sourceAddress = IPAddress.Parse(sourceAddress);
-            _destinationAddress = IPAddress.Parse(destinationAddress);
-            _sourcePort = ushort.Parse(sourcePort);
-            _destinationPort = ushort.Parse(destinationPort);
+
+            if (!IPAddress.TryParse(sourceAddress, out IPAddress? parsedSource) || !IPAddress.TryParse(destinationAddress, out IPAddress? parsedDestination))
+                throw new InvalidDataException("Invalid PROXY protocol v1 address.");
+
+            if (!ushort.TryParse(sourcePort, out ushort parsedSourcePort) || !ushort.TryParse(destinationPort, out ushort parsedDestinationPort))
+                throw new InvalidDataException("Invalid PROXY protocol v1 port.");
+
+            if ((_addressFamily == AddressFamily.InterNetwork) && ((parsedSource.AddressFamily != AddressFamily.InterNetwork) || (parsedDestination.AddressFamily != AddressFamily.InterNetwork)))
+                throw new InvalidDataException("PROXY protocol TCP4 addresses must be IPv4.");
+
+            if ((_addressFamily == AddressFamily.InterNetworkV6) && ((parsedSource.AddressFamily != AddressFamily.InterNetworkV6) || (parsedDestination.AddressFamily != AddressFamily.InterNetworkV6)))
+                throw new InvalidDataException("PROXY protocol TCP6 addresses must be IPv6.");
+
+            _sourceAddress = parsedSource;
+            _destinationAddress = parsedDestination;
+            _sourcePort = parsedSourcePort;
+            _destinationPort = parsedDestinationPort;
         }
 
         private void ParseVersion2()
@@ -279,25 +297,25 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 case 1:
                     _addressFamily = AddressFamily.InterNetwork;
 
-                    if (addressLength >= 12)
-                    {
-                        _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 4));
-                        _destinationAddress = new IPAddress(new Span<byte>(_buffer, 20, 4));
-                        _sourcePort = (ushort)(_buffer[24] << 8 | _buffer[25]);
-                        _destinationPort = (ushort)(_buffer[26] << 8 | _buffer[27]);
-                    }
+                    if (addressLength < 12)
+                        throw new InvalidDataException("PROXY protocol v2 IPv4 address block is too short.");
+
+                    _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 4));
+                    _destinationAddress = new IPAddress(new Span<byte>(_buffer, 20, 4));
+                    _sourcePort = (ushort)(_buffer[24] << 8 | _buffer[25]);
+                    _destinationPort = (ushort)(_buffer[26] << 8 | _buffer[27]);
                     break;
 
                 case 2:
                     _addressFamily = AddressFamily.InterNetworkV6;
 
-                    if (addressLength >= 36)
-                    {
-                        _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 16));
-                        _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
-                        _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
-                        _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
-                    }
+                    if (addressLength < 36)
+                        throw new InvalidDataException("PROXY protocol v2 IPv6 address block is too short.");
+
+                    _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 16));
+                    _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
+                    _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
+                    _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
                     break;
 
                 case 3:
