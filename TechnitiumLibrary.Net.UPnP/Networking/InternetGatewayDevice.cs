@@ -190,6 +190,41 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         #region private
 
+        internal static string DescriptionOrEmpty(string value)
+        {
+            return value ?? "";
+        }
+
+        internal static IPAddress ParseExternalAddress(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                throw new InternetGatewayDeviceException("UPnP device did not return an external IP address.");
+
+            return IPAddress.Parse(value);
+        }
+
+        internal enum PortForwardDecision
+        {
+            Keep = 0,
+            Refuse = 1,
+            Replace = 2
+        }
+
+        internal static PortForwardDecision DecidePortForward(bool mappingExists, bool sameTarget, bool enabled, int existingLease, uint requestedLease, bool force)
+        {
+            if (!mappingExists)
+                return PortForwardDecision.Replace;
+
+            // A requested permanent lease replaces a mapping that still has an expiry.
+            if (sameTarget && enabled && (requestedLease == 0) && (existingLease == 0))
+                return PortForwardDecision.Keep;
+
+            if (!sameTarget && !force)
+                return PortForwardDecision.Refuse;
+
+            return PortForwardDecision.Replace;
+        }
+
         internal static bool ParseBoolean(string value)
         {
             switch (value.Trim().ToLowerInvariant())
@@ -469,7 +504,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                     XmlNode node = xResp.SelectSingleNode("//NewExternalIPAddress/text()", nsMgr);
 
-                    return IPAddress.Parse(node.Value);
+                    return ParseExternalAddress(node == null ? null : node.Value);
 
                 default:
                     throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
@@ -522,7 +557,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node4 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node5 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new PortMappingEntry(Convert.ToInt32(node1.Value), IPAddress.Parse(node2.Value), ParseBoolean(node3.Value), node4.Value, Convert.ToInt32(node5.Value));
+                    return new PortMappingEntry(Convert.ToInt32(node1.Value), IPAddress.Parse(node2.Value), ParseBoolean(node3.Value), DescriptionOrEmpty(node4 == null ? null : node4.Value), Convert.ToInt32(node5.Value));
 
                 case 714:
                     //The specified value does not exists in the array
@@ -587,7 +622,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node7 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node8 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new GenericPortMappingEntry(RemoteHost, Convert.ToInt32(node2.Value), (ProtocolType)Enum.Parse(typeof(ProtocolType), node3.Value, true), Convert.ToInt32(node4.Value), IPAddress.Parse(node5.Value), ParseBoolean(node6.Value), node7.Value, Convert.ToInt32(node8.Value));
+                    return new GenericPortMappingEntry(RemoteHost, Convert.ToInt32(node2.Value), (ProtocolType)Enum.Parse(typeof(ProtocolType), node3.Value, true), Convert.ToInt32(node4.Value), IPAddress.Parse(node5.Value), ParseBoolean(node6.Value), DescriptionOrEmpty(node7 == null ? null : node7.Value), Convert.ToInt32(node8.Value));
 
                 case 713:
                     //The specified array index is out of bound
@@ -608,10 +643,12 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 if (portMap != null)
                 {
                     bool sameTarget = portMap.InternalEP.Equals(internalEP);
-                    if (sameTarget && portMap.Enabled && (leaseDuration == 0))
+                    PortForwardDecision decision = DecidePortForward(true, sameTarget, portMap.Enabled, portMap.LeaseDuration, leaseDuration, force);
+
+                    if (decision == PortForwardDecision.Keep)
                         return true;
 
-                    if (!sameTarget && !force)
+                    if (decision == PortForwardDecision.Refuse)
                         return false;
 
                     DeletePortMapping(protocol, externalPort);
