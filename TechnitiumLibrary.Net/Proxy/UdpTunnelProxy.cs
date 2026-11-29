@@ -49,9 +49,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _remoteEP = remoteEP;
 
             //start local tunnel socket
-            _tunnelSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            _tunnelSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-
+            _tunnelSocket = OpenTunnelSocket(remoteEP, null);
             _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
 
             _ = Task.Factory.StartNew(PipeTunnelToProxy, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
@@ -63,9 +61,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _remoteEP = remoteEP;
 
             //start local tunnel socket
-            _tunnelSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            _tunnelSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-
+            _tunnelSocket = OpenTunnelSocket(remoteEP, remoteSocket);
             _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
 
             _ = Task.Factory.StartNew(PipeTunnelToRemoteSocket, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
@@ -185,6 +181,9 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _remoteSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
 
+                    if (!IsExpectedRemote(_remoteEP, result.RemoteEndPoint))
+                        continue;
+
                     if (_tunnelRemoteEP is not null)
                         await _tunnelSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), SocketFlags.None, _tunnelRemoteEP);
                 }
@@ -197,6 +196,37 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         #endregion
+
+        internal static AddressFamily TunnelFamily(EndPoint remoteEP, Socket remoteSocket)
+        {
+            if ((remoteEP != null) && (remoteEP.AddressFamily == AddressFamily.InterNetworkV6))
+                return AddressFamily.InterNetworkV6;
+
+            if (((remoteEP == null) || (remoteEP.AddressFamily == AddressFamily.Unspecified)) && (remoteSocket != null) && (remoteSocket.AddressFamily == AddressFamily.InterNetworkV6))
+                return AddressFamily.InterNetworkV6;
+
+            return AddressFamily.InterNetwork;
+        }
+
+        internal static bool IsExpectedRemote(EndPoint expected, EndPoint actual)
+        {
+            if ((expected == null) || (actual == null))
+                return false;
+
+            if ((expected is IPEndPoint expectedIp) && (actual is IPEndPoint actualIp))
+                return (expectedIp.Port == actualIp.Port) && expectedIp.Address.Equals(actualIp.Address);
+
+            return expected.Equals(actual);
+        }
+
+        static Socket OpenTunnelSocket(EndPoint remoteEP, Socket remoteSocket)
+        {
+            AddressFamily family = TunnelFamily(remoteEP, remoteSocket);
+            IPAddress loopback = family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Loopback : IPAddress.Loopback;
+            Socket socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
+            socket.Bind(new IPEndPoint(loopback, 0));
+            return socket;
+        }
 
         #region properties
 
