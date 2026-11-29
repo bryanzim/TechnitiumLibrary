@@ -43,6 +43,19 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<ArgumentException>(() => AuthenticatorKeyUri.Parse("otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer"));
         }
 
+        [Fact]
+        public void TotpValidationCapsTheFudgeWindow()
+        {
+            Assert.Equal(2, Authenticator.MaxTotpFudge);
+
+            Authenticator authenticator = Create(6);
+            string current = authenticator.GetTOTP();
+            Assert.True(authenticator.IsTOTPValid(current));
+
+            string farFuture = authenticator.GetTOTP(DateTime.UtcNow.AddSeconds(authenticator.KeyUri.Period * 10));
+            Assert.False(authenticator.IsTOTPValid(farFuture, 255));
+        }
+
         static Authenticator Create(int digits)
         {
             string secret = Base32.ToBase32String(Encoding.ASCII.GetBytes("12345678901234567890"), true);

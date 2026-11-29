@@ -127,8 +127,14 @@ namespace TechnitiumLibrary.Security.OTP
             return TOTP(_key, dateTime, 0, _keyUri.Period, _keyUri.Digits, _keyUri.Algorithm);
         }
 
-        public bool IsTOTPValid(string totp, byte fudge = 10)
+        // Default fudge is one period on each side. Cap at MaxTotpFudge so callers cannot open a multi-minute window.
+        public const byte MaxTotpFudge = 2;
+
+        public bool IsTOTPValid(string totp, byte fudge = 1)
         {
+            if (fudge > MaxTotpFudge)
+                fudge = MaxTotpFudge;
+
             DateTime utcNow = DateTime.UtcNow;
 
             if (GetTOTP(utcNow).Equals(totp))
