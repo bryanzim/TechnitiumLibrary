@@ -41,7 +41,21 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData("LOCALHOST", true)]
         [InlineData("app.localhost", true)]
         [InlineData("metadata.google.internal", true)]
+        [InlineData("localhost.localdomain", true)]
+        [InlineData("LocalHost.LocalDomain", true)]
+        [InlineData("printer.local", true)]
+        [InlineData("db.internal", true)]
+        [InlineData("nas.lan", true)]
+        [InlineData("router.home.arpa", true)]
+        [InlineData("home.arpa", true)]
+        [InlineData("metadata.goog", true)]
+        [InlineData("metadata", true)]
+        [InlineData("instance-data", true)]
         [InlineData("example.com", false)]
+        [InlineData("localdomain.example.com", false)]
+        [InlineData("notlocal.example", false)]
+        [InlineData("internal.example.com", false)]
+        [InlineData("arpa", false)]
         public void DomainNamesAreClassified(string host, bool local)
         {
             Assert.Equal(local, HttpProxyServer.IsLocalDestination(new DomainEndPoint(host, 80)));

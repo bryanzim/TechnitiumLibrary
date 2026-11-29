@@ -388,14 +388,41 @@ namespace TechnitiumLibrary.Net.Proxy
                         if (IPAddress.TryParse(host, out IPAddress? literal))
                             return NetUtilities.IsPrivateIP(literal);
 
-                        return IsLoopbackHostName(host)
-                            || host.Equals("metadata.google.internal", StringComparison.OrdinalIgnoreCase)
-                            || host.Equals("metadata", StringComparison.OrdinalIgnoreCase);
+                        return IsLoopbackHostName(host) || IsInternalHostName(host);
                     }
 
                 default:
                     return false;
             }
+        }
+
+        static readonly string[] _internalHostExactNames = ["localhost.localdomain", "metadata", "metadata.goog", "instance-data"];
+        static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa"];
+
+        // Host names that name the local machine, the local network, or a cloud metadata service (localhost.localdomain, *.local, *.internal, *.lan, *.home.arpa, metadata.goog, instance-data).
+        internal static bool IsInternalHostName(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+
+            foreach (string name in _internalHostExactNames)
+            {
+                if (host.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            if (host.Equals("home.arpa", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            foreach (string suffix in _internalHostSuffixes)
+            {
+                if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+
+            return false;
         }
 
         internal static bool IsLoopbackHostName(string host)
