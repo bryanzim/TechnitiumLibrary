@@ -422,7 +422,32 @@ namespace TechnitiumLibrary.Net.Mail
             if (string.IsNullOrWhiteSpace(host))
                 return true;
 
-            return IPAddress.TryParse(host.Trim().TrimEnd('.'), out _);
+            if (IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
+                return true;
+
+            // A bypassed destination is connected directly (not through the proxy), so the SSRF filter must run locally.
+            return IsMailExchangerBypassed(proxy, host);
+        }
+
+        // NetProxy connects bypassed destinations directly and without any host policy; those must be resolved and filtered here.
+        internal static bool IsMailExchangerBypassed(NetProxy? proxy, string host)
+        {
+            if ((proxy is null) || string.IsNullOrWhiteSpace(host))
+                return false;
+
+            string trimmed = host.Trim().TrimEnd('.');
+
+            try
+            {
+                if (IPAddress.TryParse(trimmed, out IPAddress? address))
+                    return proxy.IsBypassed(new IPEndPoint(address, 0));
+
+                return proxy.IsBypassed(new DomainEndPoint(trimmed, 0));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         internal static void EnsureMailExchangerHostAllowedWithoutResolve(string host, bool allowPrivate)
@@ -564,27 +589,30 @@ namespace TechnitiumLibrary.Net.Mail
             // Certificate checks use the SMTP hostname; the socket connects to the already-validated address.
             _smtpTargetHost = host;
 
+            // A proxy-bypassed destination is connected directly, so it is resolved, filtered, and dialed by validated IP without the proxy.
+            NetProxy proxy = IsMailExchangerBypassed(_proxy, host) ? null : _proxy;
+
             if (connectAddress is null)
             {
                 // When a proxy is configured, skip local DNS for hostnames so the name does not leak past Tor/SOCKS.
-                if ((_proxy is not null) && !IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
+                if ((proxy is not null) && !IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
                     connectAddress = null; // tunnel via DomainEndPoint below
                 else
                     connectAddress = await ResolveAllowedMailExchangerAsync(host, AllowPrivateMailExchangers || allowPrivateHost);
             }
 
-            if ((_proxy == null) && !_smtpOverTls)
+            if ((proxy == null) && !_smtpOverTls)
             {
                 base.Host = connectAddress.ToString();
                 base.Port = port;
             }
             else if (connectAddress is null)
             {
-                await EnsureTunnelAsync(new DomainEndPoint(host, port), _smtpOverTls, _ignoreCertificateErrors, _proxy);
+                await EnsureTunnelAsync(new DomainEndPoint(host, port), _smtpOverTls, _ignoreCertificateErrors, proxy);
             }
             else
             {
-                await EnsureTunnelAsync(new IPEndPoint(connectAddress, port), _smtpOverTls, _ignoreCertificateErrors, _proxy);
+                await EnsureTunnelAsync(new IPEndPoint(connectAddress, port), _smtpOverTls, _ignoreCertificateErrors, proxy);
             }
 
             await base.SendMailAsync(message);

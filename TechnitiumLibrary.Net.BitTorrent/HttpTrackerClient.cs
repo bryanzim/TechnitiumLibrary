@@ -24,6 +24,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Proxy;
 
@@ -58,6 +59,72 @@ namespace TechnitiumLibrary.Net.BitTorrent
             handler.UseProxy = proxy is not null;
             handler.Proxy = proxy;
             return handler;
+        }
+
+        // True when the request is not tunneled through the proxy: no proxy at all, or the destination is on its bypass list.
+        internal static bool ConnectsDirectly(NetProxy proxy, Uri trackerUri)
+        {
+            if (proxy is null)
+                return true;
+
+            if (trackerUri is null)
+                return false;
+
+            try
+            {
+                return proxy.IsBypassed(trackerUri);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        internal static Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> CreateFilteredConnectCallback(Func<string, CancellationToken, Task<IPAddress[]>> resolver = null)
+        {
+            return async (context, cancellationToken) => await ConnectFilteredAsync(context.DnsEndPoint, resolver, cancellationToken).ConfigureAwait(false);
+        }
+
+        internal static async Task<Stream> ConnectFilteredAsync(DnsEndPoint dns, Func<string, CancellationToken, Task<IPAddress[]>> resolver, CancellationToken cancellationToken)
+        {
+            resolver ??= (host, token) => System.Net.Dns.GetHostAddressesAsync(host, token);
+
+            {
+                // Name/literal policy first (no DNS), then resolve once, validate every result, and connect to those same addresses.
+                await EnsureTrackerHostAllowedAsync(dns.Host, resolveHostnames: false, cancellationToken).ConfigureAwait(false);
+
+                IPAddress[] addresses;
+                if (IPAddress.TryParse(dns.Host, out IPAddress literal))
+                {
+                    addresses = new[] { literal };
+                }
+                else
+                {
+                    addresses = await resolver(dns.Host, cancellationToken).ConfigureAwait(false);
+
+                    if (!AreTrackerAddressesAllowed(addresses))
+                        throw new TrackerClientException("Tracker URI host is not allowed.");
+                }
+
+                foreach (IPAddress address in addresses)
+                {
+                    if (IsDiscardedPeerAddress(address))
+                        continue;
+
+                    Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(new IPEndPoint(address, dns.Port), cancellationToken).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                    }
+                }
+
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+            }
         }
 
         internal static void ParseCompactPeersIPv4(byte[] data, List<IPEndPoint> peers)
@@ -230,46 +297,18 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (_clientID.NoPeerID)
                 queryString += "&no_peer_id=1";
 
-            await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: _proxy is null);
+            // A proxy-bypassed tracker is connected directly (not via the proxy), so it needs the same local resolve+filter as no proxy.
+            bool direct = ConnectsDirectly(_proxy, _trackerURI);
+
+            await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: direct);
 
             SocketsHttpHandler handler = CreateHandler(_proxy);
             handler.AllowAutoRedirect = false;
             handler.AutomaticDecompression = GetDecompressionMethods(_clientID.HttpAcceptEncoding);
 
-            // ConnectCallback only sees the destination on a direct connect. With a proxy it sees the proxy hop.
-            if (_proxy is null)
-            {
-                handler.ConnectCallback = async (context, cancellationToken) =>
-                {
-                    DnsEndPoint dns = context.DnsEndPoint;
-                    await EnsureTrackerHostAllowedAsync(dns.Host, resolveHostnames: true, cancellationToken).ConfigureAwait(false);
-
-                    IPAddress[] addresses;
-                    if (IPAddress.TryParse(dns.Host, out IPAddress literal))
-                        addresses = new[] { literal };
-                    else
-                        addresses = await System.Net.Dns.GetHostAddressesAsync(dns.Host, cancellationToken).ConfigureAwait(false);
-
-                    foreach (IPAddress address in addresses)
-                    {
-                        if (IsDiscardedPeerAddress(address))
-                            continue;
-
-                        Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                        try
-                        {
-                            await socket.ConnectAsync(new IPEndPoint(address, dns.Port), cancellationToken).ConfigureAwait(false);
-                            return new NetworkStream(socket, ownsSocket: true);
-                        }
-                        catch
-                        {
-                            socket.Dispose();
-                        }
-                    }
-
-                    throw new TrackerClientException("Tracker URI host is not allowed.");
-                };
-            }
+            // ConnectCallback only sees the destination on a direct connect. With a (non-bypassed) proxy it sees the proxy hop.
+            if (direct)
+                handler.ConnectCallback = CreateFilteredConnectCallback();
 
             using (HttpClient httpClient = new HttpClient(handler))
             {
