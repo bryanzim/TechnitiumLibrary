@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -52,6 +52,7 @@ namespace TechnitiumLibrary.Net.Mail
         bool _ignoreCertificateErrors;
         int _directDeliveryPort = 25;
         bool _allowPrivateMailExchangers;
+        bool _allowPlaintextAuth;
         string _smtpTargetHost;
 
         TunnelProxy _tunnelProxy;
@@ -265,6 +266,8 @@ namespace TechnitiumLibrary.Net.Mail
                     return;
                 }
 
+                EnsureCredentialsAllowed(Credentials, _smtpOverTls || EnableSsl, _allowPlaintextAuth);
+
                 // Explicit relay Host is operator-configured; do not apply MX private-address SSRF policy.
                 await DeliverAsync(message, _host, _port, allowPrivateHost: true);
             }
@@ -382,9 +385,15 @@ namespace TechnitiumLibrary.Net.Mail
             }
 
             Exception lastError = null;
+            int attempts = 0;
 
             foreach (string mxDomain in mxDomains)
             {
+                if (attempts >= MaxMailExchangerAttempts)
+                    break;
+
+                attempts++;
+
                 try
                 {
                     await DeliverToMailExchangerAsync(message, mxDomain);
@@ -458,6 +467,15 @@ namespace TechnitiumLibrary.Net.Mail
             if (!IsAllowedMailExchangerHost(host))
                 throw new SmtpException("The mail exchanger host is not allowed: " + host);
         }
+
+        // Credentials are sent in the clear unless the channel is TLS; refuse unless the caller explicitly opted in.
+        internal static void EnsureCredentialsAllowed(ICredentialsByHost? credentials, bool tls, bool allowPlaintextAuth)
+        {
+            if ((credentials is not null) && !tls && !allowPlaintextAuth)
+                throw new InvalidOperationException("SMTP credentials would be sent without TLS. Enable SmtpOverTls or EnableSsl, or set AllowPlaintextAuth to accept cleartext authentication.");
+        }
+
+        internal const int MaxMailExchangerAttempts = 5;
 
         internal static bool IsNullMailExchanger(string exchange)
         {
@@ -852,6 +870,13 @@ namespace TechnitiumLibrary.Net.Mail
         {
             get { return _proxy; }
             set { _proxy = value; }
+        }
+
+        // Credentials are refused without TLS (SmtpOverTls or EnableSsl) unless this is set.
+        public bool AllowPlaintextAuth
+        {
+            get { return _allowPlaintextAuth; }
+            set { _allowPlaintextAuth = value; }
         }
 
         public bool SmtpOverTls
