@@ -3039,6 +3039,20 @@ namespace TechnitiumLibrary.Net.Dns
 
                             if (response.Answer.Count > 0)
                             {
+                                // Wildcard-expanded answers under NXDOMAIN need the same next-closer proof as NoError.
+                                foreach (DnsResourceRecord rrsigRecord in response.Answer)
+                                {
+                                    if (rrsigRecord.Type != DnsResourceRecordType.RRSIG)
+                                        continue;
+
+                                    if (DnsRRSIGRecordData.IsWildcard(rrsigRecord, out string? nextCloserName))
+                                    {
+                                        DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
+                                        DnssecProofOfNonExistence wildcardProof = await GetValidatedProofOfNonExistenceAsync(response, rrsigRecord.Name, rrsig.TypeCovered, context, true, nextCloserName, rrsig.SignersName);
+                                        ValidateWildcardExpansionProof(response, rrsigRecord.Name, rrsig.TypeCovered, rrsigRecord.Class, wildcardProof);
+                                    }
+                                }
+
                                 DnsResourceRecord? lastRR = response.GetLastAnswerRecord();
                                 if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
                                     qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
