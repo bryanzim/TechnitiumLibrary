@@ -323,7 +323,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     statusString = sb.ToString();
                 }
 
-                string response = "HTTP/1.1 " + statusCode + " " + statusString + "\r\nDate: " + DateTime.UtcNow.ToString("R", CultureInfo.InvariantCulture) + "\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: " + content.Length + "\r\n\r\n" + content;
+                string authenticate = statusCode == 407 ? "Proxy-Authenticate: Basic realm=\"Proxy\"\r\n" : "";
+                string response = "HTTP/1.1 " + statusCode + " " + statusString + "\r\nDate: " + DateTime.UtcNow.ToString("R", CultureInfo.InvariantCulture) + "\r\n" + authenticate + "Connection: close\r\nContent-Type: text/html\r\nContent-Length: " + content.Length + "\r\n\r\n" + content;
 
                 try
                 {
