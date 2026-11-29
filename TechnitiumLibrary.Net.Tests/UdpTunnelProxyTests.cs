@@ -40,6 +40,19 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void DisposeClosesTheRemoteSocket()
+        {
+            Socket remote = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            remote.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+            UdpTunnelProxy tunnel = new UdpTunnelProxy(remote, remote.LocalEndPoint);
+            tunnel.Dispose();
+
+            Assert.ThrowsAny<ObjectDisposedException>(() => remote.Receive(new byte[1]));
+            Assert.True(tunnel.IsBroken);
+        }
+
+        [Fact]
         public async Task DatagramsFromAnotherRemoteAreDropped()
         {
             using (Socket remote = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))

@@ -80,6 +80,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
             _tunnelSocket?.Dispose();
 
+            _remoteSocket?.Dispose();
+
             _proxyUdpHandler?.Dispose();
 
             GC.SuppressFinalize(this);
