@@ -100,6 +100,44 @@ namespace TechnitiumLibrary.Net.Proxy
             return true;
         }
 
+        // Empty or null means "keep the first peer" (unspecified). Otherwise any listed peer may match.
+        internal static bool MatchesAnyExpectedBindPeer(IPEndPoint accepted, IPEndPoint[] expectedPeers)
+        {
+            if ((expectedPeers is null) || (expectedPeers.Length == 0))
+                return true;
+
+            for (int i = 0; i < expectedPeers.Length; i++)
+            {
+                if (MatchBindPeer(accepted, expectedPeers[i]))
+                    return true;
+            }
+
+            return false;
+        }
+
+        internal static async Task<IPEndPoint[]> ResolveExpectedBindPeersAsync(EndPoint expected, CancellationToken cancellationToken = default)
+        {
+            if (expected is null)
+                return Array.Empty<IPEndPoint>();
+
+            if (expected is IPEndPoint ip)
+            {
+                if (IsUnspecifiedBindAddress(ip.Address))
+                    return Array.Empty<IPEndPoint>();
+
+                return new IPEndPoint[] { ip };
+            }
+
+            if (expected is DomainEndPoint domain)
+            {
+                // Domain BIND destinations must resolve and match; do not accept an arbitrary first peer.
+                IPEndPoint resolved = await domain.GetIPEndPointAsync(cancellationToken: cancellationToken);
+                return new IPEndPoint[] { resolved };
+            }
+
+            return Array.Empty<IPEndPoint>();
+        }
+
         static bool IsUnspecifiedBindAddress(IPAddress address)
         {
             if (address == null)
@@ -247,15 +285,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
             public async Task<Socket> AcceptAsync(CancellationToken cancellationToken = default)
             {
-                // A domain destination cannot be matched without resolving it, so the first connection is kept.
-                IPEndPoint expected = _expectedRemoteEP as IPEndPoint;
+                IPEndPoint[] expectedPeers = await ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken);
 
                 while (true)
                 {
                     Socket remoteSocket = await _socket.AcceptAsync(cancellationToken);
                     _remoteEP = remoteSocket.RemoteEndPoint;
 
-                    if (MatchBindPeer(remoteSocket.RemoteEndPoint as IPEndPoint, expected))
+                    if (MatchesAnyExpectedBindPeer(remoteSocket.RemoteEndPoint as IPEndPoint, expectedPeers))
                         return remoteSocket;
 
                     try

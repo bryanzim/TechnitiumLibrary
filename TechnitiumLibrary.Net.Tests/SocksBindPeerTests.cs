@@ -52,6 +52,34 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void MatchesAnyExpectedBindPeerRequiresOneListedAddress()
+        {
+            IPEndPoint accepted = new IPEndPoint(IPAddress.Parse("203.0.113.8"), 40000);
+            IPEndPoint[] peers = new IPEndPoint[]
+            {
+                new IPEndPoint(IPAddress.Parse("203.0.113.5"), 0),
+                new IPEndPoint(IPAddress.Parse("203.0.113.8"), 0)
+            };
+
+            Assert.True(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(accepted, null));
+            Assert.True(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(accepted, Array.Empty<IPEndPoint>()));
+            Assert.True(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(accepted, peers));
+            Assert.False(DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(accepted, new IPEndPoint[] { new IPEndPoint(IPAddress.Parse("203.0.113.5"), 0) }));
+        }
+
+        [Fact]
+        public async Task ResolveExpectedBindPeersKeepsDomainNamesFromMatchingAnyPeer()
+        {
+            IPEndPoint[] loopback = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(new DomainEndPoint("localhost", 9));
+
+            Assert.NotEmpty(loopback);
+            Assert.Contains(loopback, peer => IPAddress.IsLoopback(peer.Address));
+
+            IPEndPoint[] unspecified = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(new IPEndPoint(IPAddress.Any, 9));
+            Assert.Empty(unspecified);
+        }
+
+        [Fact]
         public async Task AcceptAsyncReturnsThePeerThatMatchesTheBindRequest()
         {
             using (IProxyServerBindHandler handler = BindHarness.Listen(new IPEndPoint(IPAddress.Loopback, 0)))
