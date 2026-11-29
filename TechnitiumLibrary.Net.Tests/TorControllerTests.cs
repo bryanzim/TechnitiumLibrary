@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Net;
+using System.Text;
 using TechnitiumLibrary.Net.Tor;
 using Xunit;
 
@@ -75,6 +76,36 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 Assert.Throws<TorControllerException>(() => TorController.ReadTorLine(reader, 8));
             }
+        }
+
+        [Fact]
+        public void LoneCarriageReturnsStillRespectTheControlLineCap()
+        {
+            StringBuilder payload = new StringBuilder(40);
+            for (int i = 0; i < 20; i++)
+            {
+                payload.Append('\r');
+                payload.Append('a');
+            }
+            payload.Append('\n');
+
+            using (StringReader reader = new StringReader(payload.ToString()))
+            {
+                Assert.Throws<TorControllerException>(() => TorController.ReadTorLine(reader, 8));
+            }
+        }
+
+        [Fact]
+        public void TryDeleteTorrcRemovesAnExistingFile()
+        {
+            string path = Path.Combine(Path.GetTempPath(), "technitium-torrc-test-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(path, "HashedControlPassword x\n");
+
+            TorController.TryDeleteTorrc(path);
+
+            Assert.False(File.Exists(path));
+            TorController.TryDeleteTorrc(path);
+            TorController.TryDeleteTorrc(null);
         }
 
         [Fact]

@@ -447,6 +447,9 @@ namespace TechnitiumLibrary.Net.Mail
                     if (value == '\n')
                         return line.ToString();
 
+                    if (line.Length >= MaxLineLength)
+                        throw new Pop3Exception("POP3 line exceeds the allowed maximum.");
+
                     line.Append('\r');
                     sawCarriageReturn = false;
                 }

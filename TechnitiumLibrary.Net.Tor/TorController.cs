@@ -54,6 +54,7 @@ namespace TechnitiumLibrary.Net.Tor
 
         Process _process;
         Socket _socket;
+        string _configPath;
 
         StreamWriter _sW;
         StreamReader _sR;
@@ -243,6 +244,7 @@ namespace TechnitiumLibrary.Net.Tor
                 config.Append("SocksPort ").Append(_Socks5EP.ToString()).Append('\n');
                 config.Append(FormatProxyTorrcLines(_proxyType, _proxyHost, _proxyPort, _proxyCredential));
                 File.WriteAllText(configPath, config.ToString());
+                _configPath = configPath;
 
                 string arguments = "-f \"" + configPath + "\"";
 
@@ -343,8 +345,26 @@ namespace TechnitiumLibrary.Net.Tor
                     _sR.Dispose();
                     _process.Dispose();
                     _process = null;
+
+                    // Remove torrc so hashed control password / proxy authenticator secrets are not left on disk.
+                    TryDeleteTorrc(_configPath);
+                    _configPath = null;
                 }
             }
+        }
+
+        internal static void TryDeleteTorrc(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return;
+
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch
+            { }
         }
 
         internal const int MaxControlLineLength = 64 * 1024;
@@ -386,6 +406,9 @@ namespace TechnitiumLibrary.Net.Tor
                 {
                     if (value == '\n')
                         return line.ToString();
+
+                    if (line.Length >= maxLength)
+                        throw new TorControllerException("Tor control line exceeds the allowed maximum.");
 
                     line.Append('\r');
                     sawCarriageReturn = false;

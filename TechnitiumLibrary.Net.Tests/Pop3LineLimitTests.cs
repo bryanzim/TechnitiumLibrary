@@ -28,6 +28,24 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void LoneCarriageReturnsStillRespectTheLineCap()
+        {
+            // A stream of "\ra" pairs used to append '\r' without a length check and bypass MaxLineLength.
+            StringBuilder payload = new StringBuilder(Pop3Client.MaxLineLength + 16);
+            for (int i = 0; i < Pop3Client.MaxLineLength + 4; i++)
+            {
+                payload.Append('\r');
+                payload.Append('a');
+            }
+            payload.Append("\r\n");
+
+            using (StringReader reader = new StringReader(payload.ToString()))
+            {
+                Assert.Throws<Pop3Exception>(() => Pop3Client.ReadPop3Line(reader));
+            }
+        }
+
+        [Fact]
         public void DefaultTimeoutsAreThirtySeconds()
         {
             Assert.Equal(30000, Pop3Client.DefaultTimeoutMilliseconds);
