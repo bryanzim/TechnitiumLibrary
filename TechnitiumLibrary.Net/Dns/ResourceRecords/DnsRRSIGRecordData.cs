@@ -176,11 +176,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         break;
 
                     case DnssecAlgorithm.DSA:
-                    case DnssecAlgorithm.RSASHA1:
                     case DnssecAlgorithm.DSA_NSEC3_SHA1:
-                    case DnssecAlgorithm.RSASHA1_NSEC3_SHA1:
                         hash = SHA1.HashData(mS);
                         break;
+
+                    //RSASHA1 and RSASHA1_NSEC3_SHA1 signatures are obsolete (RFC 8624) and are reported as unsupported
 
                     case DnssecAlgorithm.RSASHA256:
                     case DnssecAlgorithm.ECDSAP256SHA256:

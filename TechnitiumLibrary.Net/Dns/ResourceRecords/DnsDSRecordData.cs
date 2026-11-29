@@ -126,10 +126,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             switch (algorithm)
             {
                 //case DnssecAlgorithm.RSAMD5: depricated
-                case DnssecAlgorithm.RSASHA1:
+                //case DnssecAlgorithm.RSASHA1: SHA-1 signatures are obsolete (RFC 8624); records still parse but are not trusted
+                //case DnssecAlgorithm.RSASHA1_NSEC3_SHA1: SHA-1 signatures are obsolete (RFC 8624); records still parse but are not trusted
                 case DnssecAlgorithm.RSASHA256:
                 case DnssecAlgorithm.RSASHA512:
-                case DnssecAlgorithm.RSASHA1_NSEC3_SHA1:
                 case DnssecAlgorithm.ECDSAP256SHA256:
                 case DnssecAlgorithm.ECDSAP384SHA384:
                 case DnssecAlgorithm.ED25519:

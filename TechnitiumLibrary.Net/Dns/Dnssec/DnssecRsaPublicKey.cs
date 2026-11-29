@@ -108,8 +108,8 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             Buffer.BlockCopy(_rawPublicKey, headerLength + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
         }
 
-        internal const int MaxExponentBytes = 512;
-        internal const int MinModulusBytes = 64;   // 512-bit floor for parsing; smaller keys are unsupported in practice
+        internal const int MaxExponentBytes = 8;   // real-world keys use a 3 byte exponent (65537); a huge exponent only burns verification CPU
+        internal const int MinModulusBytes = 128;  // 1024-bit floor for parsing (RFC vectors / legacy zones); prefer 2048+ in practice
         internal const int MaxModulusBytes = 512;  // 4096-bit
 
         #endregion
