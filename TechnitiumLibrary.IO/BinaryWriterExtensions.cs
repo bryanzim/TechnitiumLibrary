@@ -29,6 +29,14 @@ namespace TechnitiumLibrary.IO
 
         public static void WriteBuffer(this BinaryWriter bW, byte[] buffer, int offset, int count)
         {
+            // validate before WriteLength so a bad range never leaves a length prefix without its payload in the stream
+            ArgumentNullException.ThrowIfNull(buffer);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+
+            if (count > buffer.Length - offset)
+                throw new ArgumentException("Offset and count exceed the length of the buffer.");
+
             WriteLength(bW, count);
             bW.Write(buffer, offset, count);
         }
