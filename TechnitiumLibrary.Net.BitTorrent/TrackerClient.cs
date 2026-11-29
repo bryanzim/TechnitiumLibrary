@@ -194,7 +194,13 @@ namespace TechnitiumLibrary.Net.BitTorrent
             return sawAddress;
         }
 
-        internal static async Task EnsureTrackerHostAllowedAsync(string host, CancellationToken cancellationToken = default)
+        internal static Task EnsureTrackerHostAllowedAsync(string host, CancellationToken cancellationToken = default)
+        {
+            return EnsureTrackerHostAllowedAsync(host, resolveHostnames: true, cancellationToken);
+        }
+
+        // When a proxy is configured, skip local DNS for hostnames so names do not leak past SOCKS/Tor.
+        internal static async Task EnsureTrackerHostAllowedAsync(string host, bool resolveHostnames, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(host))
                 throw new TrackerClientException("Tracker URI host is not allowed.");
@@ -210,6 +216,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                 return;
             }
+
+            if (!resolveHostnames)
+                return;
 
             IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
             if (!AreTrackerAddressesAllowed(addresses))

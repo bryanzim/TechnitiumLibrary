@@ -219,7 +219,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (_clientID.NoPeerID)
                 queryString += "&no_peer_id=1";
 
-            await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost);
+            await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: _proxy is null);
 
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.Proxy = _proxy;
@@ -232,7 +232,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 handler.ConnectCallback = async (context, cancellationToken) =>
                 {
                     DnsEndPoint dns = context.DnsEndPoint;
-                    await EnsureTrackerHostAllowedAsync(dns.Host, cancellationToken).ConfigureAwait(false);
+                    await EnsureTrackerHostAllowedAsync(dns.Host, resolveHostnames: true, cancellationToken).ConfigureAwait(false);
 
                     IPAddress[] addresses;
                     if (IPAddress.TryParse(dns.Host, out IPAddress literal))
