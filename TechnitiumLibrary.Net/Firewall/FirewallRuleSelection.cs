@@ -32,6 +32,13 @@ namespace TechnitiumLibrary.Net.Firewall
             return LocalPortsTargetPort(localPorts, port);
         }
 
+        // AddApplication/AddRuleVista defaults are enabled inbound allow. Removals and existence
+        // checks must not delete or prefer unrelated block/outbound/disabled rules for the same app.
+        internal static bool MatchesManagedApplicationRule(bool nameOrPathMatched, bool enabled, bool isAllow, bool isInbound)
+        {
+            return nameOrPathMatched && enabled && isAllow && isInbound;
+        }
+
         static bool LocalPortsInclude(string localPorts, int port, bool includeWildcard)
         {
             if (string.IsNullOrEmpty(localPorts) || (port < 0) || (port > 65535))

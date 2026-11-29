@@ -158,8 +158,14 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if (FirewallRuleMatches(rule, name, applicationPath))
+                if (FirewallRuleSelection.MatchesManagedApplicationRule(
+                        FirewallRuleMatches(rule, name, applicationPath),
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                {
                     removeRules.Add(rule);
+                }
             }
 
             foreach (INetFwRule rule in removeRules)
@@ -189,22 +195,26 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if (FirewallRuleMatches(rule, name, applicationPath))
-                {
-                    if ((protocol != Protocol.Unknown) && (rule.Protocol != (int)protocol))
-                        continue;
+                if (!FirewallRuleMatches(rule, name, applicationPath))
+                    continue;
 
-                    if (rule.Enabled)
-                    {
-                        if (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW)
-                            return RuleStatus.Allowed;
-                        else
-                            return RuleStatus.Blocked;
-                    }
+                if ((protocol != Protocol.Unknown) && (rule.Protocol != (int)protocol))
+                    continue;
+
+                // Prefer reporting an enabled inbound allow/block. Ignore unrelated directions.
+                if (rule.Direction != NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN)
+                    continue;
+
+                if (rule.Enabled)
+                {
+                    if (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW)
+                        return RuleStatus.Allowed;
                     else
-                    {
-                        return RuleStatus.Disabled;
-                    }
+                        return RuleStatus.Blocked;
+                }
+                else
+                {
+                    return RuleStatus.Disabled;
                 }
             }
 
