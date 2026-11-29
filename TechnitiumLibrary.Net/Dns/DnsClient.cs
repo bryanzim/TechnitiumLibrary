@@ -3492,10 +3492,45 @@ namespace TechnitiumLibrary.Net.Dns
                 await DnssecValidateSignatureAsync(response, response.Authority, dnsKeyRecords, unsignedZones, true, false, context);
 
             if (response.Additional.Count > 1) //OPT record always exists
+            {
                 await DnssecValidateSignatureAsync(response, response.Additional, dnsKeyRecords, unsignedZones, false, true, context);
+                // Additional wildcard expansions are not covered by Answer next-closer proofs; demote them.
+                DemoteAdditionalWildcardRecords(response.Additional);
+            }
 
             //update all record status
             response.SetDnssecStatusForAllRecords(DnssecStatus.Indeterminate);
+        }
+
+        internal static void DemoteAdditionalWildcardRecords(IReadOnlyList<DnsResourceRecord> additional)
+        {
+            if (additional is null)
+                return;
+
+            for (int i = 0; i < additional.Count; i++)
+            {
+                DnsResourceRecord record = additional[i];
+                if (record.Type != DnsResourceRecordType.RRSIG)
+                    continue;
+
+                if (!DnsRRSIGRecordData.IsWildcard(record, out _))
+                    continue;
+
+                DnsRRSIGRecordData rrsig = (record.RDATA as DnsRRSIGRecordData)!;
+                record.SetDnssecStatus(DnssecStatus.Indeterminate, force: true);
+
+                for (int j = 0; j < additional.Count; j++)
+                {
+                    DnsResourceRecord candidate = additional[j];
+                    if ((candidate.Type == rrsig.TypeCovered)
+                        && (candidate.Class == record.Class)
+                        && DnsDatagram.EqualsIgnoreCaseAscii(candidate.Name, record.Name)
+                        && (candidate.DnssecStatus == DnssecStatus.Secure))
+                    {
+                        candidate.SetDnssecStatus(DnssecStatus.Indeterminate, force: true);
+                    }
+                }
+            }
         }
 
         private static async Task DnssecValidateSignatureAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, IReadOnlyList<string>? unsignedZones, bool isAuthoritySection, bool isAdditionalSection, ResolverContext? context = null)
