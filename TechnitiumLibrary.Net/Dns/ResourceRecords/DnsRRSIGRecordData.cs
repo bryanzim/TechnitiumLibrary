@@ -456,7 +456,19 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         return false; //too many crypto failures
                     }
 
-                    if (dnsKey.PublicKey.IsSignatureValid(hash, _signature, hashAlgorithm))
+                    bool signatureValid;
+
+                    try
+                    {
+                        signatureValid = dnsKey.PublicKey.IsSignatureValid(hash, _signature, hashAlgorithm);
+                    }
+                    catch (CryptographicException)
+                    {
+                        //Wrong-length ECDSA/RSA signatures are Bogus, not a validator failure.
+                        signatureValid = false;
+                    }
+
+                    if (signatureValid)
                     {
                         //Rename only after this RRSIG verifies. Doing it while hashing would let a
                         //later invalid RRSIG stick a wider wildcard owner onto an already-valid NSEC.

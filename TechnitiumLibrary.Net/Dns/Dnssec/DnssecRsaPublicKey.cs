@@ -104,9 +104,17 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
         public override bool IsSignatureValid(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm)
         {
-            using (RSA rsa = RSA.Create(_rsaPublicKey))
+            try
             {
-                return rsa.VerifyHash(hash, signature, hashAlgorithm, RSASignaturePadding.Pkcs1);
+                using (RSA rsa = RSA.Create(_rsaPublicKey))
+                {
+                    return rsa.VerifyHash(hash, signature, hashAlgorithm, RSASignaturePadding.Pkcs1);
+                }
+            }
+            catch (CryptographicException)
+            {
+                //A wrong-length signature is invalid. Callers treat false as Bogus.
+                return false;
             }
         }
 

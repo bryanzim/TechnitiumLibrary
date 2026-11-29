@@ -109,9 +109,17 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
         public override bool IsSignatureValid(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm)
         {
-            using (ECDsa ecdsa = ECDsa.Create(_ecdsaPublicKey))
+            try
             {
-                return ecdsa.VerifyHash(hash, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                using (ECDsa ecdsa = ECDsa.Create(_ecdsaPublicKey))
+                {
+                    return ecdsa.VerifyHash(hash, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                }
+            }
+            catch (CryptographicException)
+            {
+                //A wrong-length signature is invalid. Callers treat false as Bogus.
+                return false;
             }
         }
 
