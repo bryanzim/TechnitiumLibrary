@@ -66,7 +66,7 @@ namespace TechnitiumLibrary.Net.Dns
             : this(FAILURE_RECORD_TTL, NEGATIVE_RECORD_TTL, MINIMUM_RECORD_TTL, MAXIMUM_RECORD_TTL, SERVE_STALE_TTL, SERVE_STALE_ANSWER_TTL)
         {
             //cache root hints to avoid priming query for casual recursive resolution tasks
-            _cache[""] = ROOT_CACHE_ENTRY;
+            _cache[GetCacheKey("", DnsClass.IN)] = ROOT_CACHE_ENTRY;
         }
 
         protected DnsCache(uint failureRecordTtl, uint negativeRecordTtl, uint minimumRecordTtl, uint maximumRecordTtl, uint serveStaleTtl, uint serveStaleAnswerTtl)
@@ -92,7 +92,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (resourceRecord.Type == DnsResourceRecordType.DNAME)
                     return; //DnsCache does not support DNAME
 
-                DnsCacheEntry entry = _cache.GetOrAdd(DnsDatagram.ToLowerInvariantAscii(resourceRecord.Name), delegate (string key)
+                DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(resourceRecord.Name, resourceRecord.Class), delegate (string key)
                 {
                     return new DnsCacheEntry(1);
                 });
@@ -120,13 +120,39 @@ namespace TechnitiumLibrary.Net.Dns
                     if (foundDNAME)
                         continue; //DnsCache does not support DNAME
 
-                    DnsCacheEntry entry = _cache.GetOrAdd(DnsDatagram.ToLowerInvariantAscii(cacheEntry.Key), delegate (string key)
-                    {
-                        return new DnsCacheEntry(cacheEntry.Value.Count);
-                    });
+                    Dictionary<DnsClass, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> recordsByClass = new Dictionary<DnsClass, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>>();
 
                     foreach (KeyValuePair<DnsResourceRecordType, List<DnsResourceRecord>> cacheTypeEntry in cacheEntry.Value)
-                        entry.SetRecords(cacheTypeEntry.Value);
+                    {
+                        foreach (DnsResourceRecord record in cacheTypeEntry.Value)
+                        {
+                            if (!recordsByClass.TryGetValue(record.Class, out Dictionary<DnsResourceRecordType, List<DnsResourceRecord>> recordsByType))
+                            {
+                                recordsByType = new Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>();
+                                recordsByClass.Add(record.Class, recordsByType);
+                            }
+
+                            if (!recordsByType.TryGetValue(record.Type, out List<DnsResourceRecord> records))
+                            {
+                                records = new List<DnsResourceRecord>();
+                                recordsByType.Add(record.Type, records);
+                            }
+
+                            records.Add(record);
+                        }
+                    }
+
+                    foreach (KeyValuePair<DnsClass, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> classEntry in recordsByClass)
+                    {
+                        //GroupRecords already lowercased the owner name. The class keeps IN and CH from sharing an entry.
+                        DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(cacheEntry.Key, classEntry.Key), delegate (string key)
+                        {
+                            return new DnsCacheEntry(classEntry.Value.Count);
+                        });
+
+                        foreach (KeyValuePair<DnsResourceRecordType, List<DnsResourceRecord>> cacheTypeEntry in classEntry.Value)
+                            entry.SetRecords(cacheTypeEntry.Value);
+                    }
                 }
             }
         }
@@ -145,6 +171,11 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region private
+
+        private static string GetCacheKey(string name, DnsClass dnsClass)
+        {
+            return DnsDatagram.ToLowerInvariantAscii(name) + "\0" + (ushort)dnsClass;
+        }
 
         internal static string GetParentZone(string domain, bool returnRoot = false)
         {
@@ -229,13 +260,13 @@ namespace TechnitiumLibrary.Net.Dns
             CacheRecords(resourceRecords, eDnsClientSubnet, responseMetadata);
         }
 
-        private IReadOnlyList<DnsResourceRecord> GetClosestReferralNameServers(string domain, bool dnssecOk)
+        private IReadOnlyList<DnsResourceRecord> GetClosestReferralNameServers(string domain, DnsClass dnsClass, bool dnssecOk)
         {
             domain = DnsDatagram.ToLowerInvariantAscii(domain);
 
             do
             {
-                if (_cache.TryGetValue(domain, out DnsCacheEntry entry))
+                if (_cache.TryGetValue(GetCacheKey(domain, dnsClass), out DnsCacheEntry entry))
                 {
                     IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(DnsResourceRecordType.PARENT_NS, true);
                     if ((records.Count > 0) && (records[0].Type == DnsResourceRecordType.NS))
@@ -310,7 +341,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (DnsDatagram.EqualsIgnoreCaseAscii(lastCNAME.Name, cnameDomain))
                     break; //loop detected
 
-                if (!_cache.TryGetValue(DnsDatagram.ToLowerInvariantAscii(cnameDomain), out DnsCacheEntry entry))
+                if (!_cache.TryGetValue(GetCacheKey(cnameDomain, question.Class), out DnsCacheEntry entry))
                     break;
 
                 IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(question.Type, true);
@@ -394,7 +425,7 @@ namespace TechnitiumLibrary.Net.Dns
                     return;
             }
 
-            if (_cache.TryGetValue(DnsDatagram.ToLowerInvariantAscii(domain), out DnsCacheEntry entry))
+            if (_cache.TryGetValue(GetCacheKey(domain, refRecord.Class), out DnsCacheEntry entry))
             {
                 IReadOnlyList<DnsResourceRecord> glueAs = entry.QueryRecords(DnsResourceRecordType.A, true);
                 if ((glueAs.Count > 0) && (glueAs[0].Type == DnsResourceRecordType.A))
@@ -414,7 +445,7 @@ namespace TechnitiumLibrary.Net.Dns
         {
             DnsQuestionRecord question = request.Question[0];
 
-            if (_cache.TryGetValue(DnsDatagram.ToLowerInvariantAscii(question.Name), out DnsCacheEntry entry))
+            if (_cache.TryGetValue(GetCacheKey(question.Name, question.Class), out DnsCacheEntry entry))
             {
                 DnsResourceRecordType qtype;
 
@@ -574,7 +605,7 @@ namespace TechnitiumLibrary.Net.Dns
                     domain = question.Name;
                 }
 
-                IReadOnlyList<DnsResourceRecord> closestAuthority = GetClosestReferralNameServers(domain, request.DnssecOk);
+                IReadOnlyList<DnsResourceRecord> closestAuthority = GetClosestReferralNameServers(domain, question.Class, request.DnssecOk);
                 if (closestAuthority is not null)
                 {
                     IReadOnlyList<DnsResourceRecord> additionalRecords = GetAdditionalRecords(closestAuthority);
