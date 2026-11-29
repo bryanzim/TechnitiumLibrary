@@ -59,7 +59,18 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region private
 
+        internal const int DefaultHandshakeTimeoutMilliseconds = 30000;
+
         private async Task AuthenticateAsync(Stream s, CancellationToken cancellationToken)
+        {
+            using (CancellationTokenSource handshakeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                handshakeTimeout.CancelAfter(DefaultHandshakeTimeoutMilliseconds);
+                await AuthenticateCoreAsync(s, handshakeTimeout.Token);
+            }
+        }
+
+        private async Task AuthenticateCoreAsync(Stream s, CancellationToken cancellationToken)
         {
             await _negotiationRequest.WriteToAsync(s, cancellationToken);
             await s.FlushAsync(cancellationToken);
