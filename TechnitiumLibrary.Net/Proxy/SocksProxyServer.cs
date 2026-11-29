@@ -192,36 +192,58 @@ namespace TechnitiumLibrary.Net.Proxy
             allowedRemotes[key] = 0;
         }
 
-        internal static async Task RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default)
+        // Returns false when the destination must not be forwarded (local/blocked). True means recorded or already known.
+        internal static async Task<bool> RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false)
         {
             if ((allowedRemotes is null) || (destination is null))
-                return;
+                return false;
+
+            if (blockLocalDestinations && HttpProxyServer.IsLocalDestination(destination))
+                return false;
 
             // The domain key stays in the allow-list once seen, so its resolution runs only on first sight of (domain,port);
             // a destination rejected by the cap is never recorded, so it must not trigger a lookup per datagram either.
             string? key = UdpPeerKey(destination);
-            if ((key is null) || allowedRemotes.ContainsKey(key))
-                return;
+            if (key is null)
+                return false;
 
-            RememberUdpDestination(allowedRemotes, destination);
+            if (allowedRemotes.ContainsKey(key))
+                return true;
 
             // Resolve domain destinations once so replies must match a concrete IP:port (no port-only fallback).
             // Chained/Tor managers resolve remotely, so a local lookup would only leak the name.
-            if ((destination is not DomainEndPoint domain) || !resolveDomains || !allowedRemotes.ContainsKey(key))
-                return;
-
-            IPAddress[] addresses;
-            try
+            if ((destination is DomainEndPoint domain) && resolveDomains)
             {
-                addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                return;
+                IPAddress[] addresses;
+                try
+                {
+                    addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    return !blockLocalDestinations;
+                }
+
+                int remembered = 0;
+                for (int i = 0; i < addresses.Length; i++)
+                {
+                    IPEndPoint resolved = new IPEndPoint(addresses[i], domain.Port);
+                    if (blockLocalDestinations && HttpProxyServer.IsLocalDestination(resolved))
+                        continue;
+
+                    RememberUdpDestination(allowedRemotes, resolved);
+                    remembered++;
+                }
+
+                if (blockLocalDestinations && (remembered == 0))
+                    return false;
+
+                RememberUdpDestination(allowedRemotes, destination);
+                return true;
             }
 
-            for (int i = 0; i < addresses.Length; i++)
-                RememberUdpDestination(allowedRemotes, new IPEndPoint(addresses[i], domain.Port));
+            RememberUdpDestination(allowedRemotes, destination);
+            return allowedRemotes.ContainsKey(key);
         }
 
         internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
@@ -552,10 +574,17 @@ namespace TechnitiumLibrary.Net.Proxy
                             continue;
                         }
 
+                        // Match CONNECT: when chaining to another proxy, refuse loopback/private/metadata UDP destinations.
+                        if (_blockLocalDestinations && HttpProxyServer.IsLocalDestination(result.RemoteEndPoint))
+                            continue;
+
                         if (allowedRemotes is not null)
                         {
                             if (recordDestinations == true)
-                                await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, _connectionManager.ResolvesDestinationsLocally);
+                            {
+                                if (!await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations))
+                                    continue;
+                            }
                             else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
                                 continue;
                         }
