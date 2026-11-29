@@ -74,26 +74,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 await viaSocket.SendAsync(Encoding.ASCII.GetBytes(httpConnectRequest), SocketFlags.None, cancellationToken);
 
-                byte[] buffer = new byte[4096];
-                // Peek/poll loops must not wait forever when the proxy never finishes headers.
+                // Async reads must not wait forever when the proxy never finishes headers.
                 using (CancellationTokenSource headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
                     int receiveTimeout = viaSocket.ReceiveTimeout;
                     headerTimeout.CancelAfter(receiveTimeout > 0 ? receiveTimeout : DefaultConnectHeaderTimeoutMilliseconds);
 
-                    int headerLength = await ReadConnectHeaderLengthAsync(viaSocket, buffer, headerTimeout.Token);
-                    int consumed = 0;
-
-                    while (consumed < headerLength)
-                    {
-                        int bytesRecv = viaSocket.Receive(buffer, consumed, headerLength - consumed, SocketFlags.None);
-                        if (bytesRecv < 1)
-                            throw new HttpProxyException("No response was received from http proxy server.");
-
-                        consumed += bytesRecv;
-                    }
-
-                    string httpResponse = Encoding.ASCII.GetString(buffer, 0, headerLength);
+                    string httpResponse = await ReadConnectHeaderAsync(viaSocket, headerTimeout.Token);
                     string[] httpResponseParts = httpResponse.Split('\r')[0].Split(spaceSeparator, 3);
 
                     if (httpResponseParts.Length != 3)
@@ -119,37 +106,28 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        static async Task<int> ReadConnectHeaderLengthAsync(Socket viaSocket, byte[] buffer, CancellationToken cancellationToken)
+        internal const int MaxConnectHeaderLength = 4096;
+
+        // Reads one byte at a time so nothing past the blank line (tunnelled payload) is consumed.
+        internal static async Task<string> ReadConnectHeaderAsync(Socket viaSocket, CancellationToken cancellationToken)
         {
+            byte[] buffer = new byte[MaxConnectHeaderLength];
+            byte[] one = new byte[1];
+            int length = 0;
+
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                int available = viaSocket.Available;
-                if (available < 1)
-                {
-                    if (!viaSocket.Poll(250000, SelectMode.SelectRead))
-                        continue;
-
-                    available = viaSocket.Available;
-                    if (available < 1)
-                        throw new HttpProxyException("No response was received from http proxy server.");
-                }
-
-                int peeked = viaSocket.Receive(buffer, 0, Math.Min(available, buffer.Length), SocketFlags.Peek);
-                if (peeked < 1)
+                int bytesRecv = await viaSocket.ReceiveAsync(one, SocketFlags.None, cancellationToken);
+                if (bytesRecv < 1)
                     throw new HttpProxyException("No response was received from http proxy server.");
 
-                for (int i = 0; i < peeked - 3; i++)
-                {
-                    if ((buffer[i] == (byte)'\r') && (buffer[i + 1] == (byte)'\n') && (buffer[i + 2] == (byte)'\r') && (buffer[i + 3] == (byte)'\n'))
-                        return i + 4;
-                }
+                buffer[length++] = one[0];
 
-                if (peeked >= buffer.Length)
+                if ((length >= 4) && (buffer[length - 4] == (byte)'\r') && (buffer[length - 3] == (byte)'\n') && (buffer[length - 2] == (byte)'\r') && (buffer[length - 1] == (byte)'\n'))
+                    return Encoding.ASCII.GetString(buffer, 0, length);
+
+                if (length >= buffer.Length)
                     throw new HttpProxyException("HTTP proxy response header is too large.");
-
-                await Task.Delay(1, cancellationToken);
             }
         }
 
