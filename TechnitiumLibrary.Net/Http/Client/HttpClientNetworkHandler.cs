@@ -270,7 +270,7 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
         }
 
-        private async ValueTask<DnsResolutionResult> ResolveAddressesAsync(string host, int port, CancellationToken cancellationToken)
+        internal async ValueTask<DnsResolutionResult> ResolveAddressesAsync(string host, int port, CancellationToken cancellationToken)
         {
             if (IPAddress.TryParse(host, out IPAddress ip))
             {
@@ -331,28 +331,96 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                     default:
                         {
-                            Task<DnsDatagram> ipv6Task = (_networkType == HttpClientNetworkType.PreferIPv6) || IsPublicIPv6Available() ? _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken) : null;
-                            Task<DnsDatagram> ipv4Task = _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
+                            bool queryIpv6 = (_networkType == HttpClientNetworkType.PreferIPv6) || IsPublicIPv6Available();
+                            Task<DnsDatagram> ipv6Task = null;
+                            Task<DnsDatagram> ipv4Task = null;
+                            DnsDatagram ipv4Response = null;
+                            DnsDatagram ipv6Response = null;
+                            Exception ipv4Error = null;
+                            Exception ipv6Error = null;
 
-                            response = await ipv4Task;
+                            if (queryIpv6)
+                            {
+                                try
+                                {
+                                    ipv6Task = _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
+                                }
+                                catch (Exception ex)
+                                {
+                                    ipv6Error = ex;
+                                }
+                            }
 
-                            IReadOnlyList<IPAddress> ipv6Addresses = ipv6Task is null ? null : Dns.DnsClient.ParseResponseAAAA(await ipv6Task);
-                            IReadOnlyList<IPAddress> ipv4Addresses = Dns.DnsClient.ParseResponseA(response);
+                            try
+                            {
+                                ipv4Task = _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
+                            }
+                            catch (Exception ex)
+                            {
+                                ipv4Error = ex;
+                            }
+
+                            if (ipv4Task != null)
+                            {
+                                try
+                                {
+                                    ipv4Response = await ipv4Task;
+                                }
+                                catch (Exception ex)
+                                {
+                                    ipv4Error = ex;
+                                }
+                            }
+
+                            if (ipv6Task != null)
+                            {
+                                try
+                                {
+                                    ipv6Response = await ipv6Task;
+                                }
+                                catch (Exception ex)
+                                {
+                                    ipv6Error = ex;
+                                }
+                            }
+
+                            IReadOnlyList<IPAddress> ipv4Addresses = ReadAddresses(ipv4Response, true, ref ipv4Error);
+                            IReadOnlyList<IPAddress> ipv6Addresses = ipv6Task is null ? null : ReadAddresses(ipv6Response, false, ref ipv6Error);
 
                             if (ipv6Addresses is null)
                             {
                                 addresses = ipv4Addresses;
+                                response = ipv4Response;
+                            }
+                            else if (ipv4Addresses.Count == 0)
+                            {
+                                addresses = ipv6Addresses;
+                                response = ipv6Response ?? ipv4Response;
+                            }
+                            else if (ipv6Addresses.Count == 0)
+                            {
+                                addresses = ipv4Addresses;
+                                response = ipv4Response ?? ipv6Response;
+                            }
+                            else if (_networkType == HttpClientNetworkType.PreferIPv6)
+                            {
+                                addresses = [.. ipv6Addresses, .. ipv4Addresses];
+                                response = ipv6Response ?? ipv4Response;
                             }
                             else
                             {
-                                if (_networkType == HttpClientNetworkType.PreferIPv6)
-                                    addresses = [.. ipv6Addresses, .. ipv4Addresses];
-                                else
-                                    addresses = ipv6Addresses.Interleave(ipv4Addresses);
+                                addresses = ipv6Addresses.Interleave(ipv4Addresses);
+                                response = ipv4Response ?? ipv6Response;
                             }
 
-                            if (addresses.Count < 1)
-                                throw new HttpRequestException("HttpClientNetworkHandler could not resolve IP address for host: " + host);
+                            if ((addresses == null) || (addresses.Count < 1))
+                            {
+                                Exception error = ipv4Error ?? ipv6Error;
+                                if (error is DnsClientException dnsError)
+                                    throw dnsError;
+
+                                throw new HttpRequestException("HttpClientNetworkHandler could not resolve IP address for host: " + host, error);
+                            }
                         }
                         break;
                 }
@@ -389,6 +457,25 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
 
             return new DnsResolutionResult([.. addresses], tlsaBaseDomain, tlsaRecords);
+        }
+
+        static IReadOnlyList<IPAddress> ReadAddresses(DnsDatagram response, bool ipv4, ref Exception error)
+        {
+            if (response == null)
+                return Array.Empty<IPAddress>();
+
+            try
+            {
+                if (ipv4)
+                    return Dns.DnsClient.ParseResponseA(response);
+
+                return Dns.DnsClient.ParseResponseAAAA(response);
+            }
+            catch (Exception ex)
+            {
+                error ??= ex;
+                return Array.Empty<IPAddress>();
+            }
         }
 
         private static void ValidateDane(X509Certificate2 certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors, IReadOnlyList<DnsTLSARecordData> tlsaRecords)
@@ -621,7 +708,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
         #endregion
 
-        class DnsResolutionResult
+        internal class DnsResolutionResult
         {
             #region variables
 
