@@ -42,6 +42,17 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void OutOfRangeKeyBytesAreRejectedOnMutatingOperations()
+        {
+            ByteTree<string> tree = new ByteTree<string>(keySpace: 38);
+            byte[] bad = new byte[] { 40 };
+
+            Assert.Throws<ArgumentException>(() => tree.Add(bad, "x"));
+            Assert.False(tree.TryAdd(bad, "x"));
+            Assert.False(tree.TryRemove(bad, out _));
+        }
+
+        [Fact]
         public void AddOrUpdateInsertsThenUpdates()
         {
             ByteTree<string> tree = new ByteTree<string>();

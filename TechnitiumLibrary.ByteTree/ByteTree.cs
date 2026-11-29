@@ -146,6 +146,8 @@ namespace TechnitiumLibrary.ByteTree
                 throw new ArgumentNullException(nameof(key));
 
             byte[] bKey = ConvertToByteKey(key);
+            if (!IsKeyWithinKeySpace(bKey, _keySpace))
+                throw new ArgumentException("Key contains a byte outside the tree key space.", nameof(key));
 
             if (!_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _))
                 throw new ArgumentException("Key already exists.");
@@ -163,7 +165,24 @@ namespace TechnitiumLibrary.ByteTree
                 return false;
             }
 
+            if (!IsKeyWithinKeySpace(bKey, _keySpace))
+                return false;
+
             return _root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _);
+        }
+
+        internal static bool IsKeyWithinKeySpace(byte[] key, int keySpace)
+        {
+            if ((key is null) || (keySpace >= 256))
+                return key is not null;
+
+            for (int i = 0; i < key.Length; i++)
+            {
+                if (key[i] >= keySpace)
+                    return false;
+            }
+
+            return true;
         }
 
         public TValue? AddOrUpdate(TKey key, Func<TKey, TValue?> addValueFactory, Func<TKey, TValue?, TValue?> updateValueFactory)
@@ -374,6 +393,14 @@ namespace TechnitiumLibrary.ByteTree
                             break;
 
                         byte k = key[current._depth];
+                        if (k >= current._children.Length)
+                        {
+                            // key byte outside this tree's keySpace
+                            addedValue = null;
+                            existingValue = null;
+                            return false;
+                        }
+
                         Node child = Volatile.Read(ref current._children[k]);
                         if (child is null)
                         {
@@ -529,7 +556,11 @@ namespace TechnitiumLibrary.ByteTree
                         if (currentNode._children is null)
                             break;
 
-                        Node child = Volatile.Read(ref currentNode._children[key[currentNode._depth]]);
+                        int next = key[currentNode._depth];
+                        if (next >= currentNode._children.Length)
+                            return null; // key byte outside this tree's keySpace
+
+                        Node child = Volatile.Read(ref currentNode._children[next]);
                         if (child is null)
                             return null; //value not found
 
