@@ -373,32 +373,42 @@ namespace TechnitiumLibrary.Net.Tor
         {
             lock (_lock)
             {
-                if (IsRunning)
+                // Clean up whenever we own a process handle, even if Tor already exited.
+                if (_process != null)
                 {
                     try
                     {
-                        Shutdown();
+                        if (!_process.HasExited)
+                            Shutdown();
+                    }
+                    catch
+                    { }
 
-                        if (_socket.Connected)
+                    try
+                    {
+                        if ((_socket != null) && _socket.Connected)
                             _socket.Shutdown(SocketShutdown.Both);
                     }
                     catch
                     { }
 
-                    _socket.Dispose();
+                    try { _socket?.Dispose(); } catch { }
+                    try { _sW?.Dispose(); } catch { }
+                    try { _sR?.Dispose(); } catch { }
 
                     try
                     {
-                        if (!_process.WaitForExit(waitTimeout))
+                        if (!_process.HasExited && !_process.WaitForExit(waitTimeout))
                             _process.Kill();
                     }
                     catch
                     { }
 
-                    _sW.Dispose();
-                    _sR.Dispose();
-                    _process.Dispose();
+                    try { _process.Dispose(); } catch { }
                     _process = null;
+                    _socket = null;
+                    _sW = null;
+                    _sR = null;
                 }
 
                 // Always clear torrc, including after a failed Start that never set _process.
