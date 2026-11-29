@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -32,34 +32,16 @@ namespace TechnitiumLibrary.Net.Proxy
         protected const int SOL_SOCKET = 1;
         protected const int SO_BINDTODEVICE = 25;
 
+        internal int ConnectTimeoutMilliseconds = NetProxy.DefaultConnectTimeoutMilliseconds;
+
         #endregion
 
         #region public
 
-        public virtual async Task<Socket> ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken = default)
+        public virtual Task<Socket> ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
-            if (remoteEP.AddressFamily == AddressFamily.Unspecified)
-                remoteEP = await remoteEP.GetIPEndPointAsync(cancellationToken: cancellationToken);
-
-            Socket socket = new Socket(remoteEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-
-            try
-            {
-                await socket.ConnectAsync(remoteEP, cancellationToken);
-                socket.NoDelay = true;
-                return socket;
-            }
-            catch
-            {
-                try
-                {
-                    socket.Dispose();
-                }
-                catch
-                { }
-
-                throw;
-            }
+            // A black-holed destination must not leave ConnectAsync pending until the OS gives up (same bound as NetProxy).
+            return NetProxy.GetTcpConnectionAsync(remoteEP, ConnectTimeoutMilliseconds, cancellationToken);
         }
 
         public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)

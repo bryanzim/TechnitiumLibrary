@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -157,15 +157,24 @@ namespace TechnitiumLibrary.Net.Proxy
             return CreateTunnelProxyAsync(remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost: null, cancellationToken);
         }
 
-        public static async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, CancellationToken cancellationToken = default)
+        public static Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, CancellationToken cancellationToken = default)
         {
-            IPEndPoint ep = await remoteEP.GetIPEndPointAsync(cancellationToken: cancellationToken);
+            return CreateTunnelProxyAsync(remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost, NetProxy.DefaultConnectTimeoutMilliseconds, cancellationToken);
+        }
+
+        // A black-holed remote must not leave the connect pending until the OS gives up (same bound as NetProxy).
+        internal static async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, int connectTimeoutMilliseconds, CancellationToken cancellationToken)
+        {
+            using CancellationTokenSource connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectTimeout.CancelAfter(connectTimeoutMilliseconds);
+
+            IPEndPoint ep = await remoteEP.GetIPEndPointAsync(cancellationToken: connectTimeout.Token);
 
             Socket socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
             try
             {
-                await socket.ConnectAsync(ep, cancellationToken);
+                await socket.ConnectAsync(ep, connectTimeout.Token);
 
                 socket.NoDelay = true;
 

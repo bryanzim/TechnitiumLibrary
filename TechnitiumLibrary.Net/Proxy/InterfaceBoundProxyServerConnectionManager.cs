@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -77,8 +77,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public override async Task<Socket> ConnectAsync(EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
+            using CancellationTokenSource connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectTimeout.CancelAfter(ConnectTimeoutMilliseconds);
+
             if (remoteEP.AddressFamily == AddressFamily.Unspecified)
-                remoteEP = await remoteEP.GetIPEndPointAsync(_bindEP.AddressFamily, cancellationToken: cancellationToken);
+                remoteEP = await remoteEP.GetIPEndPointAsync(_bindEP.AddressFamily, cancellationToken: connectTimeout.Token);
 
             if (_bindEP.AddressFamily != remoteEP.AddressFamily)
                 throw new SocketException((int)SocketError.NetworkUnreachable);
@@ -92,7 +95,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 socket.Bind(_bindEP);
 
-                await socket.ConnectAsync(remoteEP, cancellationToken);
+                await socket.ConnectAsync(remoteEP, connectTimeout.Token);
 
                 socket.NoDelay = true;
 
