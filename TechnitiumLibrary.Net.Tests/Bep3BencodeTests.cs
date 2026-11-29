@@ -60,6 +60,22 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void NestedEmptyDictionariesAreBoundedByTotalNodes()
+        {
+            Assert.Equal(100000, Bencoding.MaxTotalNodes);
+
+            // A list of empty dictionaries stays under MaxCollectionItems while still creating
+            // two nodes per entry (dictionary + terminator). MaxTotalNodes stops that amplification.
+            StringBuilder encoded = new StringBuilder();
+            encoded.Append('l');
+            for (int i = 0; i < 60000; i++)
+                encoded.Append("de");
+            encoded.Append('e');
+
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes(encoded.ToString())));
+        }
+
+        [Fact]
         public void ALongLengthPrefixIsRejectedBeforeTheBody()
         {
             byte[] encoded = new byte[10001];
