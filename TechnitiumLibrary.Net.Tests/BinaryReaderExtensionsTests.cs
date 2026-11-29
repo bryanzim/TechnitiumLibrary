@@ -15,10 +15,14 @@ namespace TechnitiumLibrary.Net.Tests
         {
             int tooLarge = MaxBufferLength + 1;
 
+            // Craft a length prefix larger than the writer allows so the reader still rejects it.
             using (MemoryStream prefix = new MemoryStream())
             {
-                using (BinaryWriter writer = new BinaryWriter(prefix, Encoding.UTF8, true))
-                    writer.WriteLength(tooLarge);
+                prefix.WriteByte(0x84);
+                prefix.WriteByte(0x01);
+                prefix.WriteByte(0x00);
+                prefix.WriteByte(0x00);
+                prefix.WriteByte(0x01); // 16MB + 1
 
                 prefix.Position = 0;
 
@@ -36,6 +40,20 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 IOException error = Assert.Throws<IOException>(() => reader.ReadExactBytes(tooLarge));
                 Assert.Equal("Encoded buffer length exceeds the allowed maximum.", error.Message);
+            }
+        }
+
+        [Fact]
+        public void WriteLengthRejectsNegativeAndOversizedValues()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(stream))
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => writer.WriteLength(-1));
+                Assert.Throws<ArgumentOutOfRangeException>(() => writer.WriteLength(MaxBufferLength + 1));
+                writer.WriteLength(0);
+                writer.WriteLength(127);
+                writer.WriteLength(128);
             }
         }
 
