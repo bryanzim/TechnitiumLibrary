@@ -42,6 +42,21 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task SoaWithoutDenialClearsAuthenticData()
+        {
+            DnsDatagram cached = await CacheAndQueryAsync(Soa(DnssecStatus.Secure));
+
+            Assert.False(cached.AuthenticData);
+        }
+
+        [Fact]
+        public void EmptyAuthorityIsNotAuthentic()
+        {
+            Assert.False(DnsCache.IsNegativeCacheAuthentic(null, null));
+            Assert.False(DnsCache.IsNegativeCacheAuthentic(Array.Empty<DnsResourceRecord>(), Array.Empty<DnsResourceRecord>()));
+        }
+
+        [Fact]
         public async Task EmptyAuthorityWithoutSoaIsNotCached()
         {
             //RFC 2308 §5: negative responses without SOA SHOULD NOT be cached

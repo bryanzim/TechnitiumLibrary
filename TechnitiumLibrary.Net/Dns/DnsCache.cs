@@ -192,20 +192,25 @@ namespace TechnitiumLibrary.Net.Dns
             return new NetworkAddress(ecs.Address, ecs.SourcePrefixLength);
         }
 
-        private bool TryGetCacheEntry(string name, DnsClass dnsClass, NetworkAddress queryPrefix, out DnsCacheEntry entry)
+        private bool TryGetCacheEntry(string name, DnsClass dnsClass, NetworkAddress queryPrefix, DnsResourceRecordType qtype, bool skipSpecialCacheRecord, out DnsCacheEntry entry)
         {
             //A cached scope covers the query when it is the same length or shorter and contains the query address.
+            //An entry for a different qtype must not hide a shorter prefix or the global name.
             if ((queryPrefix is not null) && (queryPrefix.PrefixLength > 0))
             {
                 for (int prefixLength = queryPrefix.PrefixLength; prefixLength >= 1; prefixLength--)
                 {
                     NetworkAddress scope = new NetworkAddress(queryPrefix.Address, (byte)prefixLength);
-                    if (_cache.TryGetValue(GetCacheKey(name, dnsClass, scope), out entry))
+                    if (_cache.TryGetValue(GetCacheKey(name, dnsClass, scope), out entry) && (entry.QueryRecords(qtype, skipSpecialCacheRecord).Count > 0))
                         return true;
                 }
             }
 
-            return _cache.TryGetValue(GetCacheKey(name, dnsClass), out entry);
+            if (_cache.TryGetValue(GetCacheKey(name, dnsClass), out entry) && (entry.QueryRecords(qtype, skipSpecialCacheRecord).Count > 0))
+                return true;
+
+            entry = null;
+            return false;
         }
 
         internal static string GetParentZone(string domain, bool returnRoot = false)
@@ -223,22 +228,34 @@ namespace TechnitiumLibrary.Net.Dns
             return null;
         }
 
-        private static bool IsNegativeCacheAuthentic(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority)
+        internal static bool IsNegativeCacheAuthentic(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority)
         {
-            //RFC 4035 §3.2.3: AD requires every non-RRSIG RRset in Answer and Authority to be authentic
-            bool hasAnswer = (answer is not null) && (answer.Count > 0);
-            bool hasAuthority = (authority is not null) && (authority.Count > 0);
-
-            if (!hasAnswer && !hasAuthority)
+            // Same negative AD rule as DnsClient.IsValidatedResponseAuthentic:
+            // SOA and an NSEC or NSEC3 denial, with every non-RRSIG record Secure.
+            if ((answer is not null) && (answer.Count > 0) && !AreAnswersAuthentic(answer))
                 return false;
 
-            if (hasAnswer && !AreAnswersAuthentic(answer))
+            if (!AuthorityHasType(authority, DnsResourceRecordType.SOA))
                 return false;
 
-            if (hasAuthority && !AreAnswersAuthentic(authority))
+            if (!AuthorityHasType(authority, DnsResourceRecordType.NSEC) && !AuthorityHasType(authority, DnsResourceRecordType.NSEC3))
                 return false;
 
-            return true;
+            return AreAnswersAuthentic(authority);
+        }
+
+        private static bool AuthorityHasType(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == type)
+                    return true;
+            }
+
+            return false;
         }
 
         private static bool AreAnswersAuthentic(IReadOnlyList<DnsResourceRecord> answers)
@@ -370,7 +387,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             do
             {
-                if (TryGetCacheEntry(domain, dnsClass, queryPrefix, out DnsCacheEntry entry))
+                if (TryGetCacheEntry(domain, dnsClass, queryPrefix, DnsResourceRecordType.PARENT_NS, true, out DnsCacheEntry entry))
                 {
                     IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(DnsResourceRecordType.PARENT_NS, true);
                     if ((records.Count > 0) && (records[0].Type == DnsResourceRecordType.NS))
@@ -445,7 +462,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (DnsDatagram.EqualsIgnoreCaseAscii(lastCNAME.Name, cnameDomain))
                     break; //loop detected
 
-                if (!TryGetCacheEntry(cnameDomain, question.Class, queryPrefix, out DnsCacheEntry entry))
+                if (!TryGetCacheEntry(cnameDomain, question.Class, queryPrefix, question.Type, true, out DnsCacheEntry entry))
                     break;
 
                 IReadOnlyList<DnsResourceRecord> records = entry.QueryRecords(question.Type, true);
@@ -529,13 +546,16 @@ namespace TechnitiumLibrary.Net.Dns
                     return;
             }
 
-            if (TryGetCacheEntry(domain, refRecord.Class, queryPrefix, out DnsCacheEntry entry))
+            if (TryGetCacheEntry(domain, refRecord.Class, queryPrefix, DnsResourceRecordType.A, true, out DnsCacheEntry addressEntry))
             {
-                IReadOnlyList<DnsResourceRecord> glueAs = entry.QueryRecords(DnsResourceRecordType.A, true);
+                IReadOnlyList<DnsResourceRecord> glueAs = addressEntry.QueryRecords(DnsResourceRecordType.A, true);
                 if ((glueAs.Count > 0) && (glueAs[0].Type == DnsResourceRecordType.A))
                     additionalRecords.AddRange(glueAs);
+            }
 
-                IReadOnlyList<DnsResourceRecord> glueAAAAs = entry.QueryRecords(DnsResourceRecordType.AAAA, true);
+            if (TryGetCacheEntry(domain, refRecord.Class, queryPrefix, DnsResourceRecordType.AAAA, true, out DnsCacheEntry address6Entry))
+            {
+                IReadOnlyList<DnsResourceRecord> glueAAAAs = address6Entry.QueryRecords(DnsResourceRecordType.AAAA, true);
                 if ((glueAAAAs.Count > 0) && (glueAAAAs[0].Type == DnsResourceRecordType.AAAA))
                     additionalRecords.AddRange(glueAAAAs);
             }
@@ -550,25 +570,25 @@ namespace TechnitiumLibrary.Net.Dns
             DnsQuestionRecord question = request.Question[0];
             NetworkAddress queryPrefix = GetQueryClientSubnet(request);
 
-            if (TryGetCacheEntry(question.Name, question.Class, queryPrefix, out DnsCacheEntry entry))
+            DnsResourceRecordType qtype;
+
+            switch (question.Type)
             {
-                DnsResourceRecordType qtype;
+                case DnsResourceRecordType.NS:
+                    qtype = DnsResourceRecordType.CHILD_NS;
+                    break;
 
-                switch (question.Type)
-                {
-                    case DnsResourceRecordType.NS:
-                        qtype = DnsResourceRecordType.CHILD_NS;
-                        break;
+                case DnsResourceRecordType.PARENT_NS:
+                    qtype = DnsResourceRecordType.NS;
+                    break;
 
-                    case DnsResourceRecordType.PARENT_NS:
-                        qtype = DnsResourceRecordType.NS;
-                        break;
+                default:
+                    qtype = question.Type;
+                    break;
+            }
 
-                    default:
-                        qtype = question.Type;
-                        break;
-                }
-
+            if (TryGetCacheEntry(question.Name, question.Class, queryPrefix, qtype, false, out DnsCacheEntry entry))
+            {
                 IReadOnlyList<DnsResourceRecord> answers = entry.QueryRecords(qtype, false);
                 if (answers.Count > 0)
                 {
