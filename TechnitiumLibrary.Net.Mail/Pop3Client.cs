@@ -36,6 +36,7 @@ namespace TechnitiumLibrary.Net.Mail
 
         internal const int DefaultTimeoutMilliseconds = 30000;
         internal const int MaxLineLength = 64 * 1024;
+        internal const int MaxMessageLength = 16 * 1024 * 1024;
 
         TcpClient? _sock;
 
@@ -315,27 +316,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
 
-            using (MemoryStream mS = new MemoryStream())
-            {
-                while (true)
-                {
-                    string tmp = ReadPop3Line(_sR!);
-                    if (tmp == null)
-                        throw new EndOfStreamException();
-                    if (tmp == ".")
-                        break;
-
-                    if (tmp.StartsWith('.'))
-                        tmp = tmp.Substring(1);
-
-                    byte[] tmp2 = Encoding.Latin1.GetBytes(tmp);
-                    mS.Write(tmp2, 0, tmp2.Length);
-                    mS.WriteByte(0x0d);
-                    mS.WriteByte(0x0a);
-                }
-
-                return mS.ToArray();
-            }
+            return ReadPop3MessageBody(_sR!, MaxMessageLength);
         }
 
         public byte[] TOP(int messageNumber, int lines)
@@ -349,27 +330,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
 
-            using (MemoryStream mS = new MemoryStream())
-            {
-                while (true)
-                {
-                    string tmp = ReadPop3Line(_sR!);
-                    if (tmp == null)
-                        throw new EndOfStreamException();
-                    if (tmp == ".")
-                        break;
-
-                    if (tmp.StartsWith('.'))
-                        tmp = tmp.Substring(1);
-
-                    byte[] tmp2 = Encoding.Latin1.GetBytes(tmp);
-                    mS.Write(tmp2, 0, tmp2.Length);
-                    mS.WriteByte(0x0d);
-                    mS.WriteByte(0x0a);
-                }
-
-                return mS.ToArray();
-            }
+            return ReadPop3MessageBody(_sR!, MaxMessageLength);
         }
 
         public void DELE(int messageNumber)
@@ -411,6 +372,40 @@ namespace TechnitiumLibrary.Net.Mail
         static bool HasPop3LineBreak(string value)
         {
             return (value != null) && (value.IndexOfAny(new char[] { '\r', '\n' }) >= 0);
+        }
+
+        internal static byte[] ReadPop3MessageBody(TextReader reader, int maxLength)
+        {
+            if (reader == null)
+                throw new ArgumentNullException(nameof(reader));
+
+            if (maxLength < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            using (MemoryStream mS = new MemoryStream())
+            {
+                while (true)
+                {
+                    string tmp = ReadPop3Line(reader);
+                    if (tmp == null)
+                        throw new EndOfStreamException();
+                    if (tmp == ".")
+                        break;
+
+                    if (tmp.StartsWith('.'))
+                        tmp = tmp.Substring(1);
+
+                    byte[] tmp2 = Encoding.Latin1.GetBytes(tmp);
+                    if (mS.Length + tmp2.Length + 2 > maxLength)
+                        throw new Pop3Exception("POP3 message exceeds the allowed maximum.");
+
+                    mS.Write(tmp2, 0, tmp2.Length);
+                    mS.WriteByte(0x0d);
+                    mS.WriteByte(0x0a);
+                }
+
+                return mS.ToArray();
+            }
         }
 
         // StreamReader.ReadLine has no length cap; a malicious server could grow memory without bound.
