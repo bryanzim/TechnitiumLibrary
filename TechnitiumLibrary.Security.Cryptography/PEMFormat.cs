@@ -26,6 +26,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 {
     public static class PEMFormat
     {
+        const int MaxPemLineLength = 16 * 1024;
+        const int MaxPemBodyLength = 16 * 1024 * 1024;
+
         public static RSAParameters ReadRSAPrivateKey(Stream s)
         {
             return DEREncoding.DecodeRSAPrivateKey(ReadPem(s, "RSA PRIVATE KEY"));
@@ -89,6 +92,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 if (line == end)
                     break;
 
+                if (base64Data.Length + line.Length > MaxPemBodyLength)
+                    throw new FormatException("PEM body exceeds the allowed maximum.");
+
                 base64Data.Append(line);
             }
             while (true);
@@ -137,7 +143,12 @@ namespace TechnitiumLibrary.Security.Cryptography
                     }
 
                     if (length == buffer.Length)
+                    {
+                        if (buffer.Length >= MaxPemLineLength)
+                            throw new FormatException("PEM line exceeds the allowed maximum.");
+
                         Array.Resize(ref buffer, buffer.Length * 2);
+                    }
 
                     buffer[length++] = (byte)value;
                 }
