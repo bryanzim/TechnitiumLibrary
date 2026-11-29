@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -34,6 +35,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
         const int TUNNEL_WAIT_TIMEOUT = 10000;
 
+        // A tunnel with no traffic in either direction for this long is closed so a stalled peer cannot hold the socket and tunnel forever.
+        internal static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(10);
+
+        readonly TimeSpan _idleTimeout;
+        IdleWatchdog? _idleWatchdog;
+
         readonly Socket _remoteSocket;
         readonly EndPoint _remoteEP;
         readonly string _sslTargetHost;
@@ -48,8 +55,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region constructor
 
-        public TunnelProxy(Socket remoteSocket, EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost = null)
+        public TunnelProxy(Socket remoteSocket, EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost = null, TimeSpan? idleTimeout = null)
         {
+            if (idleTimeout.HasValue && (idleTimeout.Value <= TimeSpan.Zero))
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+
+            _idleTimeout = idleTimeout ?? DefaultIdleTimeout;
             _remoteSocket = remoteSocket;
             _remoteEP = remoteEP;
             _sslTargetHost = string.IsNullOrWhiteSpace(sslTargetHost) ? remoteEP.GetAddress() : sslTargetHost.Trim().TrimEnd('.');
@@ -117,6 +128,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
 
                 _tunnelListener?.Dispose();
+
+                _idleWatchdog?.Dispose();
 
                 if (_tunnelSocket != null)
                 {
@@ -208,12 +221,45 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 Stream tunnelStream = new NetworkStream(_tunnelSocket);
 
-                _ = remoteStream.CopyToAsync(tunnelStream).ContinueWith(delegate (Task prevTask) { Dispose(); });
-                _ = tunnelStream.CopyToAsync(remoteStream).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                IdleWatchdog watchdog = new IdleWatchdog(_idleTimeout);
+                _idleWatchdog = watchdog;
+
+                if (_disposed)
+                {
+                    watchdog.Dispose();
+                    return;
+                }
+
+                _ = CopyWithIdleTimeoutAsync(remoteStream, tunnelStream, watchdog).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                _ = CopyWithIdleTimeoutAsync(tunnelStream, remoteStream, watchdog).ContinueWith(delegate (Task prevTask) { Dispose(); });
             }
             catch
             {
                 Dispose();
+            }
+        }
+
+        // Both directions share one watchdog, so traffic either way keeps the tunnel open.
+        private static async Task CopyWithIdleTimeoutAsync(Stream source, Stream destination, IdleWatchdog watchdog)
+        {
+            byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+            try
+            {
+                while (true)
+                {
+                    int bytesRead = await source.ReadAsync(buffer.AsMemory(), watchdog.Token);
+                    if (bytesRead < 1)
+                        break;
+
+                    watchdog.Touch();
+
+                    await destination.WriteAsync(buffer.AsMemory(0, bytesRead), watchdog.Token);
+                    watchdog.Touch();
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
         }
 

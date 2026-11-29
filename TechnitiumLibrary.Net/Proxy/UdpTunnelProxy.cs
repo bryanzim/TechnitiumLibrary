@@ -41,12 +41,18 @@ namespace TechnitiumLibrary.Net.Proxy
         IPEndPoint? _pinnedRemotePeer;
         volatile bool _sentOutbound;
 
+        // A tunnel that forwards no datagram in either direction for this long is closed so it cannot hold its sockets and loops forever.
+        internal static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(5);
+
+        readonly IdleWatchdog _idleWatchdog;
+
         #endregion
 
         #region constructor
 
-        public UdpTunnelProxy(IProxyServerUdpAssociateHandler proxyUdpHandler, EndPoint remoteEP)
+        public UdpTunnelProxy(IProxyServerUdpAssociateHandler proxyUdpHandler, EndPoint remoteEP, TimeSpan? idleTimeout = null)
         {
+            _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
             _proxyUdpHandler = proxyUdpHandler;
             _remoteEP = remoteEP;
 
@@ -57,8 +63,9 @@ namespace TechnitiumLibrary.Net.Proxy
             _ = Task.Factory.StartNew(PipeTunnelToProxy, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
         }
 
-        public UdpTunnelProxy(Socket remoteSocket, EndPoint remoteEP)
+        public UdpTunnelProxy(Socket remoteSocket, EndPoint remoteEP, TimeSpan? idleTimeout = null)
         {
+            _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
             _remoteSocket = remoteSocket;
             _remoteEP = remoteEP;
 
@@ -79,6 +86,8 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             if (_disposed)
                 return;
+
+            _idleWatchdog.Dispose();
 
             _tunnelSocket?.Dispose();
 
@@ -113,13 +122,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 while (true)
                 {
-                    SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
+                    SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP, _idleWatchdog.Token);
 
                     if (!TryPinTunnelRemote(result.RemoteEndPoint))
                         continue;
 
+                    _idleWatchdog.Touch();
                     _sentOutbound = true;
-                    await _proxyUdpHandler.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
+                    await _proxyUdpHandler.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP, _idleWatchdog.Token);
                 }
             }
             finally
@@ -139,13 +149,16 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 while (true)
                 {
-                    SocketReceiveFromResult result = await _proxyUdpHandler.ReceiveFromAsync(buffer);
+                    SocketReceiveFromResult result = await _proxyUdpHandler.ReceiveFromAsync(buffer, _idleWatchdog.Token);
 
                     if (!MatchesRemotePeer(result.RemoteEndPoint))
                         continue;
 
                     if (_tunnelRemoteEP is not null)
+                    {
+                        _idleWatchdog.Touch();
                         await _tunnelSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), SocketFlags.None, _tunnelRemoteEP);
+                    }
                 }
             }
             finally
@@ -174,11 +187,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 while (true)
                 {
-                    SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
+                    SocketReceiveFromResult result = await _tunnelSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP, _idleWatchdog.Token);
 
                     if (!TryPinTunnelRemote(result.RemoteEndPoint))
                         continue;
 
+                    _idleWatchdog.Touch();
                     _sentOutbound = true;
                     await _remoteSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), _remoteEP);
                 }
@@ -202,13 +216,16 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 while (true)
                 {
-                    SocketReceiveFromResult result = await _remoteSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
+                    SocketReceiveFromResult result = await _remoteSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP, _idleWatchdog.Token);
 
                     if (!MatchesRemotePeer(result.RemoteEndPoint))
                         continue;
 
                     if (_tunnelRemoteEP is not null)
+                    {
+                        _idleWatchdog.Touch();
                         await _tunnelSocket.SendToAsync(new ArraySegment<byte>(buffer, 0, result.ReceivedBytes), SocketFlags.None, _tunnelRemoteEP);
+                    }
                 }
             }
             finally
