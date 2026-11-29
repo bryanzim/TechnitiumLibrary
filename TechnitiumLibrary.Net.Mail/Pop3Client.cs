@@ -34,6 +34,9 @@ namespace TechnitiumLibrary.Net.Mail
 
         private static readonly char[] spaceSeparator = new char[] { ' ' };
 
+        internal const int DefaultTimeoutMilliseconds = 30000;
+        internal const int MaxLineLength = 64 * 1024;
+
         TcpClient? _sock;
 
         readonly string _hostname;
@@ -86,7 +89,8 @@ namespace TechnitiumLibrary.Net.Mail
                     if ((_sW != null) && (_sock != null) && _sock.Connected)
                     {
                         _sW.WriteLine("QUIT");
-                        _sR?.ReadLine();
+                        if (_sR != null)
+                            ReadPop3Line(_sR);
                     }
                 }
                 catch
@@ -128,12 +132,16 @@ namespace TechnitiumLibrary.Net.Mail
             if (HasPop3LineBreak(_username) || HasPop3LineBreak(_password))
                 throw new Pop3Exception("Username or password contains a CR or LF character.");
 
-            TcpClient sock = new TcpClient(_hostname, _port);
+            TcpClient sock = new TcpClient();
             StreamReader reader = null;
             StreamWriter writer = null;
 
             try
             {
+                sock.ReceiveTimeout = DefaultTimeoutMilliseconds;
+                sock.SendTimeout = DefaultTimeoutMilliseconds;
+                sock.Connect(_hostname, _port);
+
                 Stream stream;
 
                 if (_ssl)
@@ -152,11 +160,14 @@ namespace TechnitiumLibrary.Net.Mail
                 else
                     stream = sock.GetStream();
 
+                stream.ReadTimeout = DefaultTimeoutMilliseconds;
+                stream.WriteTimeout = DefaultTimeoutMilliseconds;
+
                 reader = new StreamReader(stream, Encoding.Latin1, false, 1);
                 writer = new StreamWriter(stream, Encoding.Latin1, 1);
                 writer.AutoFlush = true;
 
-                string response = reader.ReadLine();
+                string response = ReadPop3Line(reader);
                 if (response == null)
                     throw new Pop3Exception("No response from server.");
                 EnsurePop3Ok(response);
@@ -170,7 +181,7 @@ namespace TechnitiumLibrary.Net.Mail
                     string digest = Convert.ToHexString(MD5.HashData(Encoding.Latin1.GetBytes(timestamp + _password))).ToLowerInvariant();
 
                     writer.WriteLine("APOP " + _username + " " + digest);
-                    response = reader.ReadLine();
+                    response = ReadPop3Line(reader);
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
                     EnsurePop3Ok(response, true);
@@ -178,13 +189,13 @@ namespace TechnitiumLibrary.Net.Mail
                 else
                 {
                     writer.WriteLine("USER " + _username);
-                    response = reader.ReadLine();
+                    response = ReadPop3Line(reader);
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
                     EnsurePop3Ok(response, true);
 
                     writer.WriteLine("PASS " + _password);
-                    response = reader.ReadLine();
+                    response = ReadPop3Line(reader);
                     if (response == null)
                         throw new Pop3Exception("No response from server.");
                     EnsurePop3Ok(response, true);
@@ -224,7 +235,8 @@ namespace TechnitiumLibrary.Net.Mail
                     if ((_sW != null) && _sock.Connected)
                     {
                         _sW.WriteLine("QUIT");
-                        _sR?.ReadLine();
+                        if (_sR != null)
+                            ReadPop3Line(_sR);
                     }
                 }
                 catch
@@ -241,7 +253,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("QUIT");
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -253,7 +265,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("STAT");
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -269,7 +281,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("LIST");
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -278,7 +290,7 @@ namespace TechnitiumLibrary.Net.Mail
 
             while (true)
             {
-                string tmp = _sR.ReadLine();
+                string tmp = ReadPop3Line(_sR!);
                 if (tmp == null)
                     throw new EndOfStreamException();
                 if (tmp == ".")
@@ -298,7 +310,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("RETR " + messageNumber);
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -307,7 +319,7 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 while (true)
                 {
-                    string tmp = _sR.ReadLine();
+                    string tmp = ReadPop3Line(_sR!);
                     if (tmp == null)
                         throw new EndOfStreamException();
                     if (tmp == ".")
@@ -332,7 +344,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("TOP " + messageNumber + " " + lines);
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -341,7 +353,7 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 while (true)
                 {
-                    string tmp = _sR.ReadLine();
+                    string tmp = ReadPop3Line(_sR!);
                     if (tmp == null)
                         throw new EndOfStreamException();
                     if (tmp == ".")
@@ -366,7 +378,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("DELE " + messageNumber);
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -378,7 +390,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("NOOP");
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -390,7 +402,7 @@ namespace TechnitiumLibrary.Net.Mail
                 throw new InvalidOperationException("Not connected.");
 
             _sW!.WriteLine("RSET");
-            string? response = _sR!.ReadLine();
+            string? response = ReadPop3Line(_sR!);
             if (response == null)
                 throw new Pop3Exception("No response from server.");
             EnsurePop3Ok(response);
@@ -399,6 +411,50 @@ namespace TechnitiumLibrary.Net.Mail
         static bool HasPop3LineBreak(string value)
         {
             return (value != null) && (value.IndexOfAny(new char[] { '\r', '\n' }) >= 0);
+        }
+
+        // StreamReader.ReadLine has no length cap; a malicious server could grow memory without bound.
+        internal static string? ReadPop3Line(TextReader reader)
+        {
+            StringBuilder line = new StringBuilder();
+            bool sawCarriageReturn = false;
+
+            while (true)
+            {
+                int next = reader.Read();
+                if (next < 0)
+                {
+                    if (line.Length == 0)
+                        return null;
+
+                    return line.ToString();
+                }
+
+                char value = (char)next;
+
+                if (sawCarriageReturn)
+                {
+                    if (value == '\n')
+                        return line.ToString();
+
+                    line.Append('\r');
+                    sawCarriageReturn = false;
+                }
+
+                if (value == '\r')
+                {
+                    sawCarriageReturn = true;
+                    continue;
+                }
+
+                if (value == '\n')
+                    return line.ToString();
+
+                if (line.Length >= MaxLineLength)
+                    throw new Pop3Exception("POP3 line exceeds the allowed maximum.");
+
+                line.Append(value);
+            }
         }
 
         internal static string ExtractApopTimestamp(string banner)
