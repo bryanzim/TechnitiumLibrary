@@ -79,6 +79,9 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(FirewallRuleSelection.MatchesManagedPortRule("1000-2000", 1500, enabled: true, isAllow: true, isInbound: true));
             Assert.True(FirewallRuleSelection.LocalPortsExactPort("80", 80));
             Assert.False(FirewallRuleSelection.LocalPortsExactPort("80,443", 80));
+            Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: true, isInbound: true, applicationName: "C:\\app.exe", remoteAddresses: null));
+            Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: true, isInbound: true, applicationName: null, remoteAddresses: "10.0.0.0/8"));
+            Assert.True(FirewallRuleSelection.MatchesManagedPortRule("53", 53, enabled: true, isAllow: true, isInbound: true, applicationName: null, remoteAddresses: "*"));
         }
     }
 }

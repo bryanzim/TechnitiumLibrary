@@ -26,17 +26,34 @@ namespace TechnitiumLibrary.Net.Firewall
         // RemovePort also cleans disabled allow inbound rules it created with enable:false.
         internal static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound)
         {
-            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, requireEnabled: true);
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, null, null, requireEnabled: true);
         }
 
         internal static bool MatchesRemovablePortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound)
         {
-            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, requireEnabled: false);
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, null, null, requireEnabled: false);
         }
 
-        static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, bool requireEnabled)
+        internal static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remoteAddresses)
+        {
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, applicationName, remoteAddresses, requireEnabled: true);
+        }
+
+        internal static bool MatchesRemovablePortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remoteAddresses)
+        {
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, applicationName, remoteAddresses, requireEnabled: false);
+        }
+
+        static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remoteAddresses, bool requireEnabled)
         {
             if ((requireEnabled && !enabled) || !isAllow || !isInbound)
+                return false;
+
+            // AddPort creates port-only rules (no application, any remote). Ignore scoped rules from other tools.
+            if (!string.IsNullOrEmpty(applicationName))
+                return false;
+
+            if (!string.IsNullOrEmpty(remoteAddresses) && (remoteAddresses.Trim() != "*"))
                 return false;
 
             // Only exact single-port rules created by AddPort. Ranges and multi-port lists are unrelated policy.

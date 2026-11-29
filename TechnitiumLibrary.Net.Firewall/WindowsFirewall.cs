@@ -169,24 +169,7 @@ namespace TechnitiumLibrary.Net.Firewall
             }
 
             foreach (INetFwRule rule in removeRules)
-            {
-                string uniqueName = FirewallRuleSelection.UniqueRuleName(rule.Name);
-
-                try
-                {
-                    rule.Name = uniqueName;
-                    firewallPolicy.Rules.Remove(uniqueName);
-                }
-                catch
-                {
-                    try
-                    {
-                        firewallPolicy.Rules.Remove(string.IsNullOrEmpty(rule.Name) ? uniqueName : rule.Name);
-                    }
-                    catch
-                    { }
-                }
-            }
+                TryRemoveRenamedRule(firewallPolicy, rule);
         }
 
         public static RuleStatus RuleExistsVista(string name, string applicationPath, Protocol protocol = Protocol.Unknown)
@@ -247,31 +230,16 @@ namespace TechnitiumLibrary.Net.Firewall
                         port,
                         rule.Enabled,
                         rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
-                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.ApplicationName,
+                        rule.RemoteAddresses))
                 {
                     removeRules.Add(rule);
                 }
             }
 
             foreach (INetFwRule rule in removeRules)
-            {
-                string uniqueName = FirewallRuleSelection.UniqueRuleName(rule.Name);
-
-                try
-                {
-                    rule.Name = uniqueName;
-                    firewallPolicy.Rules.Remove(uniqueName);
-                }
-                catch
-                {
-                    try
-                    {
-                        firewallPolicy.Rules.Remove(string.IsNullOrEmpty(rule.Name) ? uniqueName : rule.Name);
-                    }
-                    catch
-                    { }
-                }
-            }
+                TryRemoveRenamedRule(firewallPolicy, rule);
         }
 
         public static bool PortExists(Protocol protocol, int port)
@@ -286,13 +254,41 @@ namespace TechnitiumLibrary.Net.Firewall
                         port,
                         rule.Enabled,
                         rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
-                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.ApplicationName,
+                        rule.RemoteAddresses))
                 {
                     return true;
                 }
             }
 
             return false;
+        }
+
+        // Rename then remove so a shared display name cannot delete unrelated rules. If rename fails, skip.
+        static void TryRemoveRenamedRule(INetFwPolicy2 firewallPolicy, INetFwRule rule)
+        {
+            string originalName = rule.Name;
+            string uniqueName = FirewallRuleSelection.UniqueRuleName(originalName);
+
+            try
+            {
+                rule.Name = uniqueName;
+            }
+            catch
+            {
+                return;
+            }
+
+            if (!string.Equals(rule.Name, uniqueName, StringComparison.Ordinal))
+                return;
+
+            try
+            {
+                firewallPolicy.Rules.Remove(uniqueName);
+            }
+            catch
+            { }
         }
 
         public static void AddApplication(string name, string path)
