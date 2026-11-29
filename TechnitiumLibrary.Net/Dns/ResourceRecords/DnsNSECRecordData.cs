@@ -339,12 +339,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     if (rrsig.TypeCovered != DnsResourceRecordType.NSEC)
                         continue;
 
-                    if (string.IsNullOrEmpty(rrsig.SignersName))
-                        continue;
+                    // Empty SignersName is the root zone (""), not "no signer".
+                    string signerZone = rrsig.SignersName ?? "";
 
-                    bool containsName = NameIsInZone(name, rrsig.SignersName)
-                        && NameIsInZone(nsecRecord.Name, rrsig.SignersName)
-                        && NameIsInZone(nsec._nextDomainName, rrsig.SignersName);
+                    bool containsName = NameIsInZone(name, signerZone)
+                        && NameIsInZone(nsecRecord.Name, signerZone)
+                        && NameIsInZone(nsec._nextDomainName, signerZone);
 
                     if (record.DnssecStatus == DnssecStatus.Secure)
                     {
@@ -379,7 +379,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         private static bool UnsignedSpanCanProve(string owner, string next, string name)
         {
             string zone = ClosestZone(owner, next);
-            if (string.IsNullOrEmpty(zone) || !NameIsInZone(name, zone))
+            // zone "" is the root; NameIsInZone already treats it as containing every name.
+            if ((zone is null) || !NameIsInZone(name, zone))
                 return false;
 
             if (!TryChildLabel(owner, zone, out string ownerChild) || !TryChildLabel(next, zone, out string nextChild))
@@ -400,8 +401,16 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             child = null;
 
-            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(zone) || DnsDatagram.EqualsIgnoreCaseAscii(name, zone))
+            if (string.IsNullOrEmpty(name) || DnsDatagram.EqualsIgnoreCaseAscii(name, zone))
                 return false;
+
+            if (string.IsNullOrEmpty(zone))
+            {
+                // Root zone: the child label is the leftmost label.
+                int rootDot = name.IndexOf('.');
+                child = rootDot < 0 ? name : name.Substring(0, rootDot);
+                return child.Length > 0;
+            }
 
             string suffix = "." + zone;
             if (!DnsDatagram.EndsWithIgnoreCaseAscii(name, suffix))
@@ -415,7 +424,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         private static bool HasLabelBelowChild(string name, string zone, string child)
         {
-            return DnsDatagram.IsNameUnder(name, child + "." + zone);
+            string parent = string.IsNullOrEmpty(zone) ? child : (child + "." + zone);
+            return DnsDatagram.IsNameUnder(name, parent);
         }
 
         private static string ClosestZone(string owner, string next)
