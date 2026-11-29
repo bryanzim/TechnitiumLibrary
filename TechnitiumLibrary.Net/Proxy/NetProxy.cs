@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -34,7 +35,7 @@ namespace TechnitiumLibrary.Net.Proxy
         Socks5 = 2
     }
 
-    public abstract class NetProxy : IWebProxy, IProxyServerConnectionManager
+    public abstract class NetProxy : IWebProxy, IProxyServerConnectionManager, IDisposable
     {
         #region variables
 
@@ -49,7 +50,9 @@ namespace TechnitiumLibrary.Net.Proxy
         IReadOnlyCollection<NetProxyBypassItem> _bypassList = new List<NetProxyBypassItem> { new NetProxyBypassItem("127.0.0.0/8"), new NetProxyBypassItem("169.254.0.0/16"), new NetProxyBypassItem("fe80::/10"), new NetProxyBypassItem("::1"), new NetProxyBypassItem("localhost") };
 
         HttpProxyServer _httpProxyServer;
+        NetworkCredential? _ephemeralProxyCredential;
         readonly object _httpProxyServerLock = new object();
+        bool _disposed;
 
         #endregion
 
@@ -186,11 +189,32 @@ namespace TechnitiumLibrary.Net.Proxy
                 lock (_httpProxyServerLock)
                 {
                     if (_httpProxyServer == null)
-                        _httpProxyServer = new HttpProxyServer(this);
+                    {
+                        // Random Basic credential so other local processes cannot use this relay / Tor circuit.
+                        string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+                        _ephemeralProxyCredential = new NetworkCredential("netproxy", password);
+                        _httpProxyServer = new HttpProxyServer(this, new FixedCredentialAuthenticationManager(_ephemeralProxyCredential));
+                    }
                 }
             }
 
             return new Uri("http://" + _httpProxyServer.LocalEndPoint.ToString());
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            lock (_httpProxyServerLock)
+            {
+                _httpProxyServer?.Dispose();
+                _httpProxyServer = null;
+                _ephemeralProxyCredential = null;
+            }
+
+            _disposed = true;
+            GC.SuppressFinalize(this);
         }
 
         public bool IsBypassed(Uri host)
@@ -327,9 +351,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
         ICredentials? IWebProxy.Credentials
         {
-            get { return _credential; }
+            // Prefer the ephemeral loopback proxy credential created by GetProxy(); fall back to upstream creds.
+            get { return (ICredentials?)_ephemeralProxyCredential ?? _credential; }
             set { throw new NotImplementedException(); }
         }
+
+        internal NetworkCredential? EphemeralProxyCredential
+        { get { return _ephemeralProxyCredential; } }
 
         public NetProxy? ViaProxy
         {
@@ -360,6 +388,22 @@ namespace TechnitiumLibrary.Net.Proxy
             protected override Task<Socket> ConnectAsync(EndPoint remoteEP, Socket viaSocket, CancellationToken cancellationToken)
             {
                 throw new NotImplementedException();
+            }
+        }
+
+        sealed class FixedCredentialAuthenticationManager : IProxyServerAuthenticationManager
+        {
+            readonly NetworkCredential _credential;
+
+            public FixedCredentialAuthenticationManager(NetworkCredential credential)
+            {
+                _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+            }
+
+            public bool Authenticate(string username, string password)
+            {
+                return string.Equals(username, _credential.UserName, StringComparison.Ordinal)
+                    && string.Equals(password, _credential.Password, StringComparison.Ordinal);
             }
         }
     }
