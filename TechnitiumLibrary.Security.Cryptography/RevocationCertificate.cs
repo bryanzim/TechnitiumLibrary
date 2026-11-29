@@ -96,16 +96,36 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (proxy != null)
                 handler.Proxy = proxy;
 
+            // When UseProxy is true, ConnectCallback is invoked for the local HTTP relay (loopback),
+            // not the revocation destination. Allow that hop; destination filtering stays on the URL host.
+            IPEndPoint allowedProxyEndPoint = null;
+            if (proxy != null)
+            {
+                Uri proxyUri = proxy.GetProxy(new Uri("https://revocation.invalid/"));
+                if (IPEndPoint.TryParse(proxyUri.IsDefaultPort ? proxyUri.Host + ":" + proxyUri.Port : proxyUri.Authority, out IPEndPoint parsed)
+                    || (IPAddress.TryParse(proxyUri.Host, out IPAddress proxyAddress) && IPEndPoint.TryParse(proxyAddress + ":" + proxyUri.Port, out parsed)))
+                {
+                    allowedProxyEndPoint = parsed;
+                }
+                else if (IPAddress.TryParse(proxyUri.DnsSafeHost, out proxyAddress))
+                {
+                    allowedProxyEndPoint = new IPEndPoint(proxyAddress, proxyUri.Port);
+                }
+            }
+
             handler.ConnectCallback = async (context, cancellationToken) =>
             {
                 EndPoint endPoint = context.DnsEndPoint;
-                IPAddress[] addresses;
 
                 if (endPoint is DnsEndPoint dns)
                 {
+                    if ((allowedProxyEndPoint != null) && IsSameEndPoint(dns, allowedProxyEndPoint))
+                        return await ConnectSocketAsync(allowedProxyEndPoint.Address, allowedProxyEndPoint.Port, cancellationToken).ConfigureAwait(false);
+
                     if (!IsAllowedRevocationHost(dns.Host))
                         throw new CryptoException("Revocation URL host is not allowed.");
 
+                    IPAddress[] addresses;
                     if (IPAddress.TryParse(dns.Host, out IPAddress literal))
                     {
                         if (!IsAllowedRevocationAddress(literal))
@@ -118,22 +138,17 @@ namespace TechnitiumLibrary.Security.Cryptography
                         addresses = await System.Net.Dns.GetHostAddressesAsync(dns.Host, cancellationToken).ConfigureAwait(false);
                     }
 
-                    endPoint = null;
                     foreach (IPAddress address in addresses)
                     {
                         if (!IsAllowedRevocationAddress(address))
                             continue;
 
-                        Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                         try
                         {
-                            await socket.ConnectAsync(new IPEndPoint(address, dns.Port), cancellationToken).ConfigureAwait(false);
-                            return new NetworkStream(socket, ownsSocket: true);
+                            return await ConnectSocketAsync(address, dns.Port, cancellationToken).ConfigureAwait(false);
                         }
                         catch
-                        {
-                            socket.Dispose();
-                        }
+                        { }
                     }
 
                     throw new CryptoException("Revocation URL host is not allowed.");
@@ -141,26 +156,55 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 if (endPoint is IPEndPoint ipEndPoint)
                 {
+                    if ((allowedProxyEndPoint != null) && IsSameEndPoint(ipEndPoint, allowedProxyEndPoint))
+                        return await ConnectSocketAsync(ipEndPoint.Address, ipEndPoint.Port, cancellationToken).ConfigureAwait(false);
+
                     if (!IsAllowedRevocationAddress(ipEndPoint.Address))
                         throw new CryptoException("Revocation URL host is not allowed.");
 
-                    Socket socket = new Socket(ipEndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                    try
-                    {
-                        await socket.ConnectAsync(ipEndPoint, cancellationToken).ConfigureAwait(false);
-                        return new NetworkStream(socket, ownsSocket: true);
-                    }
-                    catch
-                    {
-                        socket.Dispose();
-                        throw;
-                    }
+                    return await ConnectSocketAsync(ipEndPoint.Address, ipEndPoint.Port, cancellationToken).ConfigureAwait(false);
                 }
 
                 throw new CryptoException("Revocation URL host is not allowed.");
             };
 
             return handler;
+        }
+
+        static async Task<NetworkStream> ConnectSocketAsync(IPAddress address, int port, CancellationToken cancellationToken)
+        {
+            Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        internal static bool IsSameEndPoint(DnsEndPoint dns, IPEndPoint proxyEndPoint)
+        {
+            if ((dns is null) || (proxyEndPoint is null) || (dns.Port != proxyEndPoint.Port))
+                return false;
+
+            if (!IPAddress.TryParse(dns.Host, out IPAddress address))
+                return dns.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) && IPAddress.IsLoopback(proxyEndPoint.Address);
+
+            return IsSameEndPoint(new IPEndPoint(address, dns.Port), proxyEndPoint);
+        }
+
+        internal static bool IsSameEndPoint(IPEndPoint a, IPEndPoint b)
+        {
+            if ((a is null) || (b is null) || (a.Port != b.Port))
+                return false;
+
+            IPAddress left = a.Address.IsIPv4MappedToIPv6 ? a.Address.MapToIPv4() : a.Address;
+            IPAddress right = b.Address.IsIPv4MappedToIPv6 ? b.Address.MapToIPv4() : b.Address;
+            return left.Equals(right);
         }
 
         internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000, bool softFail = false)
@@ -174,6 +218,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             Uri requestUri = BuildRevocationRequestUri(certToCheck.RevocationURL, certToCheck.SerialNumber);
             revokeCert = null;
 
+            MemoryStream copy = new MemoryStream();
             try
             {
                 using (HttpClient client = CreateHttpClient(handler))
@@ -193,32 +238,41 @@ namespace TechnitiumLibrary.Security.Cryptography
                         }
 
                         using (Stream s = response.Content.ReadAsStream())
-                        using (MemoryStream copy = new MemoryStream())
-                        {
                             CopyResponseBody(s, copy, MaxResponseLength);
-                            copy.Position = 0;
-                            revokeCert = ParseRevocationResponse(copy);
-                        }
-
-                        if (!revokeCert.IsValid(certToCheck))
-                            throw new InvalidCertificateException("Revocation certificate signature is invalid.");
-
-                        return true;
                     }
                 }
             }
             catch (InvalidCertificateException)
             {
+                copy.Dispose();
                 throw;
             }
             catch (CryptoException)
             {
+                copy.Dispose();
                 throw;
             }
             catch (Exception) when (softFail)
             {
+                // Soft-fail only covers transport/fetch failures — not parse or signature checks.
+                copy.Dispose();
                 revokeCert = null;
                 return false;
+            }
+
+            try
+            {
+                copy.Position = 0;
+                revokeCert = ParseRevocationResponse(copy);
+
+                if (!revokeCert.IsValid(certToCheck))
+                    throw new InvalidCertificateException("Revocation certificate signature is invalid.");
+
+                return true;
+            }
+            finally
+            {
+                copy.Dispose();
             }
         }
 
