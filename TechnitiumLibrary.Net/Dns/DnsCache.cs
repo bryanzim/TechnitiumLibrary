@@ -192,32 +192,22 @@ namespace TechnitiumLibrary.Net.Dns
             return null;
         }
 
-        private static bool IsNegativeCacheAuthentic(DnsSpecialCacheRecordData cacheRecord)
+        private static bool IsNegativeCacheAuthentic(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority)
         {
-            // AD is set only when every SOA and denial-of-existence record is Secure.
-            // Insecure, Indeterminate, or an empty authority section leaves AD clear.
-            IReadOnlyList<DnsResourceRecord> authority = cacheRecord.OriginalAuthority;
-            if ((authority is null) || (authority.Count == 0))
+            //RFC 4035 §3.2.3: AD requires every non-RRSIG RRset in Answer and Authority to be authentic
+            bool hasAnswer = (answer is not null) && (answer.Count > 0);
+            bool hasAuthority = (authority is not null) && (authority.Count > 0);
+
+            if (!hasAnswer && !hasAuthority)
                 return false;
 
-            bool sawSoaOrDenial = false;
+            if (hasAnswer && !AreAnswersAuthentic(answer))
+                return false;
 
-            foreach (DnsResourceRecord record in authority)
-            {
-                switch (record.Type)
-                {
-                    case DnsResourceRecordType.SOA:
-                    case DnsResourceRecordType.NSEC:
-                    case DnsResourceRecordType.NSEC3:
-                        if (record.DnssecStatus != DnssecStatus.Secure)
-                            return false;
+            if (hasAuthority && !AreAnswersAuthentic(authority))
+                return false;
 
-                        sawSoaOrDenial = true;
-                        break;
-                }
-            }
-
-            return sawSoaOrDenial;
+            return true;
         }
 
         private static bool AreAnswersAuthentic(IReadOnlyList<DnsResourceRecord> answers)
@@ -484,7 +474,10 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (dnsSpecialCacheRecord.Type)
                             {
                                 case DnsSpecialCacheRecordType.NegativeCache:
-                                    authenticData = IsNegativeCacheAuthentic(dnsSpecialCacheRecord);
+                                    if (request.CheckingDisabled)
+                                        authenticData = IsNegativeCacheAuthentic(dnsSpecialCacheRecord.OriginalAnswer, dnsSpecialCacheRecord.OriginalAuthority);
+                                    else
+                                        authenticData = IsNegativeCacheAuthentic(dnsSpecialCacheRecord.Answer, dnsSpecialCacheRecord.Authority);
                                     break;
 
                                 default:

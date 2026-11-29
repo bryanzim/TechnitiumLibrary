@@ -62,6 +62,17 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(cached.AuthenticData);
         }
 
+        [Fact]
+        public async Task InsecureAuthorityNsClearsAuthenticDataDespiteSecureSoa()
+        {
+            DnsResourceRecord ns = new DnsResourceRecord("example.com", DnsResourceRecordType.NS, DnsClass.IN, 300, new DnsNSRecordData("ns.example.com"));
+            ns.SetDnssecStatus(DnssecStatus.Insecure);
+
+            DnsDatagram cached = await CacheAndQueryAsync(Soa(DnssecStatus.Secure), Denial(DnssecStatus.Secure), ns);
+
+            Assert.False(cached.AuthenticData);
+        }
+
         static async Task<DnsDatagram> CacheAndQueryAsync(params DnsResourceRecord[] authority)
         {
             DnsQuestionRecord question = new DnsQuestionRecord("missing.example.com", DnsResourceRecordType.A, DnsClass.IN);
