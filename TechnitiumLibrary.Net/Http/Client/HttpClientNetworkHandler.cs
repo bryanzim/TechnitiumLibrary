@@ -573,28 +573,27 @@ namespace TechnitiumLibrary.Net.Http.Client
                                     return; //TLSA is validating; DANE-TA was validated successfully
                             }
 
-                            if (!pkixFailed)
+                            //DANE-TA(2) Cert(0) Full(0) is the only case where the server need not provide the TA
+                            //cert in its chain (rfc7671). UntrustedRoot/PartialChain above still leave this path open
+                            //unless the leaf failed a hostname check.
+                            if ((tlsa.Selector == DnsTLSASelector.Cert) && (tlsa.MatchingType == DnsTLSAMatchingType.Full)
+                                && !sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
                             {
-                                //server probably did not include TA cert in its chain
-                                //validation using only digest-based matching type is not possible - rfc7671#section-5.2.2
-                                //validation using only public key is not supported - rfc7671#section-5.2.3
-                                //DANE-TA(2) Cert(0) Full(0) is only possible case where the server need not provide the TA cert in it chain
-                                if ((tlsa.Selector == DnsTLSASelector.Cert) && (tlsa.MatchingType == DnsTLSAMatchingType.Full))
+                                X509Certificate2 taCert = X509CertificateLoader.LoadCertificate(tlsa.CertificateAssociationData);
+
+                                using (X509Chain taChain = new X509Chain())
                                 {
-                                    //validate using TA cert from TLSA record
-                                    X509Certificate2 taCert = X509CertificateLoader.LoadCertificate(tlsa.CertificateAssociationData);
-                                    X509Certificate2 lastCert = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+                                    taChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+                                    taChain.ChainPolicy.CustomTrustStore.Add(taCert);
+                                    taChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
 
-                                    using (X509Chain taChain = new X509Chain())
-                                    {
-                                        taChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-                                        taChain.ChainPolicy.CustomTrustStore.Add(taCert);
-
-                                        if (taChain.Build(lastCert))
-                                            return; //TA cert chain is validating
-                                    }
+                                    if (taChain.Build(certificate))
+                                        return; //TA cert chain is validating
                                 }
                             }
+
+                            if (pkixFailed)
+                                break;
                         }
                         break;
 
