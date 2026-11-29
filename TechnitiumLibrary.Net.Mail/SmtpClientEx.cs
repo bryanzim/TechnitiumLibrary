@@ -51,6 +51,7 @@ namespace TechnitiumLibrary.Net.Mail
         int _port = 25;
         bool _ignoreCertificateErrors;
         int _directDeliveryPort = 25;
+        bool _allowPrivateMailExchangers;
         string _smtpTargetHost;
 
         TunnelProxy _tunnelProxy;
@@ -363,6 +364,9 @@ namespace TechnitiumLibrary.Net.Mail
             IReadOnlyList<string> mxDomains = await Dns.DnsClient.ResolveMXAsync(_dnsClient, domain);
             if (mxDomains.Count == 0)
             {
+                if (!AllowPrivateMailExchangers && !IsAllowedMailExchangerHost(domain))
+                    throw new SmtpException("The mail exchanger host is not allowed: " + domain);
+
                 await DeliverAsync(message, domain, _directDeliveryPort);
                 return;
             }
@@ -379,6 +383,9 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 try
                 {
+                    if (!AllowPrivateMailExchangers && !IsAllowedMailExchangerHost(mxDomain))
+                        throw new SmtpException("The mail exchanger host is not allowed: " + mxDomain);
+
                     await DeliverAsync(message, mxDomain, _directDeliveryPort);
                     return;
                 }
@@ -401,6 +408,25 @@ namespace TechnitiumLibrary.Net.Mail
 
             string name = exchange.Trim().TrimEnd('.');
             return name.Length == 0;
+        }
+
+        // Direct delivery must not follow MX targets into loopback/private space (SMTP SSRF).
+        internal static bool IsAllowedMailExchangerHost(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            if (host.Length == 0)
+                return false;
+
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (IPAddress.TryParse(host, out IPAddress address))
+                return !NetUtilities.IsPrivateIP(address);
+
+            return true;
         }
 
         internal static bool ShouldTryNextMailExchanger(Exception exception, int recipientCount)
@@ -628,8 +654,31 @@ namespace TechnitiumLibrary.Net.Mail
             }
             set
             {
+                if (value is not null)
+                    ValidateLocalHostName(value);
+
                 _localHostName.SetValue(this, value);
             }
+        }
+
+        internal static void ValidateLocalHostName(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                throw new ArgumentException("Local host name must not be empty.", nameof(value));
+
+            if (HasSmtpLineBreak(value) || (value.IndexOfAny(new char[] { ' ', '\t' }) >= 0))
+                throw new ArgumentException("Local host name must not contain whitespace or line breaks.", nameof(value));
+
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (value[i] > 0x7F)
+                    throw new ArgumentException("Local host name must be ASCII.", nameof(value));
+            }
+        }
+
+        static bool HasSmtpLineBreak(string value)
+        {
+            return value.IndexOfAny(new char[] { '\r', '\n' }) >= 0;
         }
 
         public IDnsClient? DnsClient
@@ -642,6 +691,13 @@ namespace TechnitiumLibrary.Net.Mail
         {
             get { return _directDeliveryPort; }
             set { _directDeliveryPort = value; }
+        }
+
+        // When false (default), direct delivery refuses loopback/private MX literals and localhost names.
+        public bool AllowPrivateMailExchangers
+        {
+            get { return _allowPrivateMailExchangers; }
+            set { _allowPrivateMailExchangers = value; }
         }
 
         public NetProxy Proxy

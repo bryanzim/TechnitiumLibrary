@@ -64,6 +64,7 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 server.Start();
                 smtp.DnsClient = new MxClient("127.0.0.1", "127.0.0.1");
+                smtp.AllowPrivateMailExchangers = true;
                 smtp.DirectDeliveryPort = server.Port;
                 smtp.Timeout = 8000;
 
