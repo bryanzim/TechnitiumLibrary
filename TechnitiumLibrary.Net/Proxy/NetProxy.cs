@@ -173,6 +173,15 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        // Control-plane connection to this proxy, routed through ViaProxy when chained.
+        protected Task<Socket> GetProxyControlConnectionAsync(CancellationToken cancellationToken = default)
+        {
+            if (_viaProxy is null)
+                return GetTcpConnectionAsync(_proxyEP, cancellationToken);
+
+            return _viaProxy.ConnectAsync(_proxyEP, cancellationToken);
+        }
+
         protected abstract Task<Socket> ConnectAsync(EndPoint remoteEP, Socket viaSocket, CancellationToken cancellationToken);
 
         #endregion
@@ -245,7 +254,7 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 using Socket socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
                 {
-                    return GetTcpConnectionAsync(_proxyEP, cancellationToken1);
+                    return GetProxyControlConnectionAsync(cancellationToken1);
                 }, timeout, cancellationToken);
 
                 return true;
@@ -257,6 +266,21 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 return false;
             }
+        }
+
+        // Detect ViaProxy cycles that would stack-overflow in ConnectAsync before any await.
+        internal static bool WouldCreateViaProxyCycle(NetProxy proxy, NetProxy? via)
+        {
+            NetProxy? current = via;
+            while (current is not null)
+            {
+                if (ReferenceEquals(current, proxy))
+                    return true;
+
+                current = current._viaProxy;
+            }
+
+            return false;
         }
 
         public virtual Task<bool> IsUdpAvailableAsync(CancellationToken cancellationToken = default)
@@ -387,7 +411,13 @@ namespace TechnitiumLibrary.Net.Proxy
         public NetProxy? ViaProxy
         {
             get { return _viaProxy; }
-            set { _viaProxy = value; }
+            set
+            {
+                if ((value is not null) && WouldCreateViaProxyCycle(this, value))
+                    throw new ArgumentException("ViaProxy must not form a cycle.", nameof(value));
+
+                _viaProxy = value;
+            }
         }
 
         public IReadOnlyCollection<NetProxyBypassItem> BypassList

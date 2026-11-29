@@ -247,8 +247,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new NotSupportedException("Address Family not supported.");
             }
 
-            //connect to proxy server
-            Socket socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+            // Connect through ViaProxy when chained so BIND does not dial the second hop directly.
+            Socket socket = await GetProxyControlConnectionAsync(cancellationToken);
 
             try
             {
@@ -278,6 +278,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<SocksProxyUdpAssociateHandler> UdpAssociateAsync(EndPoint localEP, CancellationToken cancellationToken = default)
         {
+            if (_viaProxy != null)
+                throw new NotSupportedException("Cannot chain proxies for Udp protocol.");
+
             Socket? udpSocket = null;
             Socket? socket = null;
 
