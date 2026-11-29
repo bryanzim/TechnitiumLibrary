@@ -42,6 +42,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         readonly static HttpClient _httpClient = CreateHttpClient();
 
         internal const int MaxResponseLength = 2 * 1024 * 1024;
+        internal const int ResponseBodyTimeoutMilliseconds = 30000;
 
         readonly IPAddress _deviceIP;
         readonly IPAddress _localIP;
@@ -702,8 +703,15 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
         {
+            CopyResponseBody(source, destination, maxLength, ResponseBodyTimeoutMilliseconds);
+        }
+
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength, int readTimeoutMilliseconds)
+        {
             if (maxLength < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            ApplyReadTimeout(source, readTimeoutMilliseconds);
 
             byte[] buffer = new byte[8192];
             int total = 0;
@@ -717,6 +725,19 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 destination.Write(buffer, 0, read);
             }
+        }
+
+        internal static void ApplyReadTimeout(Stream stream, int readTimeoutMilliseconds)
+        {
+            if ((stream == null) || (readTimeoutMilliseconds < 1) || !stream.CanTimeout)
+                return;
+
+            try
+            {
+                stream.ReadTimeout = readTimeoutMilliseconds;
+            }
+            catch (InvalidOperationException)
+            { }
         }
 
         static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction)

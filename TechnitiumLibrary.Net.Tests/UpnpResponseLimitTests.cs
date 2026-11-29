@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -42,6 +43,18 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ResponseBodyReadsUseAThirtySecondTimeout()
+        {
+            Assert.Equal(30000, InternetGatewayDevice.ResponseBodyTimeoutMilliseconds);
+
+            using (TimeoutProbeStream stream = new TimeoutProbeStream())
+            {
+                InternetGatewayDevice.ApplyReadTimeout(stream, InternetGatewayDevice.ResponseBodyTimeoutMilliseconds);
+                Assert.Equal(InternetGatewayDevice.ResponseBodyTimeoutMilliseconds, stream.ReadTimeout);
+            }
+        }
+
+        [Fact]
         public void HttpClientBufferMatchesTheResponseCap()
         {
             using (HttpClient client = InternetGatewayDevice.CreateHttpClient())
@@ -71,6 +84,61 @@ namespace TechnitiumLibrary.Net.Tests
 
                     Assert.Equal(1, handler.SerializeCount);
                 }
+            }
+        }
+
+        sealed class TimeoutProbeStream : Stream
+        {
+            int _readTimeout = -1;
+
+            public override bool CanRead
+            { get { return true; } }
+
+            public override bool CanSeek
+            { get { return false; } }
+
+            public override bool CanWrite
+            { get { return false; } }
+
+            public override bool CanTimeout
+            { get { return true; } }
+
+            public override long Length
+            { get { throw new NotSupportedException(); } }
+
+            public override long Position
+            {
+                get { throw new NotSupportedException(); }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override int ReadTimeout
+            {
+                get { return _readTimeout; }
+                set { _readTimeout = value; }
+            }
+
+            public override void Flush()
+            { }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                return 0;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                throw new NotSupportedException();
             }
         }
 
