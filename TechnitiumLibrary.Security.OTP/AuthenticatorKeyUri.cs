@@ -57,8 +57,8 @@ namespace TechnitiumLibrary.Security.OTP
             if ((digits < 6) || (digits > 8))
                 throw new ArgumentOutOfRangeException(nameof(digits), "The digits value must be in 6-8 range.");
 
-            if (period < 1)
-                throw new ArgumentOutOfRangeException(nameof(period), "The period value must be a positive integer.");
+            if ((period < 1) || (period > 86400))
+                throw new ArgumentOutOfRangeException(nameof(period), "The period value must be in 1-86400 range.");
 
             EnsureSecretStrength(secret);
 
