@@ -316,6 +316,15 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public void SetPassword(SymmetricEncryptionAlgorithm cryptoAlgo, int keySize, string password)
         {
+            if (string.IsNullOrEmpty(password))
+                throw new ArgumentException("Password is required.", nameof(password));
+
+            if (cryptoAlgo != SymmetricEncryptionAlgorithm.Rijndael)
+                throw new ArgumentException("CryptoContainer only supports Rijndael.", nameof(cryptoAlgo));
+
+            if ((keySize != 128) && (keySize != 192) && (keySize != 256))
+                throw new ArgumentOutOfRangeException(nameof(keySize), "Key size must be 128, 192, or 256 bits.");
+
             int keySizeBytes = keySize / 8;
             _kdf = PBKDF2.CreateHMACSHA256(password, keySizeBytes, PBKDF2_ITERATION_COUNT);
             byte[] key = _kdf.GetBytes(keySizeBytes);
