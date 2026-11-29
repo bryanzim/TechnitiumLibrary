@@ -37,7 +37,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         #region variables
 
         readonly HttpClient _httpClient;
-        UdpTunnelProxy _udpTunnelProxy;
+        UdpTunnelProxy? _udpTunnelProxy;
 
         bool _pooled;
         DateTime _lastQueried;
@@ -46,7 +46,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public HttpsClientConnection(NameServerAddress server, NetProxy proxy)
+        public HttpsClientConnection(NameServerAddress server, NetProxy? proxy)
             : base(server, proxy)
         {
             if (server.Protocol != DnsTransportProtocol.Https)
@@ -116,7 +116,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (_server.IsIPEndPointStale)
                     await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
 
-                if (_server.IPEndPoint.Port == context.DnsEndPoint.Port)
+                if (_server.IPEndPoint!.Port == context.DnsEndPoint.Port)
                     remoteEP = _server.IPEndPoint;
                 else
                     remoteEP = new IPEndPoint(_server.IPEndPoint.Address, context.DnsEndPoint.Port);
@@ -131,7 +131,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             switch (remoteEP.AddressFamily)
             {
                 case AddressFamily.InterNetwork:
-                    Tuple<IPEndPoint, byte[]> ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
+                    Tuple<IPEndPoint, byte[]?>? ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
                     if (ipv4SourceEP is not null)
                     {
                         if (ipv4SourceEP.Item2 is not null)
@@ -147,7 +147,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     break;
 
                 case AddressFamily.InterNetworkV6:
-                    Tuple<IPEndPoint, byte[]> ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
+                    Tuple<IPEndPoint, byte[]?>? ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
                     if (ipv6SourceEP is not null)
                     {
                         if (ipv6SourceEP.Item2 is not null)
@@ -189,7 +189,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             if (!_server.IsIPEndPointStale && DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Host, context.DnsEndPoint.Host))
             {
-                if (_server.IPEndPoint.Port == context.DnsEndPoint.Port)
+                if (_server.IPEndPoint!.Port == context.DnsEndPoint.Port)
                     remoteEP = _server.IPEndPoint;
                 else
                     remoteEP = new IPEndPoint(_server.IPEndPoint.Address, context.DnsEndPoint.Port);
@@ -201,7 +201,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             Socket socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
             {
-                return _proxy.ConnectAsync(remoteEP, cancellationToken1);
+                return _proxy!.ConnectAsync(remoteEP, cancellationToken1);
             }, 30000, cancellationToken);
 
             return new NetworkStream(socket, true);
@@ -225,7 +225,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     {
                         IPEndPoint bindEP;
 
-                        if (_server.IPEndPoint.AddressFamily == AddressFamily.InterNetworkV6)
+                        if (_server.IPEndPoint!.AddressFamily == AddressFamily.InterNetworkV6)
                             bindEP = new IPEndPoint(IPAddress.IPv6Any, 0);
                         else
                             bindEP = new IPEndPoint(IPAddress.Any, 0);
@@ -294,7 +294,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             //serialize request
             byte[] requestBuffer;
 
-            using (MemoryStream mS = new MemoryStream(32))
+            using (MemoryStream mS = new MemoryStream(512))
             {
                 request.WriteTo(mS);
                 requestBuffer = mS.ToArray();

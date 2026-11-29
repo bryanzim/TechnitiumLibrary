@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -43,9 +43,9 @@ namespace TechnitiumLibrary.Net.Mail
         readonly static AsyncLocal<SmtpClientEx> _sendingClient = new AsyncLocal<SmtpClientEx>();
         static bool _ignoreCertificateErrorsForProxy;
 
-        readonly static FieldInfo _localHostName = typeof(SmtpClient).GetField("_clientDomain", BindingFlags.Instance | BindingFlags.NonPublic);
-        IDnsClient _dnsClient;
-        NetProxy _proxy;
+        readonly static FieldInfo _localHostName = typeof(SmtpClient).GetField("_clientDomain", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        IDnsClient? _dnsClient;
+        NetProxy? _proxy;
         bool _smtpOverTls;
         string _host;
         int _port = 25;
@@ -101,10 +101,7 @@ namespace TechnitiumLibrary.Net.Mail
                 return;
 
             if (disposing)
-            {
-                if (_tunnelProxy != null)
-                    _tunnelProxy.Dispose();
-            }
+                _tunnelProxy?.Dispose();
 
             _disposed = true;
 
@@ -115,7 +112,7 @@ namespace TechnitiumLibrary.Net.Mail
 
         #region static
 
-        private static bool ServerCertificateValidationCallback(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
+        private static bool ServerCertificateValidationCallback(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors)
         {
             SmtpClientEx smtpClient = _sendingClient.Value;
             if (smtpClient is null)
@@ -620,7 +617,7 @@ namespace TechnitiumLibrary.Net.Mail
 
         #region properties
 
-        public string LocalHostName
+        public string? LocalHostName
         {
             get
             {
@@ -635,7 +632,7 @@ namespace TechnitiumLibrary.Net.Mail
             }
         }
 
-        public IDnsClient DnsClient
+        public IDnsClient? DnsClient
         {
             get { return _dnsClient; }
             set { _dnsClient = value; }
@@ -659,7 +656,7 @@ namespace TechnitiumLibrary.Net.Mail
             set { _smtpOverTls = value; }
         }
 
-        public new string Host
+        public new string? Host
         {
             get { return _host; }
             set { _host = value; }

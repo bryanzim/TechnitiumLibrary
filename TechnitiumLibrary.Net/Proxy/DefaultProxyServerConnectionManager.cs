@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2025  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -150,8 +150,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
             public BindHandler(AddressFamily family)
             {
-                IPEndPoint localEP = null;
-                NetworkInfo networkInfo = null;
+                IPEndPoint localEP;
+                NetworkInfo? networkInfo;
 
                 switch (family)
                 {
@@ -168,10 +168,10 @@ namespace TechnitiumLibrary.Net.Proxy
                     default:
                         _replyCode = SocksProxyReplyCode.AddressTypeNotSupported;
                         _bindEP = new IPEndPoint(IPAddress.Any, 0);
-                        break;
+                        return;
                 }
 
-                if (localEP != null)
+                if (networkInfo is null)
                 {
                     if (networkInfo == null)
                     {
@@ -185,13 +185,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         _socket.Listen(BIND_BACKLOG);
                         _socket.NoDelay = true;
 
-                        _replyCode = SocksProxyReplyCode.Succeeded;
-                        _bindEP = new IPEndPoint(networkInfo.LocalIP, (_socket.LocalEndPoint as IPEndPoint).Port);
-                    }
+                    _replyCode = SocksProxyReplyCode.Succeeded;
+                    _bindEP = new IPEndPoint(networkInfo.LocalIP, (_socket.LocalEndPoint as IPEndPoint)!.Port);
                 }
             }
 
-            public BindHandler(IPEndPoint bindEP, byte[] bindToInterfaceName = null)
+            public BindHandler(IPEndPoint bindEP, byte[]? bindToInterfaceName = null)
             {
                 switch (bindEP.AddressFamily)
                 {
@@ -207,7 +206,7 @@ namespace TechnitiumLibrary.Net.Proxy
                         _socket.NoDelay = true;
 
                         _replyCode = SocksProxyReplyCode.Succeeded;
-                        _bindEP = new IPEndPoint(bindEP.Address, (_socket.LocalEndPoint as IPEndPoint).Port);
+                        _bindEP = new IPEndPoint(bindEP.Address, (_socket.LocalEndPoint as IPEndPoint)!.Port);
                         break;
 
                     default:
@@ -229,10 +228,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     return;
 
                 if (disposing)
-                {
-                    if (_socket != null)
-                        _socket.Dispose();
-                }
+                    _socket?.Dispose();
 
                 _disposed = true;
             }
@@ -280,7 +276,7 @@ namespace TechnitiumLibrary.Net.Proxy
             public SocksProxyReplyCode ReplyCode
             { get { return _replyCode; } }
 
-            public EndPoint ProxyRemoteEndPoint
+            public EndPoint? ProxyRemoteEndPoint
             { get { return _remoteEP; } }
 
             public EndPoint ProxyLocalEndPoint
@@ -299,7 +295,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region constructor
 
-            public UdpSocketHandler(EndPoint bindEP, byte[] bindToInterfaceName = null)
+            public UdpSocketHandler(EndPoint bindEP, byte[]? bindToInterfaceName = null)
             {
                 _socket = new Socket(bindEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
 

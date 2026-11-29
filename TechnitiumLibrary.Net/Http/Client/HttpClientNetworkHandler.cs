@@ -56,8 +56,8 @@ namespace TechnitiumLibrary.Net.Http.Client
         readonly SocketsHttpHandler _innerHandler;
 
         HttpClientNetworkType _networkType = HttpClientNetworkType.Default;
-        IDnsClient _dnsClient;
-        NetProxy _proxy;
+        IDnsClient? _dnsClient;
+        NetProxy? _proxy;
         bool _enableDANE;
 
         #endregion
@@ -67,7 +67,7 @@ namespace TechnitiumLibrary.Net.Http.Client
         public HttpClientNetworkHandler()
             : base(new SocketsHttpHandler())
         {
-            _innerHandler = base.InnerHandler as SocketsHttpHandler;
+            _innerHandler = (base.InnerHandler as SocketsHttpHandler)!;
 
             _innerHandler.EnableMultipleHttp2Connections = true;
             _innerHandler.AutomaticDecompression = DecompressionMethods.All;
@@ -272,7 +272,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
         internal async ValueTask<DnsResolutionResult> ResolveAddressesAsync(string host, int port, CancellationToken cancellationToken)
         {
-            if (IPAddress.TryParse(host, out IPAddress ip))
+            if (IPAddress.TryParse(host, out IPAddress? ip))
             {
                 switch (_networkType)
                 {
@@ -430,8 +430,8 @@ namespace TechnitiumLibrary.Net.Http.Client
                 throw new HttpRequestException("HttpClientNetworkHandler could not resolve IP address for host: " + host, ex);
             }
 
-            string tlsaBaseDomain = null;
-            IReadOnlyList<DnsTLSARecordData> tlsaRecords = null;
+            string? tlsaBaseDomain = null;
+            IReadOnlyList<DnsTLSARecordData>? tlsaRecords = null;
 
             if (_enableDANE)
             {
@@ -447,7 +447,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                     if ((tlsaRecords1 is not null) && (tlsaRecords1.Count > 0))
                     {
                         tlsaBaseDomain = baseDomain;
-                        tlsaRecords = tlsaRecords1;
+                        tlsaRecords = tlsaRecords1!;
                     }
                 }
                 catch (Exception ex)
@@ -692,13 +692,13 @@ namespace TechnitiumLibrary.Net.Http.Client
             set { _networkType = value; }
         }
 
-        public IDnsClient DnsClient
+        public IDnsClient? DnsClient
         {
             get { return _dnsClient; }
             set { _dnsClient = value; }
         }
 
-        public NetProxy Proxy
+        public NetProxy? Proxy
         {
             get { return _proxy; }
             set { _proxy = value; }
@@ -717,14 +717,14 @@ namespace TechnitiumLibrary.Net.Http.Client
             #region variables
 
             readonly IPAddress[] _addresses;
-            readonly string _tlsaBaseDomain;
-            readonly IReadOnlyList<DnsTLSARecordData> _tlsaRecords;
+            readonly string? _tlsaBaseDomain;
+            readonly IReadOnlyList<DnsTLSARecordData>? _tlsaRecords;
 
             #endregion
 
             #region constructor
 
-            public DnsResolutionResult(IPAddress[] addresses, string tlsaBaseDomain, IReadOnlyList<DnsTLSARecordData> tlsaRecords)
+            public DnsResolutionResult(IPAddress[] addresses, string? tlsaBaseDomain, IReadOnlyList<DnsTLSARecordData>? tlsaRecords)
             {
                 _addresses = addresses;
                 _tlsaBaseDomain = tlsaBaseDomain;
@@ -738,10 +738,10 @@ namespace TechnitiumLibrary.Net.Http.Client
             public IPAddress[] Addresses
             { get { return _addresses; } }
 
-            public string TlsaBaseDomain
+            public string? TlsaBaseDomain
             { get { return _tlsaBaseDomain; } }
 
-            public IReadOnlyList<DnsTLSARecordData> TlsaRecords
+            public IReadOnlyList<DnsTLSARecordData>? TlsaRecords
             { get { return _tlsaRecords; } }
 
             #endregion

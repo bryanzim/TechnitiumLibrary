@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -69,7 +69,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             Uri.TryCreate(_target, UriKind.Absolute, out _uri);
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             DnsDatagram.WriteUInt16NetworkOrder(_priority, s);
             DnsDatagram.WriteUInt16NetworkOrder(_weight, s);
@@ -82,18 +82,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsURIRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsURIRecordData(rdata);
 
-            ushort priority = ushort.Parse(await zoneFile.PopItemAsync());
-            ushort weight = ushort.Parse(await zoneFile.PopItemAsync());
-            Uri uri = new Uri(await zoneFile.PopItemAsync());
+            ushort priority = ushort.Parse(await zoneFile.PopFieldAsync());
+            ushort weight = ushort.Parse(await zoneFile.PopFieldAsync());
+            Uri uri = new Uri(await zoneFile.PopFieldAsync());
 
             return new DnsURIRecordData(priority, weight, uri);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return _priority + " " + _weight + " \"" + _target + "\"";
         }
@@ -102,7 +102,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

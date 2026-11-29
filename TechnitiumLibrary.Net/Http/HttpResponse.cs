@@ -47,8 +47,10 @@ namespace TechnitiumLibrary.Net.Http
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private HttpResponse()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         #endregion
 
@@ -140,7 +142,7 @@ namespace TechnitiumLibrary.Net.Http
                     return httpResponse;
                 }
 
-                string strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
+                string? strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))

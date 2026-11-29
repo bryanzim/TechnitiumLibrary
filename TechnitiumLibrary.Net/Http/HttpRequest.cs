@@ -52,14 +52,16 @@ namespace TechnitiumLibrary.Net.Http
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private HttpRequest()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         #endregion
 
         #region static
 
-        public static async Task<HttpRequest> ReadRequestAsync(Stream stream, int maxContentLength = -1, CancellationToken cancellationToken = default)
+        public static async Task<HttpRequest?> ReadRequestAsync(Stream stream, int maxContentLength = -1, CancellationToken cancellationToken = default)
         {
             HttpRequest httpRequest = new HttpRequest();
             HttpBufferedStream readStream = HttpBufferedStream.Get(stream);
@@ -126,7 +128,7 @@ namespace TechnitiumLibrary.Net.Http
 
                 httpRequest._requestPath = requestPathAndQueryParts[0];
 
-                string queryString = null;
+                string? queryString = null;
                 if (requestPathAndQueryParts.Length > 1)
                     queryString = requestPathAndQueryParts[1];
 
@@ -137,7 +139,7 @@ namespace TechnitiumLibrary.Net.Http
                         string[] itemParts = item.Split(equalToSeparator, 2);
 
                         string name = itemParts[0];
-                        string value = null;
+                        string? value = null;
 
                         if (itemParts.Length > 1)
                             value = itemParts[1];
@@ -166,7 +168,7 @@ namespace TechnitiumLibrary.Net.Http
                 if (!sawBlankLine)
                     throw new InvalidDataException("Invalid HTTP request.");
 
-                string strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
+                string? strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))

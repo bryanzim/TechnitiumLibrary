@@ -121,7 +121,7 @@ namespace TechnitiumLibrary
             }
         }
 
-        private static Dictionary<TKey, TValue>? ReadArrayAsMap<TKey, TValue>(JsonElement jsonArray, Func<JsonElement, Tuple<TKey, TValue>> getObject) where TKey : notnull
+        private static Dictionary<TKey, TValue>? ReadArrayAsMap<TKey, TValue>(JsonElement jsonArray, Func<JsonElement, Tuple<TKey, TValue>?> getObject) where TKey : notnull
         {
             switch (jsonArray.ValueKind)
             {
@@ -130,7 +130,7 @@ namespace TechnitiumLibrary
 
                     foreach (JsonElement jsonItem in jsonArray.EnumerateArray())
                     {
-                        Tuple<TKey, TValue> item = getObject(jsonItem);
+                        Tuple<TKey, TValue>? item = getObject(jsonItem);
                         if (item is not null)
                             map.Add(item.Item1, item.Item2);
                     }
@@ -145,7 +145,7 @@ namespace TechnitiumLibrary
             }
         }
 
-        private static Dictionary<TKey, TValue>? ReadObjectAsMap<TKey, TValue>(JsonElement jsonMap, Func<string, JsonElement, Tuple<TKey, TValue>> getObject) where TKey : notnull
+        private static Dictionary<TKey, TValue>? ReadObjectAsMap<TKey, TValue>(JsonElement jsonMap, Func<string, JsonElement, Tuple<TKey, TValue>?> getObject) where TKey : notnull
         {
             switch (jsonMap.ValueKind)
             {
@@ -154,7 +154,7 @@ namespace TechnitiumLibrary
 
                     foreach (JsonProperty jsonProperty in jsonMap.EnumerateObject())
                     {
-                        Tuple<TKey, TValue> item = getObject(jsonProperty.Name, jsonProperty.Value);
+                        Tuple<TKey, TValue>? item = getObject(jsonProperty.Name, jsonProperty.Value);
                         if (item is not null)
                             map.Add(item.Item1, item.Item2);
                     }
@@ -341,7 +341,7 @@ namespace TechnitiumLibrary
             return defaultValue;
         }
 
-        public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T> values)
+        public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T>? values)
         {
             jsonWriter.WritePropertyName(propertyName);
             jsonWriter.WriteStartArray();

@@ -33,12 +33,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         ushort _order;
         ushort _preference;
-        string _flags;
-        string _services;
-        string _regexp;
-        string _replacement;
+        string _flags = null!;
+        string _services = null!;
+        string _regexp = null!;
+        string _replacement = null!;
 
-        byte[] _rData;
+        byte[]? _rData;
 
         #endregion
 
@@ -145,7 +145,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             Serialize();
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             if (!canonicalForm)
             {
@@ -167,7 +167,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsNAPTRRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsNAPTRRecordData(rdata);
 
@@ -181,7 +181,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return new DnsNAPTRRecordData(order, preference, flags, services, regexp, replacement);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return _order + " " + _preference + " " + DnsDatagram.EncodeCharacterString(_flags) + " " + DnsDatagram.EncodeCharacterString(_services) + " " + DnsDatagram.EncodeCharacterString(_regexp) + " " + DnsResourceRecord.GetRelativeDomainName(_replacement, originDomain);
         }
@@ -190,7 +190,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
