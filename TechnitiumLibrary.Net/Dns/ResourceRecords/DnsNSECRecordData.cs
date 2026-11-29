@@ -372,12 +372,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (DnsDatagram.EqualsIgnoreCaseAscii(ownerChild, nextChild))
                 return true;
 
-            // a.evil.com → x.victim.com shares only "com". Both names are below that parent, so
-            // the span is not an NSEC from one zone.
-            if (HasLabelBelowChild(owner, zone, ownerChild) && HasLabelBelowChild(next, zone, nextChild))
-                return false;
-
-            return true;
+            // Different children of the common parent. Same-zone sibling NSECs are only the
+            // direct children (a.example.com → c.example.com). An apex in one branch with a
+            // next name under another (evil.com → z.victim.com) is not one zone.
+            bool ownerDirect = !HasLabelBelowChild(owner, zone, ownerChild);
+            bool nextDirect = !HasLabelBelowChild(next, zone, nextChild);
+            return ownerDirect && nextDirect;
         }
 
         private static bool TryChildLabel(string name, string zone, out string child)

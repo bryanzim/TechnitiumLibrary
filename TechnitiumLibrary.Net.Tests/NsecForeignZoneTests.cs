@@ -28,6 +28,26 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void AnUnsignedApexCrossBranchNsecDoesNotProveNxDomain()
+        {
+            DnsResourceRecord nsec = Nsec("evil.com", "z.victim.com", DnsResourceRecordType.A, DnsResourceRecordType.NSEC, DnsResourceRecordType.RRSIG);
+
+            DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new[] { nsec }, "m.victim.com", DnsResourceRecordType.A, false);
+
+            Assert.Equal(DnssecProofOfNonExistence.NoProof, proof);
+        }
+
+        [Fact]
+        public void AnUnsignedApexCrossBranchNsecDoesNotProveNoData()
+        {
+            DnsResourceRecord nsec = Nsec("evil.com", "x.victim.com", DnsResourceRecordType.A, DnsResourceRecordType.NSEC, DnsResourceRecordType.RRSIG);
+
+            DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(new[] { nsec }, "victim.com", DnsResourceRecordType.DS, false);
+
+            Assert.Equal(DnssecProofOfNonExistence.NoProof, proof);
+        }
+
+        [Fact]
         public void AnUnsignedCrossBranchNsecDoesNotProveNxDomain()
         {
             DnsResourceRecord nsec = Nsec("a.evil.com", "z.victim.com", DnsResourceRecordType.A, DnsResourceRecordType.NSEC, DnsResourceRecordType.RRSIG);
