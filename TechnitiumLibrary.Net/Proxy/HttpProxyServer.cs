@@ -41,6 +41,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         // Proxied request bodies larger than this are rejected.
         internal const int MAX_PROXY_CONTENT_LENGTH = 64 * 1024 * 1024;
+        internal const int DefaultMaxSessions = 1024;
 
         readonly IPEndPoint _localEP;
         readonly IProxyServerConnectionManager _connectionManager;
@@ -48,17 +49,21 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
+        readonly int _maxSessions;
 
         #endregion
 
         #region constructors
 
-        public HttpProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10)
-            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog)
+        public HttpProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions)
+            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions)
         { }
 
-        public HttpProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10)
+        public HttpProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = DefaultMaxSessions)
         {
+            if (maxSessions < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxSessions));
+
             _listener = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             _listener.Bind(localEP);
             _listener.Listen(backlog);
@@ -67,6 +72,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _localEP = (IPEndPoint)_listener.LocalEndPoint!;
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _authenticationManager = authenticationManager;
+            _maxSessions = maxSessions;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -126,6 +132,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
+                    if (_sessions.Count >= _maxSessions)
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
                     ProxyServerSession session = new ProxyServerSession(socket, _localEP, _connectionManager, _authenticationManager);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
@@ -135,12 +147,37 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     if (_sessions.TryAdd(session, null))
                         _ = session.StartAsync();
+                    else
+                        session.Dispose();
                 }
             }
             finally
             {
                 Dispose();
             }
+        }
+
+        internal static bool TryParseHttpProxyTarget(string requestPathAndQuery, string? hostHeader, out EndPoint? endPoint, out string requestPath)
+        {
+            endPoint = null;
+            requestPath = requestPathAndQuery ?? "/";
+
+            if (Uri.TryCreate(requestPathAndQuery, UriKind.Absolute, out Uri? requestUri)
+                && ((requestUri.Scheme == Uri.UriSchemeHttp) || (requestUri.Scheme == Uri.UriSchemeHttps))
+                && !string.IsNullOrEmpty(requestUri.Host))
+            {
+                endPoint = EndPointExtensions.GetEndPoint(requestUri.Host, requestUri.Port);
+                requestPath = requestUri.PathAndQuery;
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(hostHeader) || !EndPointExtensions.TryParse(hostHeader, out endPoint))
+                return false;
+
+            if (endPoint.GetPort() == 0)
+                endPoint.SetPort(80);
+
+            return true;
         }
 
         #endregion
@@ -544,7 +581,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (pending.Length > 0)
                     await _remoteSocket.SendAsync(pending, SocketFlags.None);
 
-                //pipe sockets
+                ApplyForwardBodyIdleTimeout(_localSocket);
+                ApplyForwardBodyIdleTimeout(_remoteSocket);
                 _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
             }
 
@@ -684,26 +722,14 @@ namespace TechnitiumLibrary.Net.Proxy
                         {
                             #region connect to remote server
 
-                            EndPoint? ep;
-                            string requestPathAndQuery;
+                            string? hostHeader = httpRequest.Headers[HttpRequestHeader.Host];
+                            if (!TryParseHttpProxyTarget(httpRequest.RequestPathAndQuery, hostHeader, out EndPoint? ep, out string requestPathAndQuery) || (ep is null))
+                                throw new HttpProxyServerException("Invalid proxy request.");
+
                             Uri requestUri = null;
-
-                            if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out requestUri))
-                            {
-                                ep = EndPointExtensions.GetEndPoint(requestUri.Host, requestUri.Port);
-                                requestPathAndQuery = requestUri.PathAndQuery;
-                            }
-                            else
-                            {
-                                string? hostHeader = httpRequest.Headers[HttpRequestHeader.Host];
-                                if (string.IsNullOrEmpty(hostHeader) || !EndPointExtensions.TryParse(hostHeader, out ep))
-                                    throw new HttpProxyServerException("Invalid proxy request.");
-
-                                if (ep.GetPort() == 0)
-                                    ep.SetPort(80);
-
-                                requestPathAndQuery = httpRequest.RequestPathAndQuery;
-                            }
+                            if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out Uri? absoluteUri)
+                                && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
+                                requestUri = absoluteUri;
 
                             if (IsSelfDestination(ep, _proxyLocalEP))
                                 throw new HttpProxyServerException("Proxy destination must not target this proxy.");

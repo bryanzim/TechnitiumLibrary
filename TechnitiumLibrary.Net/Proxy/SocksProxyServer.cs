@@ -50,17 +50,21 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
+        readonly int _maxSessions;
 
         #endregion
 
         #region constructors
 
-        public SocksProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10)
-            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog)
+        public SocksProxyServer(IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
+            : this(new IPEndPoint(IPAddress.Loopback, 0), connectionManager, authenticationManager, backlog, maxSessions)
         { }
 
-        public SocksProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10)
+        public SocksProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, IProxyServerAuthenticationManager? authenticationManager = null, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
         {
+            if (maxSessions < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxSessions));
+
             _listener = new Socket(localEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
             _listener.Bind(localEP);
             _listener.Listen(backlog);
@@ -69,6 +73,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _localEP = (IPEndPoint)_listener.LocalEndPoint!;
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _authenticationManager = authenticationManager;
+            _maxSessions = maxSessions;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -128,6 +133,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
+                    if (_sessions.Count >= _maxSessions)
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
                     ProxyServerSession session = new ProxyServerSession(socket, _connectionManager, _authenticationManager);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
@@ -137,6 +148,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     if (_sessions.TryAdd(session, null))
                         _ = session.StartAsync();
+                    else
+                        session.Dispose();
                 }
             }
             finally
@@ -631,6 +644,9 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
+                                    if ((_localSocket.LocalEndPoint is IPEndPoint proxyLocal) && HttpProxyServer.IsSelfDestination(request.DestinationEndPoint, proxyLocal))
+                                        throw new SocksProxyException("CONNECT destination must not target this proxy.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
+
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
                                         _remoteSocket = await extendedConnectionManager.ConnectAsync(request.DestinationEndPoint, username);
                                     else
@@ -638,6 +654,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                     reply = SocksProxyReplyCode.Succeeded;
                                     bindEP = _remoteSocket.LocalEndPoint!;
+                                }
+                                catch (SocksProxyException ex)
+                                {
+                                    reply = ex.ReplyCode;
+                                    bindEP = new IPEndPoint(IPAddress.Any, 0);
                                 }
                                 catch (SocketException ex)
                                 {
@@ -716,7 +737,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         case SocksProxyRequestCommand.Connect:
                             {
-                                //pipe sockets
+                                HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
+                                HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket!);
                                 _ = _localSocket.PipeToAsync(_remoteSocket!).ContinueWith(delegate (Task prevTask) { Dispose(); });
                                 dontDispose = true;
                             }
@@ -752,7 +774,8 @@ namespace TechnitiumLibrary.Net.Proxy
                                     await new SocksProxyReply(SocksProxyReplyCode.Succeeded, _bindHandler.ProxyRemoteEndPoint!).WriteToAsync(localStream);
                                     await localStream.FlushAsync();
 
-                                    //pipe sockets
+                                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
+                                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket);
                                     _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
                                     dontDispose = true;
                                 }

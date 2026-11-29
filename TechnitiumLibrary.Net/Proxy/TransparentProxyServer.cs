@@ -52,17 +52,21 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly Socket _listener;
         readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
+        readonly int _maxSessions;
 
         #endregion
 
         #region constructors
 
-        public TransparentProxyServer(IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10)
-            : this(new IPEndPoint(IPAddress.Any, 8081), connectionManager, method, backlog)
+        public TransparentProxyServer(IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
+            : this(new IPEndPoint(IPAddress.Any, 8081), connectionManager, method, backlog, maxSessions)
         { }
 
-        public TransparentProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10)
+        public TransparentProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions)
         {
+            if (maxSessions < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxSessions));
+
             if (method != TransparentProxyServerMethod.Tunnel)
             {
                 if (Environment.OSVersion.Platform != PlatformID.Unix)
@@ -87,6 +91,7 @@ namespace TechnitiumLibrary.Net.Proxy
             _localEP = (IPEndPoint)_listener.LocalEndPoint!;
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _method = method;
+            _maxSessions = maxSessions;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -147,6 +152,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         continue;
                     }
 
+                    if (_sessions.Count >= _maxSessions)
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
                     ProxyServerSession session = new ProxyServerSession(this, socket, _connectionManager, _method);
 
                     session.Disposed += delegate (object? sender, EventArgs e)
@@ -156,6 +167,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     if (_sessions.TryAdd(session, null))
                         _ = session.StartAsync();
+                    else
+                        session.Dispose();
                 }
             }
             finally
@@ -334,7 +347,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     _remoteSocket = await _connectionManager.ConnectAsync(originalDestinationEP);
 
-                    //pipe sockets
+                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_localSocket);
+                    HttpProxyServer.ApplyForwardBodyIdleTimeout(_remoteSocket);
                     _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
                     dontDispose = true;
                 }
