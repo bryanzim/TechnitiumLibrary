@@ -32,6 +32,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
+        internal const int MaxResponseLength = 64 * 1024;
+
         byte _formatVersion;
         string _serialNumber;
         DateTime _revokedOnUTC;
@@ -95,19 +97,22 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             Uri requestUri = BuildRevocationRequestUri(certToCheck.RevocationURL, certToCheck.SerialNumber);
 
-            using (HttpClient client = new HttpClient(handler, false))
+            using (HttpClient client = CreateHttpClient(handler))
             {
                 if (timeout > 0)
                     client.Timeout = TimeSpan.FromMilliseconds(timeout);
 
                 using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, requestUri))
-                using (HttpResponseMessage response = client.Send(request))
+                using (HttpResponseMessage response = client.Send(request, HttpCompletionOption.ResponseHeadersRead))
                 {
                     response.EnsureSuccessStatusCode();
 
                     using (Stream s = response.Content.ReadAsStream())
+                    using (MemoryStream copy = new MemoryStream())
                     {
-                        revokeCert = ParseRevocationResponse(s);
+                        CopyResponseBody(s, copy, MaxResponseLength);
+                        copy.Position = 0;
+                        revokeCert = ParseRevocationResponse(copy);
                     }
 
                     if (!revokeCert.IsValid(certToCheck))
@@ -115,6 +120,41 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                     return true;
                 }
+            }
+        }
+
+        internal static HttpClient CreateHttpClient(HttpMessageHandler handler)
+        {
+            if (handler == null)
+                throw new ArgumentNullException(nameof(handler));
+
+            HttpClient client = new HttpClient(handler, disposeHandler: false);
+            client.MaxResponseContentBufferSize = MaxResponseLength;
+            return client;
+        }
+
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
+        {
+            if (source == null)
+                throw new ArgumentNullException(nameof(source));
+
+            if (destination == null)
+                throw new ArgumentNullException(nameof(destination));
+
+            if (maxLength < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > maxLength)
+                    throw new CryptoException("Revocation response exceeds the allowed maximum.");
+
+                destination.Write(buffer, 0, read);
             }
         }
 

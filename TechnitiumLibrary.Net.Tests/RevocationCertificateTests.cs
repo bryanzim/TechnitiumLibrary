@@ -77,6 +77,37 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void RevocationResponsesAreCappedAtSixtyFourKilobytes()
+        {
+            Assert.Equal(64 * 1024, RevocationCertificate.MaxResponseLength);
+
+            using (HttpClient client = RevocationCertificate.CreateHttpClient(new FixedResponseHandler(new byte[] { 0 })))
+            {
+                Assert.Equal(RevocationCertificate.MaxResponseLength, client.MaxResponseContentBufferSize);
+            }
+        }
+
+        [Fact]
+        public void AnOversizedRevocationBodyIsRejected()
+        {
+            using (MemoryStream source = new MemoryStream(new byte[48]))
+            using (MemoryStream destination = new MemoryStream())
+            {
+                Assert.Throws<CryptoException>(() => RevocationCertificate.CopyResponseBody(source, destination, 32));
+            }
+        }
+
+        [Fact]
+        public void IsRevokedRejectsAnOversizedHttpBody()
+        {
+            Certificate certificate = CertificateWithRevocationUrl("ABC", "https://example.com/revoke");
+            FixedResponseHandler handler = new FixedResponseHandler(new byte[RevocationCertificate.MaxResponseLength + 1]);
+            RevocationCertificate revokeCert;
+
+            Assert.Throws<CryptoException>(() => RevocationCertificate.IsRevoked(certificate, handler, out revokeCert));
+        }
+
+        [Fact]
         public void UnsignedNotFoundCanNoLongerBeWritten()
         {
             using (MemoryStream stream = new MemoryStream())
