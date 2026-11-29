@@ -98,6 +98,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 while (mS.Position < mS.Length)
                 {
                     ushort svcParamKeyWire = DnsDatagram.ReadUInt16NetworkOrder(mS);
+                    //RFC 9460: key 65535 is reserved. Receivers must treat the RR as malformed.
+                    if (svcParamKeyWire == (ushort)DnsSvcParamKey.InvalidKey)
+                        throw new DnsClientException("SVCB parameter key 65535 is reserved and must not be used.");
+
                     if (hasSvcParamKey && (svcParamKeyWire <= lastSvcParamKey))
                         throw new DnsClientException("SVCB parameter keys are not in strictly increasing order.");
 
