@@ -5460,7 +5460,7 @@ namespace TechnitiumLibrary.Net.Dns
                         //sanitize response after DNSSEC validation
                         response = SanitizeResponseAfterDnssecValidation(response);
 
-                        return response;
+                        return WithValidatedAuthenticData(response);
                     }, false, null, cancellationToken);
                 }
                 catch (DnsClientResponseDnssecValidationException ex)
