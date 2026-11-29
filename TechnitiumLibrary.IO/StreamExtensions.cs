@@ -137,8 +137,7 @@ namespace TechnitiumLibrary.IO
             Span<byte> buffer = stackalloc byte[8];
             s.ReadExactly(buffer);
 
-            long value = BinaryPrimitives.ReadInt64LittleEndian(buffer);
-            return DateTime.UnixEpoch.AddMilliseconds(value);
+            return UnixMillisecondsToDateTime(BinaryPrimitives.ReadInt64LittleEndian(buffer));
         }
 
         public static async Task<DateTime> ReadDateTimeAsync(this Stream s)
@@ -146,7 +145,18 @@ namespace TechnitiumLibrary.IO
             byte[] buffer = new byte[8];
             await s.ReadExactlyAsync(buffer);
 
-            long value = BinaryPrimitives.ReadInt64LittleEndian(buffer);
+            return UnixMillisecondsToDateTime(BinaryPrimitives.ReadInt64LittleEndian(buffer));
+        }
+
+        const long MinUnixMilliseconds = -62135596800000L; // 0001-01-01T00:00:00Z
+        const long MaxUnixMilliseconds = 253402300799999L; // 9999-12-31T23:59:59.999Z
+
+        static DateTime UnixMillisecondsToDateTime(long value)
+        {
+            // untrusted stream data: report a malformed value as invalid data, not as a caller argument error
+            if ((value < MinUnixMilliseconds) || (value > MaxUnixMilliseconds))
+                throw new InvalidDataException("Date/time value is out of the supported range.");
+
             return DateTime.UnixEpoch.AddMilliseconds(value);
         }
 
