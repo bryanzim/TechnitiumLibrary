@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -83,12 +84,34 @@ namespace TechnitiumLibrary.IO
 
         #region private
 
+        static void ShutdownSend(Stream destination)
+        {
+            Socket? socket = null;
+
+            if (destination is NetworkStream networkStream)
+                socket = networkStream.Socket;
+
+            if (socket is null)
+                return;
+
+            try
+            {
+                if (socket.Connected)
+                    socket.Shutdown(SocketShutdown.Send);
+            }
+            catch (ObjectDisposedException)
+            { }
+            catch (SocketException)
+            { }
+        }
+
         private async Task CopyToAsync(Stream src, Stream dst)
         {
             try
             {
                 await src.CopyToAsync(dst);
                 await dst.FlushAsync();
+                ShutdownSend(dst);
             }
             catch
             {
