@@ -2011,8 +2011,14 @@ namespace TechnitiumLibrary.Net.Dns
             return signedDatagram;
         }
 
-        static bool IsTsigTimeValid(ulong timeSigned, ushort fudge, DateTime utcNow)
+        // RFC 8945 recommends a 300 second fudge; the sender picks the value, so an unbounded fudge (up to 65535 seconds) would let a captured signed message be replayed for hours.
+        internal const ushort MaxTsigFudge = 300;
+
+        internal static bool IsTsigTimeValid(ulong timeSigned, ushort fudge, DateTime utcNow)
         {
+            if (fudge > MaxTsigFudge)
+                return false;
+
             long unixNow = new DateTimeOffset(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc)).ToUnixTimeSeconds();
             if (unixNow < 0)
                 return false;
