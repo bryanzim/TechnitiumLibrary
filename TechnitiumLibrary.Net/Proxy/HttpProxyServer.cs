@@ -257,6 +257,22 @@ namespace TechnitiumLibrary.Net.Proxy
             headers[HttpRequestHeader.Host] = FormatOriginHost(requestUri);
         }
 
+        internal static string FormatOriginRequestLine(string method, string pathAndQuery, string protocol)
+        {
+            if (ContainsHttpLineBreak(method) || ContainsHttpLineBreak(pathAndQuery) || ContainsHttpLineBreak(protocol))
+                throw new HttpProxyServerException("Invalid proxy request.");
+
+            return method + " " + pathAndQuery + " " + protocol + "\r\n";
+        }
+
+        internal static bool ContainsHttpLineBreak(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return false;
+
+            return (value.IndexOf('\r') >= 0) || (value.IndexOf('\n') >= 0) || (value.IndexOf('\0') >= 0);
+        }
+
         #endregion
 
         #region properties
@@ -602,7 +618,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             RestoreForwardFraming(httpRequest.Headers, framing);
                             SetHostFromRequestUri(httpRequest.Headers, requestUri);
 
-                            await remoteStream!.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.HttpMethod + " " + requestPathAndQuery + " " + httpRequest.Protocol + "\r\n"));
+                            await remoteStream!.WriteAsync(Encoding.ASCII.GetBytes(FormatOriginRequestLine(httpRequest.HttpMethod, requestPathAndQuery, httpRequest.Protocol)));
                             await remoteStream.WriteAsync(httpRequest.Headers.ToByteArray());
 
                             if (httpRequest.InputStream != null)
