@@ -157,7 +157,14 @@ namespace TechnitiumLibrary.Net
             IPAddress address = IPAddressExtensions.ReadFrom(s);
             byte prefixLength = s.ReadByteValue();
 
-            return new NetworkAddress(address, prefixLength, false);
+            try
+            {
+                return new NetworkAddress(address, prefixLength, true);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw new InvalidDataException("Invalid NetworkAddress prefix length.", ex);
+            }
         }
 
         #endregion
