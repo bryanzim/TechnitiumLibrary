@@ -17,12 +17,21 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
+using System.Net.Http;
 using System.Text;
 
 namespace TechnitiumLibrary.Net.Http
 {
     static class HttpHeaderBlock
     {
+        internal const int MaxLength = 64 * 1024;
+
+        internal static void EnsureFits(int length)
+        {
+            if (length > MaxLength)
+                throw new HttpRequestException("HTTP header block exceeds the allowed maximum.");
+        }
+
         internal static bool Advance(ref int state, byte value)
         {
             if ((value == 10) && ((state == 1) || (state == 3)))

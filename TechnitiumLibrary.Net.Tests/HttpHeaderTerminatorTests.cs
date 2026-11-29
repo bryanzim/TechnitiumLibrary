@@ -23,6 +23,14 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task AHeaderBlockLargerThanTheCapIsRejected()
+        {
+            string request = "GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: " + new string('a', HttpHeaderBlock.MaxLength) + "\r\n\r\n";
+
+            await Assert.ThrowsAsync<System.Net.Http.HttpRequestException>(() => HttpRequest.ReadRequestAsync(new MemoryStream(Encoding.ASCII.GetBytes(request))));
+        }
+
+        [Fact]
         public void ACrlfBlankLineCompletesTheHeaderBlock()
         {
             int state = 0;

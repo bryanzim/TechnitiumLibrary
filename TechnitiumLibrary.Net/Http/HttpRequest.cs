@@ -99,6 +99,7 @@ namespace TechnitiumLibrary.Net.Http
                     }
 
                     headerBuffer.Write(buffer, 0, offset);
+                    HttpHeaderBlock.EnsureFits((int)headerBuffer.Length);
 
                     if (completed)
                         break;
