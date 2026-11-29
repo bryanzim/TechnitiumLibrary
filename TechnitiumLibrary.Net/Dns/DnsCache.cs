@@ -233,6 +233,89 @@ namespace TechnitiumLibrary.Net.Dns
             return sawNonRrsig;
         }
 
+        //RFC 2308 §3 / RFC 9077: SOA, NSEC/NSEC3, and covering RRSIGs use min(SOA TTL, SOA MINIMUM)
+        private static IReadOnlyList<DnsResourceRecord> WithNegativeCacheTtl(IReadOnlyList<DnsResourceRecord> records)
+        {
+            DnsResourceRecord soaRecord = null;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == DnsResourceRecordType.SOA)
+                {
+                    soaRecord = record;
+                    break;
+                }
+            }
+
+            if ((soaRecord is null) || (soaRecord.RDATA is not DnsSOARecordData soa))
+                return records;
+
+            uint negativeTtl = Math.Min(soaRecord.OriginalTtlValue, soa.Minimum);
+            DnsResourceRecord[] copy = new DnsResourceRecord[records.Count];
+            bool changed = false;
+
+            for (int i = 0; i < records.Count; i++)
+            {
+                DnsResourceRecord record = records[i];
+
+                if (UsesNegativeCacheTtl(record) && (record.OriginalTtlValue != negativeTtl))
+                {
+                    DnsResourceRecord clamped = new DnsResourceRecord(record.Name, record.Type, record.Class, negativeTtl, record.RDATA) { Tag = record.Tag };
+                    clamped.SetDnssecStatus(record.DnssecStatus, true);
+                    copy[i] = clamped;
+                    changed = true;
+                }
+                else
+                {
+                    copy[i] = record;
+                }
+            }
+
+            return changed ? copy : records;
+        }
+
+        private static bool UsesNegativeCacheTtl(DnsResourceRecord record)
+        {
+            switch (record.Type)
+            {
+                case DnsResourceRecordType.SOA:
+                case DnsResourceRecordType.NSEC:
+                case DnsResourceRecordType.NSEC3:
+                    return true;
+
+                case DnsResourceRecordType.RRSIG:
+                    if (record.RDATA is DnsRRSIGRecordData rrsig)
+                    {
+                        switch (rrsig.TypeCovered)
+                        {
+                            case DnsResourceRecordType.SOA:
+                            case DnsResourceRecordType.NSEC:
+                            case DnsResourceRecordType.NSEC3:
+                                return true;
+                        }
+                    }
+
+                    return false;
+
+                default:
+                    return false;
+            }
+        }
+
+        private DnsDatagram PrepareNegativeCacheResponse(DnsDatagram response)
+        {
+            IReadOnlyList<DnsResourceRecord> clampedAuthority = WithNegativeCacheTtl(response.Authority);
+            if (!ReferenceEquals(clampedAuthority, response.Authority))
+            {
+                foreach (DnsResourceRecord record in clampedAuthority)
+                    record.SetExpiry(_minimumRecordTtl, _maximumRecordTtl, _serveStaleTtl, _serveStaleAnswerTtl);
+
+                return response.CloneInternal(authority: clampedAuthority);
+            }
+
+            return response;
+        }
+
         private void InternalCacheRecords(IReadOnlyList<DnsResourceRecord> resourceRecords, NetworkAddress eDnsClientSubnet, DnsDatagramMetadata responseMetadata)
         {
             foreach (DnsResourceRecord resourceRecord in resourceRecords)
@@ -998,9 +1081,12 @@ namespace TechnitiumLibrary.Net.Dns
                         if (response.Answer.Count == 0)
                         {
                             //empty response with authority
+                            DnsDatagram negativeResponse = PrepareNegativeCacheResponse(response);
+                            DnsResourceRecord negativeSoa = negativeResponse.FindFirstAuthorityRecord();
+
                             foreach (DnsQuestionRecord question in response.Question)
                             {
-                                DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, Math.Min((firstAuthority.RDATA as DnsSOARecordData).Minimum, firstAuthority.OriginalTtlValue), new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, response));
+                                DnsResourceRecord record = new DnsResourceRecord(question.Name, question.Type, question.Class, Math.Min((negativeSoa.RDATA as DnsSOARecordData).Minimum, negativeSoa.OriginalTtlValue), new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, negativeResponse));
                                 record.SetExpiry(_minimumRecordTtl, _maximumRecordTtl, _serveStaleTtl, _serveStaleAnswerTtl);
 
                                 InternalCacheRecords(new DnsResourceRecord[] { record }, eDnsClientSubnet, response.Metadata);
@@ -1016,14 +1102,17 @@ namespace TechnitiumLibrary.Net.Dns
 
                                 if (DnsDatagram.EqualsIgnoreCaseAscii(cnameDomain, firstAuthority.Name) || DnsDatagram.EndsWithIgnoreCaseAscii(cnameDomain, "." + firstAuthority.Name))
                                 {
+                                    DnsDatagram preparedResponse = PrepareNegativeCacheResponse(response);
+                                    DnsResourceRecord negativeSoa = preparedResponse.FindFirstAuthorityRecord();
+
                                     foreach (DnsQuestionRecord question in response.Question)
                                     {
                                         //synthesize cname response to cache
                                         DnsQuestionRecord cnameQuestion = new DnsQuestionRecord(cnameDomain, question.Type, question.Class);
-                                        DnsDatagram cnameResponse = response.CloneInternal(question: [cnameQuestion]);
+                                        DnsDatagram cnameResponse = preparedResponse.CloneInternal(question: [cnameQuestion]);
                                         cnameResponse = DnsClient.SanitizeResponseAnswerForQName(cnameResponse); //sanitize to keep only the cname question chain
 
-                                        DnsResourceRecord record = new DnsResourceRecord(cnameQuestion.Name, cnameQuestion.Type, cnameQuestion.Class, Math.Min((firstAuthority.RDATA as DnsSOARecordData).Minimum, firstAuthority.OriginalTtlValue), new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, cnameResponse));
+                                        DnsResourceRecord record = new DnsResourceRecord(cnameQuestion.Name, cnameQuestion.Type, cnameQuestion.Class, Math.Min((negativeSoa.RDATA as DnsSOARecordData).Minimum, negativeSoa.OriginalTtlValue), new DnsSpecialCacheRecordData(DnsSpecialCacheRecordType.NegativeCache, cnameResponse));
                                         record.SetExpiry(_minimumRecordTtl, _maximumRecordTtl, _serveStaleTtl, _serveStaleAnswerTtl);
 
                                         InternalCacheRecords([record], eDnsClientSubnet, response.Metadata);
