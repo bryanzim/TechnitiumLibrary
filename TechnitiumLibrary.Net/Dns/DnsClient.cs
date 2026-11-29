@@ -2935,21 +2935,18 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 case DnsResourceRecordType.SOA:
                                     {
-                                        //NO DATA
-                                        string qname = DnsDatagram.ToLowerInvariantAscii(question.Name);
+                                        // SOA in authority is not NODATA when the answer already has the question type.
+                                        // A CNAME chain that still ends on CNAME has no records at the target, so it stays NODATA.
+                                        if (!ResponseRequiresNoDataProof(response))
+                                            break;
 
-                                        if (response.Answer.Count > 0)
-                                        {
-                                            DnsResourceRecord lastRR = response.GetLastAnswerRecord();
-                                            if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
-                                                qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
-                                        }
+                                        string qname = NoDataProofQName(response);
 
                                         if (IsDomainUnsigned(qname, unsignedZones))
                                             break;
 
                                         DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, qname, question.Type, context);
-                                        ValidateNoDataProof(response, qname, question.Type, question.Class, proofOfNonExistence);
+                                        ValidateNoDataProofIfRequired(response, proofOfNonExistence);
                                     }
                                     break;
 
@@ -3182,6 +3179,52 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             return sawNonRrsig;
+        }
+
+        // NODATA applies to an empty answer, or to a CNAME chain whose last record is still a CNAME.
+        // The queried type at the final name, and ANY with answer data, are positive answers.
+        internal static bool ResponseRequiresNoDataProof(DnsDatagram response)
+        {
+            if ((response is null) || (response.RCODE != DnsResponseCode.NoError) || (response.Question.Count == 0))
+                return false;
+
+            DnsQuestionRecord question = response.Question[0];
+
+            if (response.Answer.Count == 0)
+                return true;
+
+            if (question.Type == DnsResourceRecordType.ANY)
+                return false;
+
+            DnsResourceRecord lastAnswer = response.GetLastAnswerRecord();
+            if ((lastAnswer is not null) && (lastAnswer.Type == question.Type))
+                return false;
+
+            return true;
+        }
+
+        internal static void ValidateNoDataProofIfRequired(DnsDatagram response, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            if (!ResponseRequiresNoDataProof(response))
+                return;
+
+            DnsQuestionRecord question = response.Question[0];
+            ValidateNoDataProof(response, NoDataProofQName(response), question.Type, question.Class, proofOfNonExistence);
+        }
+
+        private static string NoDataProofQName(DnsDatagram response)
+        {
+            DnsQuestionRecord question = response.Question[0];
+            string qname = DnsDatagram.ToLowerInvariantAscii(question.Name);
+
+            if (response.Answer.Count > 0)
+            {
+                DnsResourceRecord lastRR = response.GetLastAnswerRecord();
+                if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
+                    qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
+            }
+
+            return qname;
         }
 
         internal static void ValidateNoDataProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
