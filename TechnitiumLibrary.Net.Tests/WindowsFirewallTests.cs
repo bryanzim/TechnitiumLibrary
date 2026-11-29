@@ -54,5 +54,15 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(FirewallRuleSelection.LocalPortsInclude("443", 80));
             Assert.True(FirewallRuleSelection.LocalPortsInclude("80, 443, 8080-8081", 8081));
         }
+
+        [Fact]
+        public void PortRemovalDoesNotMatchWildcardLocalPorts()
+        {
+            Assert.False(FirewallRuleSelection.LocalPortsTargetPort("*", 53));
+            Assert.False(FirewallRuleSelection.LocalPortsTargetPort("*", 80));
+            Assert.True(FirewallRuleSelection.LocalPortsTargetPort("53", 53));
+            Assert.True(FirewallRuleSelection.LocalPortsTargetPort("50-60", 53));
+            Assert.False(FirewallRuleSelection.LocalPortsTargetPort("80, 443", 53));
+        }
     }
 }

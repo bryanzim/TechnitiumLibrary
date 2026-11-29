@@ -223,7 +223,7 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsInclude(rule.LocalPorts, port))
+                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsTargetPort(rule.LocalPorts, port))
                     removeRules.Add(rule);
             }
 
@@ -254,7 +254,7 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsInclude(rule.LocalPorts, port))
+                if ((rule.Protocol == (int)protocol) && FirewallRuleSelection.LocalPortsTargetPort(rule.LocalPorts, port))
                     return true;
             }
 

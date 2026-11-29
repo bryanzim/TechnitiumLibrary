@@ -12,6 +12,18 @@ namespace TechnitiumLibrary.Net.Firewall
 
         internal static bool LocalPortsInclude(string localPorts, int port)
         {
+            return LocalPortsInclude(localPorts, port, true);
+        }
+
+        // RemovePort/PortExists must not treat LocalPorts="*" as a match for one specific port.
+        // Those rules cover every port and deleting them removes unrelated allow/block policy.
+        internal static bool LocalPortsTargetPort(string localPorts, int port)
+        {
+            return LocalPortsInclude(localPorts, port, false);
+        }
+
+        static bool LocalPortsInclude(string localPorts, int port, bool includeWildcard)
+        {
             if (string.IsNullOrEmpty(localPorts) || (port < 0) || (port > 65535))
                 return false;
 
@@ -22,7 +34,7 @@ namespace TechnitiumLibrary.Net.Firewall
                     continue;
 
                 if (token == "*")
-                    return true;
+                    return includeWildcard;
 
                 int dash = token.IndexOf('-');
                 if (dash >= 0)
