@@ -99,7 +99,8 @@ namespace TechnitiumLibrary.Net.Tests
                 await stream.WriteAsync(Encoding.ASCII.GetBytes("CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254:80\r\n\r\n"));
                 string response = await ReadResponseAsync(stream);
 
-                Assert.StartsWith("HTTP/1.1 500", response);
+                // the manager's connect failure (refused) is an upstream failure: 502
+                Assert.StartsWith("HTTP/1.1 502", response);
                 Assert.Equal(1, manager.ConnectCount);
             }
         }

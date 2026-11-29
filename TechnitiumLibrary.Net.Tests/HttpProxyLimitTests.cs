@@ -44,8 +44,9 @@ namespace TechnitiumLibrary.Net.Tests
 
                 string response = await ReadResponseAsync(stream, timeout.Token);
 
-                Assert.StartsWith("HTTP/1.1 500", response);
-                Assert.Contains("max content length", response);
+                // Client-caused parse failures are a 400 with a fixed body; the internal message is no longer echoed.
+                Assert.StartsWith("HTTP/1.1 400", response);
+                Assert.DoesNotContain("max content length", response);
             }
         }
 

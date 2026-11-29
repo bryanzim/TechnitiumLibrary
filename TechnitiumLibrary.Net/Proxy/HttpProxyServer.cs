@@ -201,6 +201,69 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region static
 
+        // Maps a session failure to a client response without leaking internals: only HttpProxyServerException messages (written for the client)
+        // are echoed; network failures become 502/504 and everything else a fixed 500 body.
+        internal static void GetErrorResponse(Exception ex, out int statusCode, out string content)
+        {
+            if (ex is HttpProxyServerException)
+            {
+                statusCode = 400;
+                content = "<h1>400 Bad Request</h1>";
+
+                if (!string.IsNullOrEmpty(ex.Message))
+                    content += "<p>" + WebUtility.HtmlEncode(ex.Message) + "</p>";
+
+                return;
+            }
+
+            if (IsGatewayTimeout(ex))
+            {
+                statusCode = 504;
+                content = "<h1>504 Gateway Timeout</h1>";
+                return;
+            }
+
+            if (IsUpstreamFailure(ex))
+            {
+                statusCode = 502;
+                content = "<h1>502 Bad Gateway</h1>";
+                return;
+            }
+
+            // The request parser reports malformed or oversized client requests this way; its message is not echoed.
+            if (ex is System.Net.Http.HttpRequestException)
+            {
+                statusCode = 400;
+                content = "<h1>400 Bad Request</h1>";
+                return;
+            }
+
+            statusCode = 500;
+            content = "<h1>500 Internal Server Error</h1>";
+        }
+
+        static bool IsGatewayTimeout(Exception? ex)
+        {
+            for (int depth = 0; (ex is not null) && (depth < 8); depth++, ex = ex.InnerException)
+            {
+                if ((ex is TimeoutException) || (ex is SocketException { SocketErrorCode: SocketError.TimedOut }))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static bool IsUpstreamFailure(Exception? ex)
+        {
+            for (int depth = 0; (ex is not null) && (depth < 8); depth++, ex = ex.InnerException)
+            {
+                if ((ex is SocketException) || (ex is NetProxyException))
+                    return true;
+            }
+
+            return false;
+        }
+
         // Reject destinations that would dial this listener and recurse until sockets are exhausted.
         internal static bool IsSelfDestination(EndPoint destination, IPEndPoint proxyLocalEP)
         {
@@ -693,15 +756,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             private Task SendResponseAsync(Exception ex)
             {
-                int statusCode = ex is HttpProxyServerException ? 400 : 500;
-                string content = "<h1>" + (statusCode == 400 ? "400 Bad Request" : "500 Internal Server Error") + "</h1>";
-
-                if (!string.IsNullOrEmpty(ex.Message))
-                    content += "<p>" + WebUtility.HtmlEncode(ex.Message) + "</p>";
-
-                if (Debugger.IsAttached)
-                    content += "<p>" + WebUtility.HtmlEncode(ex.ToString()) + "</p>";
-
+                GetErrorResponse(ex, out int statusCode, out string content);
                 return SendResponseAsync(statusCode, content);
             }
 
