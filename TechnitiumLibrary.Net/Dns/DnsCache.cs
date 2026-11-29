@@ -583,7 +583,12 @@ namespace TechnitiumLibrary.Net.Dns
                             break;
                     }
 
-                    return Task.FromResult(new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, request.RecursionDesired, true, AreAnswersAuthentic(answers), request.CheckingDisabled, DnsResponseCode.NoError, request.Question, answers, authority, additional));
+                    //RFC 4035 §3.2.3: AD requires Answer and Authority RRsets to be authentic
+                    bool sectionsAuthentic = AreAnswersAuthentic(answers);
+                    if (sectionsAuthentic && (authority is not null) && (authority.Count > 0))
+                        sectionsAuthentic = AreAnswersAuthentic(authority);
+
+                    return Task.FromResult(new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, request.RecursionDesired, true, sectionsAuthentic, request.CheckingDisabled, DnsResponseCode.NoError, request.Question, answers, authority, additional));
                 }
             }
 
