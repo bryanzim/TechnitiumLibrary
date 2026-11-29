@@ -73,8 +73,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (s == null)
                 throw new ArgumentNullException(nameof(s));
 
-            // An unsigned 0 byte is not an authenticated "not revoked" status. Servers must not emit it.
-            throw new NotSupportedException("Unsigned revocation not-found responses are not supported.");
+            // An unsigned 0 byte is not an authenticated "not revoked" status. Servers must not emit it;
+            // use RevocationGoodResponse.WriteServerResponseTo to answer "not revoked" with a signed, timestamped assertion.
+            throw new NotSupportedException("Unsigned revocation not-found responses are not supported. Use RevocationGoodResponse instead.");
         }
 
         public static bool IsRevoked(Certificate certToCheck, out RevocationCertificate revokeCert, NetProxy proxy = null, int timeout = 10000, bool softFail = false)
@@ -207,7 +208,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             return left.Equals(right);
         }
 
-        internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000, bool softFail = false)
+        // softFail = false (default, fail closed): any fetch failure, non-success HTTP status, empty/truncated/unsigned body,
+        // bad signature, or stale not-revoked answer throws. The only way to learn "not revoked" is an issuer-signed, fresh
+        // RevocationGoodResponse (status 2) - or no revocation URL at all, which the caller handles.
+        //
+        // softFail = true weakens this: a transport failure or non-success HTTP status (404, 5xx, ...) is treated as "not
+        // revoked" WITHOUT authentication, so anyone who can block or tamper with the request can hide a revocation.
+        // It never covers a response that was received and fails parsing, signature, serial, or freshness checks.
+        internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000, bool softFail = false, TimeSpan? maxGoodResponseAge = null)
         {
             if (certToCheck.RevocationURL == null)
                 throw new CryptoException("Certificate does not support revocation.");
@@ -263,7 +271,20 @@ namespace TechnitiumLibrary.Security.Cryptography
             try
             {
                 copy.Position = 0;
-                revokeCert = ParseRevocationResponse(copy);
+                revokeCert = ParseRevocationStatus(copy, out RevocationGoodResponse goodResponse);
+
+                if (goodResponse is not null)
+                {
+                    // An authenticated "not revoked" answer: it must be signed by the issuer, name this certificate,
+                    // and be fresh so that an old answer cannot be replayed after the certificate is revoked.
+                    if (!goodResponse.IsValid(certToCheck))
+                        throw new InvalidCertificateException("Revocation not-revoked response signature is invalid.");
+
+                    if (!goodResponse.IsFresh(DateTime.UtcNow, maxGoodResponseAge ?? RevocationGoodResponse.DefaultMaxAge))
+                        throw new InvalidCertificateException("Revocation not-revoked response is not fresh.");
+
+                    return false;
+                }
 
                 if (!revokeCert.IsValid(certToCheck))
                     throw new InvalidCertificateException("Revocation certificate signature is invalid.");
@@ -442,8 +463,22 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         internal static RevocationCertificate ParseRevocationResponse(Stream responseStream)
         {
+            RevocationCertificate revocation = ParseRevocationStatus(responseStream, out RevocationGoodResponse goodResponse);
+
+            if (goodResponse is not null)
+                throw new InvalidCertificateException("Response is a not-revoked assertion, not a revocation certificate.");
+
+            return revocation;
+        }
+
+        // Returns the revocation certificate for status 1, or null with a signed not-revoked assertion for status 2.
+        // Status 0 (unsigned "not found") is never accepted because it carries no authentication.
+        internal static RevocationCertificate ParseRevocationStatus(Stream responseStream, out RevocationGoodResponse goodResponse)
+        {
             if (responseStream == null)
                 throw new ArgumentNullException(nameof(responseStream));
+
+            goodResponse = null;
 
             switch (responseStream.ReadByte())
             {
@@ -455,6 +490,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 case 1:
                     return new RevocationCertificate(responseStream);
+
+                case RevocationGoodResponse.ResponseStatus:
+                    goodResponse = new RevocationGoodResponse(responseStream);
+                    return null;
 
                 default:
                     throw new CryptoException("RevokedCertificate version not supported.");
@@ -476,7 +515,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             return AsymmetricCryptoKey.Verify(GetHash(version, hashAlgo, certToCheck.SerialNumber, revokedOnUTC), signature, hashAlgo, signingCert);
         }
 
-        static Certificate GetSigningCertificate(Certificate certToCheck)
+        internal static Certificate GetSigningCertificate(Certificate certToCheck)
         {
             if (certToCheck.IssuerSignature == null)
                 throw new InvalidCertificateException("Certificate is not signed.");

@@ -477,6 +477,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             return (ex is System.Net.Http.HttpRequestException) || (ex is IOException) || (ex is System.Threading.Tasks.TaskCanceledException) || (ex is TimeoutException);
         }
 
+        /// <summary>
+        /// Checks the certificate and its issuer chain against their revocation URLs. A certificate with a revocation URL is
+        /// accepted only when the issuer returns a fresh signed not-revoked assertion (<see cref="RevocationGoodResponse"/>).
+        /// With <paramref name="softFail"/> = false (default) any failure to obtain an authenticated answer throws
+        /// <see cref="InvalidCertificateException"/>. With <paramref name="softFail"/> = true a transport failure or non-success
+        /// HTTP status is treated as "not revoked" without authentication, so a network attacker who blocks the request can
+        /// hide a revocation; only enable it when availability matters more than revocation guarantees.
+        /// </summary>
         public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000, bool softFail = false)
         {
             bool revoked = false;
