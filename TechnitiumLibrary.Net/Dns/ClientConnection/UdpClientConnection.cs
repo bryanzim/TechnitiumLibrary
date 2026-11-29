@@ -299,7 +299,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                             DnsDatagram response = DnsDatagram.ReadFrom(mS);
                             response.SetMetadata(_server, stopwatch.Elapsed.TotalMilliseconds);
 
-                            ValidateResponse(request, response);
+                            ValidateResponse(request, response, udpTransport: true);
 
                             lastResponse = response;
                             return true;

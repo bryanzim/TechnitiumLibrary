@@ -298,7 +298,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region protected
 
-        protected static void ValidateResponse(DnsDatagram request, DnsDatagram response)
+        protected static void ValidateResponse(DnsDatagram request, DnsDatagram response, bool udpTransport = false)
         {
             if (!response.IsResponse)
                 throw new DnsClientResponseValidationException("Invalid response was received: QR flag not set to response (1).");
@@ -349,6 +349,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             }
             else
             {
+                // UDP: a FormatError/Refused with QDCOUNT!=1 skips QNAME/0x20 checks; an off-path spoofer
+                // only needs the ID. Treat as spoofed so DnsClient does not strip EDNS or poison failure state.
+                if (udpTransport)
+                    throw new DnsClientResponseSpoofedException("Invalid response was received: question count mismatch.");
+
                 switch (response.RCODE)
                 {
                     case DnsResponseCode.FormatError:
@@ -362,6 +367,12 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             if (response.Identifier != request.Identifier)
                 throw new DnsClientResponseSpoofedException("Invalid response was received: query ID mismatch."); //possible spoof attempt for UDP transport since QNAME, QTYPE, & QCLASS match but ID does not match
+        }
+
+        // Expose the UDP question-count rule for unit tests without opening a socket.
+        internal static void ValidateResponseForTests(DnsDatagram request, DnsDatagram response, bool udpTransport)
+        {
+            ValidateResponse(request, response, udpTransport);
         }
 
         //RFC 7871 allows a shorter source prefix when the address matches under that prefix.
