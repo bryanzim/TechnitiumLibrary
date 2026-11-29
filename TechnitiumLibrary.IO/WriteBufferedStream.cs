@@ -154,7 +154,18 @@ namespace TechnitiumLibrary.IO
         }
 
         public override long Length
-        { get { return _baseStream.Length; } }
+        {
+            get
+            {
+                long length = _baseStream.Length;
+                long end = _baseStream.Position + _writeBufferPosition;
+
+                if (end > length)
+                    return end;
+
+                return length;
+            }
+        }
 
         public override long Position
         {

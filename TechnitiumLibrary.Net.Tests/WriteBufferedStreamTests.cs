@@ -51,6 +51,56 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void LengthIncludesBytesStillInTheWriteBuffer()
+        {
+            using (MemoryStream inner = new MemoryStream())
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 16))
+            {
+                Assert.Equal(0, stream.Length);
+
+                byte[] payload = new byte[] { 1, 2, 3, 4 };
+                stream.Write(payload, 0, payload.Length);
+
+                Assert.Equal(payload.Length, stream.Length);
+                Assert.Equal(payload.Length, stream.Position);
+                Assert.Equal(0, inner.Length);
+
+                stream.Flush();
+
+                Assert.Equal(payload.Length, stream.Length);
+                Assert.Equal(payload.Length, inner.Length);
+            }
+        }
+
+        [Fact]
+        public void LengthIncludesTheRemainderAfterTheBufferFlushes()
+        {
+            using (MemoryStream inner = new MemoryStream())
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 4))
+            {
+                stream.Write(new byte[] { 1, 2, 3, 4, 5, 6 }, 0, 6);
+
+                Assert.Equal(6, stream.Length);
+                Assert.Equal(4, inner.Length);
+                Assert.Equal(new byte[] { 1, 2, 3, 4 }, inner.ToArray());
+            }
+        }
+
+        [Fact]
+        public void LengthStaysAtTheBaseLengthWhenBufferedBytesDoNotExtendIt()
+        {
+            using (MemoryStream inner = new MemoryStream(new byte[] { 1, 2, 3, 4, 5 }))
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 16))
+            {
+                stream.Write(new byte[] { 9, 8 }, 0, 2);
+
+                Assert.Equal(5, stream.Length);
+                Assert.Equal(2, stream.Position);
+                Assert.Equal(5, inner.Length);
+            }
+        }
+
+        [Fact]
         public void FlushFlushesTheBaseStreamWhenTheLocalBufferIsEmpty()
         {
             FlushCountingStream inner = new FlushCountingStream();
