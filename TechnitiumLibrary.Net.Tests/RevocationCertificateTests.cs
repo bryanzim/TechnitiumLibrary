@@ -35,7 +35,21 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(RevocationCertificate.IsAllowedRevocationHost("192.168.1.1"));
             Assert.False(RevocationCertificate.IsAllowedRevocationHost("169.254.1.1"));
             Assert.False(RevocationCertificate.IsAllowedRevocationHost("100.64.1.1"));
+            Assert.False(RevocationCertificate.IsAllowedRevocationAddress(IPAddress.Parse("::ffff:127.0.0.1")));
+            Assert.False(RevocationCertificate.IsAllowedRevocationAddress(IPAddress.Parse("2002:7f00:1::1")));
+            Assert.False(RevocationCertificate.IsAllowedRevocationAddress(IPAddress.Parse("224.0.0.1")));
             Assert.Throws<CryptoException>(() => RevocationCertificate.BuildRevocationRequestUri(new Uri("http://127.0.0.1/revoke"), "ABC"));
+        }
+
+        [Fact]
+        public void SoftFailTreatsTransportFailureAsNotRevoked()
+        {
+            Certificate certificate = CertificateWithRevocationUrl("ABC", "https://example.com/revoke");
+            FixedResponseHandler handler = new FixedResponseHandler(System.Net.HttpStatusCode.NotFound);
+            RevocationCertificate revokeCert;
+
+            Assert.False(RevocationCertificate.IsRevoked(certificate, handler, out revokeCert, softFail: true));
+            Assert.Null(revokeCert);
         }
 
         [Fact]
@@ -479,10 +493,20 @@ namespace TechnitiumLibrary.Net.Tests
         sealed class FixedResponseHandler : HttpMessageHandler
         {
             readonly byte[] _body;
+            readonly HttpStatusCode _statusCode;
 
             public FixedResponseHandler(byte[] body)
+                : this(body, HttpStatusCode.OK)
+            { }
+
+            public FixedResponseHandler(HttpStatusCode statusCode)
+                : this(Array.Empty<byte>(), statusCode)
+            { }
+
+            public FixedResponseHandler(byte[] body, HttpStatusCode statusCode)
             {
                 _body = body;
+                _statusCode = statusCode;
             }
 
             public Uri RequestUri
@@ -492,7 +516,7 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 RequestUri = request.RequestUri;
 
-                HttpResponseMessage response = new HttpResponseMessage(HttpStatusCode.OK);
+                HttpResponseMessage response = new HttpResponseMessage(_statusCode);
                 response.Content = new ByteArrayContent(_body);
                 return response;
             }

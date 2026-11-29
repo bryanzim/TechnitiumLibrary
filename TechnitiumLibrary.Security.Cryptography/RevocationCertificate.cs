@@ -26,6 +26,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.IO;
+using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Security.Cryptography
@@ -76,23 +77,93 @@ namespace TechnitiumLibrary.Security.Cryptography
             throw new NotSupportedException("Unsigned revocation not-found responses are not supported.");
         }
 
-        public static bool IsRevoked(Certificate certToCheck, out RevocationCertificate revokeCert, NetProxy proxy = null, int timeout = 10000)
+        public static bool IsRevoked(Certificate certToCheck, out RevocationCertificate revokeCert, NetProxy proxy = null, int timeout = 10000, bool softFail = false)
         {
             if (certToCheck.RevocationURL == null)
                 throw new CryptoException("Certificate does not support revocation.");
 
-            using (HttpClientHandler handler = new HttpClientHandler())
+            using (SocketsHttpHandler handler = CreateSecureHandler(proxy))
             {
-                handler.AllowAutoRedirect = false;
-                handler.UseProxy = proxy != null;
-                if (proxy != null)
-                    handler.Proxy = proxy;
-
-                return IsRevoked(certToCheck, handler, out revokeCert, timeout);
+                return IsRevoked(certToCheck, handler, out revokeCert, timeout, softFail);
             }
         }
 
-        internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000)
+        internal static SocketsHttpHandler CreateSecureHandler(NetProxy proxy = null)
+        {
+            SocketsHttpHandler handler = new SocketsHttpHandler();
+            handler.AllowAutoRedirect = false;
+            handler.UseProxy = proxy != null;
+            if (proxy != null)
+                handler.Proxy = proxy;
+
+            handler.ConnectCallback = async (context, cancellationToken) =>
+            {
+                EndPoint endPoint = context.DnsEndPoint;
+                IPAddress[] addresses;
+
+                if (endPoint is DnsEndPoint dns)
+                {
+                    if (!IsAllowedRevocationHost(dns.Host))
+                        throw new CryptoException("Revocation URL host is not allowed.");
+
+                    if (IPAddress.TryParse(dns.Host, out IPAddress literal))
+                    {
+                        if (!IsAllowedRevocationAddress(literal))
+                            throw new CryptoException("Revocation URL host is not allowed.");
+
+                        addresses = new[] { literal };
+                    }
+                    else
+                    {
+                        addresses = await System.Net.Dns.GetHostAddressesAsync(dns.Host, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    endPoint = null;
+                    foreach (IPAddress address in addresses)
+                    {
+                        if (!IsAllowedRevocationAddress(address))
+                            continue;
+
+                        Socket socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                        try
+                        {
+                            await socket.ConnectAsync(new IPEndPoint(address, dns.Port), cancellationToken).ConfigureAwait(false);
+                            return new NetworkStream(socket, ownsSocket: true);
+                        }
+                        catch
+                        {
+                            socket.Dispose();
+                        }
+                    }
+
+                    throw new CryptoException("Revocation URL host is not allowed.");
+                }
+
+                if (endPoint is IPEndPoint ipEndPoint)
+                {
+                    if (!IsAllowedRevocationAddress(ipEndPoint.Address))
+                        throw new CryptoException("Revocation URL host is not allowed.");
+
+                    Socket socket = new Socket(ipEndPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        await socket.ConnectAsync(ipEndPoint, cancellationToken).ConfigureAwait(false);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                }
+
+                throw new CryptoException("Revocation URL host is not allowed.");
+            };
+
+            return handler;
+        }
+
+        internal static bool IsRevoked(Certificate certToCheck, HttpMessageHandler handler, out RevocationCertificate revokeCert, int timeout = 10000, bool softFail = false)
         {
             if (certToCheck.RevocationURL == null)
                 throw new CryptoException("Certificate does not support revocation.");
@@ -101,30 +172,53 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new ArgumentNullException(nameof(handler));
 
             Uri requestUri = BuildRevocationRequestUri(certToCheck.RevocationURL, certToCheck.SerialNumber);
+            revokeCert = null;
 
-            using (HttpClient client = CreateHttpClient(handler))
+            try
             {
-                if (timeout > 0)
-                    client.Timeout = TimeSpan.FromMilliseconds(timeout);
-
-                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, requestUri))
-                using (HttpResponseMessage response = client.Send(request, HttpCompletionOption.ResponseHeadersRead))
+                using (HttpClient client = CreateHttpClient(handler))
                 {
-                    response.EnsureSuccessStatusCode();
+                    if (timeout > 0)
+                        client.Timeout = TimeSpan.FromMilliseconds(timeout);
 
-                    using (Stream s = response.Content.ReadAsStream())
-                    using (MemoryStream copy = new MemoryStream())
+                    using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, requestUri))
+                    using (HttpResponseMessage response = client.Send(request, HttpCompletionOption.ResponseHeadersRead))
                     {
-                        CopyResponseBody(s, copy, MaxResponseLength);
-                        copy.Position = 0;
-                        revokeCert = ParseRevocationResponse(copy);
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            if (softFail)
+                                return false;
+
+                            response.EnsureSuccessStatusCode();
+                        }
+
+                        using (Stream s = response.Content.ReadAsStream())
+                        using (MemoryStream copy = new MemoryStream())
+                        {
+                            CopyResponseBody(s, copy, MaxResponseLength);
+                            copy.Position = 0;
+                            revokeCert = ParseRevocationResponse(copy);
+                        }
+
+                        if (!revokeCert.IsValid(certToCheck))
+                            throw new InvalidCertificateException("Revocation certificate signature is invalid.");
+
+                        return true;
                     }
-
-                    if (!revokeCert.IsValid(certToCheck))
-                        throw new InvalidCertificateException("Revocation certificate signature is invalid.");
-
-                    return true;
                 }
+            }
+            catch (InvalidCertificateException)
+            {
+                throw;
+            }
+            catch (CryptoException)
+            {
+                throw;
+            }
+            catch (Exception) when (softFail)
+            {
+                revokeCert = null;
+                return false;
             }
         }
 
@@ -213,35 +307,49 @@ namespace TechnitiumLibrary.Security.Cryptography
                 return false;
 
             if (!IPAddress.TryParse(host, out IPAddress address))
-                return true; // hostname; DNS resolution is left to HttpClient
+                return true; // hostname; connect-time filter applies after resolve
 
-            if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+            return IsAllowedRevocationAddress(address);
+        }
+
+        internal static bool IsAllowedRevocationAddress(IPAddress address)
+        {
+            if (address == null)
                 return false;
 
             if (address.IsIPv4MappedToIPv6)
                 address = address.MapToIPv4();
 
-            if (address.AddressFamily == AddressFamily.InterNetwork)
+            // IPv4-compatible ::a.b.c.d (deprecated) — unwrap embedded IPv4.
+            if ((address.AddressFamily == AddressFamily.InterNetworkV6) && !address.IsIPv4MappedToIPv6)
             {
                 byte[] bytes = address.GetAddressBytes();
-                if (bytes[0] == 10)
-                    return false;
-                if ((bytes[0] == 172) && (bytes[1] >= 16) && (bytes[1] <= 31))
-                    return false;
-                if ((bytes[0] == 192) && (bytes[1] == 168))
-                    return false;
-                if ((bytes[0] == 169) && (bytes[1] == 254))
-                    return false;
-                if ((bytes[0] == 100) && (bytes[1] >= 64) && (bytes[1] <= 127))
-                    return false; // CGNAT 100.64/10
-                if (bytes[0] == 127)
-                    return false;
-                if ((bytes[0] == 0) && (bytes[1] == 0) && (bytes[2] == 0) && (bytes[3] == 0))
-                    return false;
+                bool ipv4Compatible = true;
+                for (int i = 0; i < 12; i++)
+                {
+                    if (bytes[i] != 0)
+                    {
+                        ipv4Compatible = false;
+                        break;
+                    }
+                }
+
+                if (ipv4Compatible && !((bytes[12] == 0) && (bytes[13] == 0) && (bytes[14] == 0) && (bytes[15] == 0))
+                    && !((bytes[12] == 0) && (bytes[13] == 0) && (bytes[14] == 0) && (bytes[15] == 1)))
+                {
+                    address = new IPAddress(new ReadOnlySpan<byte>(bytes, 12, 4));
+                }
             }
-            else if (address.AddressFamily == AddressFamily.InterNetworkV6)
+
+            if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.Broadcast))
+                return false;
+
+            if (NetUtilities.IsPrivateIP(address))
+                return false;
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
             {
-                if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6UniqueLocal)
+                if (address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || address.IsIPv6UniqueLocal || address.IsIPv6Multicast)
                     return false;
             }
 

@@ -327,6 +327,13 @@ namespace TechnitiumLibrary.Security.Cryptography
             if ((_type != CertificateType.RootCA) && (issuerCert == null))
                 throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' is missing a signing certificate.");
 
+            HashAlgorithms.EnsureAllowedForVerification(_issuerSignature.HashAlgorithm);
+            // Enforce strength on the key that verifies the signature (root self or issuer).
+            if (_type == CertificateType.RootCA)
+                AsymmetricCryptoKey.EnsurePublicKeyStrength(_publicKeyEncryptionAlgorithm, _publicKeyXML);
+            else if (issuerCert != null)
+                AsymmetricCryptoKey.EnsurePublicKeyStrength(issuerCert._publicKeyEncryptionAlgorithm, issuerCert._publicKeyXML);
+
             // Version 1 covers the certificate body only. Its attached issuer cannot be bound after the fact.
             if (_version >= FormatVersion2)
                 EnsureAttachedIssuerDigestMatches(issuerCert);
@@ -456,7 +463,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             #endregion
         }
 
-        public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000)
+        public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000, bool softFail = false)
         {
             bool revoked = false;
             RevocationCertificate revokeCert = null;
@@ -465,7 +472,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 try
                 {
-                    revoked = RevocationCertificate.IsRevoked(this, out revokeCert, proxy, timeout);
+                    revoked = RevocationCertificate.IsRevoked(this, out revokeCert, proxy, timeout, softFail);
                 }
                 catch (InvalidCertificateException)
                 {
@@ -473,13 +480,16 @@ namespace TechnitiumLibrary.Security.Cryptography
                 }
                 catch (Exception ex)
                 {
-                    throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
+                    if (softFail)
+                        revoked = false;
+                    else
+                        throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
                 }
             }
 
             //Always walk the issuer chain even when this certificate has no revocation URI.
             if ((_issuerSignature is not null) && (_issuerSignature.SigningCertificate is not null))
-                _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout);
+                _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout, softFail);
 
             if (revoked)
                 throw new InvalidCertificateException("Certificate serial number '" + _serialNumber + "' issued to '" + _issuedTo.Name + "' has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
