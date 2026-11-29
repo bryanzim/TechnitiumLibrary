@@ -33,9 +33,18 @@ namespace TechnitiumLibrary.Net.Tests
             IPEndPoint proxy = new IPEndPoint(IPAddress.Loopback, 8080);
 
             Assert.True(HttpProxyServer.IsSelfDestination(new DomainEndPoint("localhost", 8080), proxy));
+            Assert.True(HttpProxyServer.IsLoopbackHostName("localhost."));
             Assert.True(HttpProxyServer.IsSelfDestination(new DomainEndPoint("app.localhost", 8080), proxy));
             Assert.False(HttpProxyServer.IsSelfDestination(new DomainEndPoint("localhost", 9), proxy));
             Assert.False(HttpProxyServer.IsSelfDestination(new DomainEndPoint("example.com", 8080), proxy));
+        }
+
+        [Fact]
+        public void MappedLoopbackAddressesAreSelf()
+        {
+            IPEndPoint proxy = new IPEndPoint(IPAddress.Loopback, 8080);
+
+            Assert.True(HttpProxyServer.IsSelfDestination(new IPEndPoint(IPAddress.Parse("::ffff:127.0.0.1"), 8080), proxy));
         }
 
         [Fact]

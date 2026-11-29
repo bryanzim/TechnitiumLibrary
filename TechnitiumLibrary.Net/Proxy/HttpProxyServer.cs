@@ -172,15 +172,18 @@ namespace TechnitiumLibrary.Net.Proxy
             if (ip.Port != proxyLocalEP.Port)
                 return false;
 
-            if (ip.Address.Equals(proxyLocalEP.Address))
+            IPAddress destAddress = NormalizeComparableAddress(ip.Address);
+            IPAddress localAddress = NormalizeComparableAddress(proxyLocalEP.Address);
+
+            if (destAddress.Equals(localAddress))
                 return true;
 
             // Listener bound to Any/IPv6Any accepts every local address on that port.
-            if (proxyLocalEP.Address.Equals(IPAddress.Any) || proxyLocalEP.Address.Equals(IPAddress.IPv6Any))
+            if (localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any))
                 return true;
 
-            if (ip.Address.Equals(IPAddress.Loopback) || ip.Address.Equals(IPAddress.IPv6Loopback))
-                return proxyLocalEP.Address.Equals(IPAddress.Loopback) || proxyLocalEP.Address.Equals(IPAddress.IPv6Loopback) || proxyLocalEP.Address.Equals(IPAddress.Any) || proxyLocalEP.Address.Equals(IPAddress.IPv6Any);
+            if (IPAddress.IsLoopback(destAddress))
+                return IPAddress.IsLoopback(localAddress) || localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any);
 
             return false;
         }
@@ -190,8 +193,20 @@ namespace TechnitiumLibrary.Net.Proxy
             if (string.IsNullOrWhiteSpace(host))
                 return false;
 
+            host = host.Trim().TrimEnd('.');
             return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
                 || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static IPAddress NormalizeComparableAddress(IPAddress address)
+        {
+            if (address is null)
+                return IPAddress.None;
+
+            if (address.IsIPv4MappedToIPv6)
+                return address.MapToIPv4();
+
+            return address;
         }
 
         internal static string DecodeAsciiCredential(byte[] bytes)
