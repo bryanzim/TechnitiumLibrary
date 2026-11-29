@@ -25,6 +25,19 @@ using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
+    [Flags]
+    public enum SignatureVerifyOptions
+    {
+        /// <summary>Strict defaults: version 2 signatures only, and the signing certificate must have the <see cref="CertificateCapability.SignDocument"/> capability.</summary>
+        None = 0,
+
+        /// <summary>Accepts legacy version 1 signatures, which do not bind the signing certificate.</summary>
+        AllowVersion1 = 1,
+
+        /// <summary>Accepts any certificate capability that can produce signatures (CA, user-certificate, and domain signing certificates) instead of requiring SignDocument.</summary>
+        AllowAnySigningCapability = 2
+    }
+
     public sealed class Signature
     {
         #region variables
@@ -130,8 +143,17 @@ namespace TechnitiumLibrary.Security.Cryptography
             return BindHash(hash, _signingCert, _hashAlgo);
         }
 
-        static void EnsureCanSign(Certificate signingCert)
+        // By default only a SignDocument certificate may produce document signatures; the broader signing capabilities are an explicit opt-in.
+        static void EnsureCanSign(Certificate signingCert, bool allowAnySigningCapability)
         {
+            if (!allowAnySigningCapability)
+            {
+                if (signingCert.Capability != CertificateCapability.SignDocument)
+                    throw new InvalidCertificateException("Signing certificate capability '" + signingCert.Capability + "' is not SignDocument; use SignatureVerifyOptions.AllowAnySigningCapability or the CertificateCapability overload to accept it.");
+
+                return;
+            }
+
             switch (signingCert.Capability)
             {
                 case CertificateCapability.SignDocument:
@@ -191,20 +213,21 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region public
 
         /// <summary>
-        /// Verifies the signature and the signing certificate chain. The signing certificate must be able to produce
-        /// signatures; certificates that only have <see cref="CertificateCapability.None"/> or
-        /// <see cref="CertificateCapability.UserAuthentication"/> are rejected. Use the overload that takes a
-        /// <see cref="CertificateCapability"/> to require an exact purpose such as <see cref="CertificateCapability.SignDocument"/>.
+        /// Verifies the signature and the signing certificate chain. By default the signing certificate must have the
+        /// <see cref="CertificateCapability.SignDocument"/> capability; certificates that only sign other certificates, or that are
+        /// <see cref="CertificateCapability.None"/> or <see cref="CertificateCapability.UserAuthentication"/>, are rejected.
+        /// Pass <see cref="SignatureVerifyOptions.AllowAnySigningCapability"/> to accept the broader signing capabilities, or use the overload
+        /// that takes a <see cref="CertificateCapability"/> to require another exact purpose.
         /// </summary>
         public bool Verify(Stream data, Certificate[] trustedRootCAs)
         {
-            return Verify(data, trustedRootCAs, allowVersion1: false);
+            return Verify(data, trustedRootCAs, SignatureVerifyOptions.None);
         }
 
         /// <inheritdoc cref="Verify(Stream, Certificate[])"/>
         public bool Verify(byte[] hash, Certificate[] trustedRootCAs)
         {
-            return Verify(hash, trustedRootCAs, allowVersion1: false);
+            return Verify(hash, trustedRootCAs, SignatureVerifyOptions.None);
         }
 
         /// <summary>
@@ -213,18 +236,33 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(Stream data, Certificate[] trustedRootCAs, bool allowVersion1)
         {
+            return Verify(data, trustedRootCAs, allowVersion1 ? SignatureVerifyOptions.AllowVersion1 : SignatureVerifyOptions.None);
+        }
+
+        /// <summary>
+        /// Verifies the signature and the signing certificate chain with explicit relaxations; see <see cref="SignatureVerifyOptions"/>.
+        /// </summary>
+        public bool Verify(Stream data, Certificate[] trustedRootCAs, SignatureVerifyOptions options)
+        {
             using (HashAlgorithm hash = HashAlgorithms.Create(_hashAlgo))
-                return Verify(hash.ComputeHash(data), trustedRootCAs, allowVersion1);
+                return Verify(hash.ComputeHash(data), trustedRootCAs, options);
         }
 
         /// <inheritdoc cref="Verify(Stream, Certificate[], bool)"/>
         public bool Verify(byte[] hash, Certificate[] trustedRootCAs, bool allowVersion1)
         {
+            return Verify(hash, trustedRootCAs, allowVersion1 ? SignatureVerifyOptions.AllowVersion1 : SignatureVerifyOptions.None);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], SignatureVerifyOptions)"/>
+        public bool Verify(byte[] hash, Certificate[] trustedRootCAs, SignatureVerifyOptions options)
+        {
             if (_signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            EnsureCanSign(_signingCert);
+            EnsureCanSign(_signingCert, options.HasFlag(SignatureVerifyOptions.AllowAnySigningCapability));
 
+            bool allowVersion1 = options.HasFlag(SignatureVerifyOptions.AllowVersion1);
             return VerifyWithTrustedRoots(hash, trustedRootCAs, allowVersion1, allowVersion1);
         }
 
@@ -268,19 +306,25 @@ namespace TechnitiumLibrary.Security.Cryptography
         /// </summary>
         public bool Verify(byte[] hash, Certificate signingCert)
         {
-            return Verify(hash, signingCert, allowVersion1: false);
+            return Verify(hash, signingCert, SignatureVerifyOptions.None);
         }
 
         /// <inheritdoc cref="Verify(byte[], Certificate)"/>
         /// <param name="allowVersion1">Accepts legacy version 1 signatures, which do not bind the signing certificate.</param>
         public bool Verify(byte[] hash, Certificate signingCert, bool allowVersion1)
         {
+            return Verify(hash, signingCert, allowVersion1 ? SignatureVerifyOptions.AllowVersion1 : SignatureVerifyOptions.None);
+        }
+
+        /// <inheritdoc cref="Verify(Stream, Certificate[], SignatureVerifyOptions)"/>
+        public bool Verify(byte[] hash, Certificate signingCert, SignatureVerifyOptions options)
+        {
             if (signingCert == null)
                 throw new InvalidCertificateException("Signature is missing a signing certificate.");
 
-            EnsureCanSign(signingCert);
+            EnsureCanSign(signingCert, options.HasFlag(SignatureVerifyOptions.AllowAnySigningCapability));
 
-            return VerifyWithCertificate(hash, signingCert, allowVersion1);
+            return VerifyWithCertificate(hash, signingCert, options.HasFlag(SignatureVerifyOptions.AllowVersion1));
         }
 
         /// <summary>
