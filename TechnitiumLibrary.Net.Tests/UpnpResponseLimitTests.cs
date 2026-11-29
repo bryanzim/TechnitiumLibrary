@@ -17,6 +17,7 @@ namespace TechnitiumLibrary.Net.Tests
         public void ResponsesAreCappedAtTwoMegabytes()
         {
             Assert.Equal(2 * 1024 * 1024, InternetGatewayDevice.MaxResponseLength);
+            Assert.Equal(30000, InternetGatewayDevice.DiscoverOverallTimeoutMilliseconds);
         }
 
         [Fact]

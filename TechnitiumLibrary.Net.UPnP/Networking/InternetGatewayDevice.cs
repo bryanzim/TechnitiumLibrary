@@ -67,10 +67,13 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         #region public static
 
+        internal const int DiscoverOverallTimeoutMilliseconds = 30000;
+
         public static InternetGatewayDevice[] Discover(IPAddress localIP, IPAddress expectedDeviceIP = null, int timeout = 2000, int maxTries = 3)
         {
             Dictionary<IPAddress, InternetGatewayDevice> devices = new Dictionary<IPAddress, InternetGatewayDevice>();
             Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            long deadlineTicks = Environment.TickCount64 + DiscoverOverallTimeoutMilliseconds;
 
             try
             {
@@ -85,12 +88,18 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 for (int i = 0; i < maxTries; i++)
                 {
+                    if (Environment.TickCount64 >= deadlineTicks)
+                        break;
+
                     //send request
                     socket.SendTo(uPnPRequest, uPnPMulticastEP);
 
                     //read all responses
                     while (true)
                     {
+                        if (Environment.TickCount64 >= deadlineTicks)
+                            break;
+
                         try
                         {
                             bytesRecv = socket.ReceiveFrom(buffer, 0, buffer.Length, SocketFlags.None, ref remoteEP);
@@ -122,6 +131,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                                 // Fail closed: only fetch Location when its host is the SSDP sender.
                                 if (!IsTrustedDeviceUri(descriptionUri, deviceIP))
+                                    continue;
+
+                                // Skip description fetch when this sender was already accepted.
+                                if ((expectedDeviceIP is null) && devices.ContainsKey(deviceIP))
                                     continue;
 
                                 //find service URL
