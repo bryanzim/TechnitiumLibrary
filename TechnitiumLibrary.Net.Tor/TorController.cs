@@ -154,11 +154,14 @@ namespace TechnitiumLibrary.Net.Tor
             if (contents is null)
                 throw new ArgumentNullException(nameof(contents));
 
+            // Replace any leftover file/symlink so UnixCreateMode applies and we do not follow a planted link.
+            try { File.Delete(path); } catch { }
+
             if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
             {
                 using (FileStream stream = new FileStream(path, new FileStreamOptions
                 {
-                    Mode = FileMode.Create,
+                    Mode = FileMode.CreateNew,
                     Access = FileAccess.Write,
                     Share = FileShare.None,
                     Options = FileOptions.None,
