@@ -38,6 +38,7 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly IPEndPoint _tunnelLocalEP;
 
         EndPoint? _tunnelRemoteEP;
+        IPEndPoint? _pinnedRemotePeer;
 
         #endregion
 
@@ -138,7 +139,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _proxyUdpHandler.ReceiveFromAsync(buffer);
 
-                    if (!IsExpectedRemote(_remoteEP, result.RemoteEndPoint))
+                    if (!MatchesRemotePeer(result.RemoteEndPoint))
                         continue;
 
                     if (_tunnelRemoteEP is not null)
@@ -200,7 +201,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     SocketReceiveFromResult result = await _remoteSocket.ReceiveFromAsync(buffer, SocketFlags.None, anyEP);
 
-                    if (!IsExpectedRemote(_remoteEP, result.RemoteEndPoint))
+                    if (!MatchesRemotePeer(result.RemoteEndPoint))
                         continue;
 
                     if (_tunnelRemoteEP is not null)
@@ -243,6 +244,33 @@ namespace TechnitiumLibrary.Net.Proxy
             return IsExpectedRemote(current, remoteEndPoint);
         }
 
+        // Domain remotes pin the first IP:port peer so an Internet host cannot inject by matching port alone.
+        bool MatchesRemotePeer(EndPoint actual)
+        {
+            if (actual is null)
+                return false;
+
+            if (_remoteEP is DomainEndPoint domain)
+            {
+                if (actual is not IPEndPoint actualIp)
+                    return false;
+
+                if ((domain.Port != 0) && (domain.Port != actualIp.Port))
+                    return false;
+
+                IPEndPoint? pinned = _pinnedRemotePeer;
+                if (pinned is null)
+                {
+                    _pinnedRemotePeer = new IPEndPoint(actualIp.Address, actualIp.Port);
+                    return true;
+                }
+
+                return IsExpectedRemote(pinned, actualIp);
+            }
+
+            return IsExpectedRemote(_remoteEP, actual);
+        }
+
         internal static bool IsExpectedRemote(EndPoint expected, EndPoint actual)
         {
             if ((expected == null) || (actual == null))
@@ -251,16 +279,29 @@ namespace TechnitiumLibrary.Net.Proxy
             if ((expected is IPEndPoint expectedIp) && (actual is IPEndPoint actualIp))
                 return (expectedIp.Port == actualIp.Port) && expectedIp.Address.Equals(actualIp.Address);
 
-            // Domain destinations are matched by port only at this layer; the SOCKS/UDP handler
-            // already resolved or demuxed the packet. Requiring DomainEndPoint.Equals(IPEndPoint)
-            // drops every reply (DoQ/DoH3 via SOCKS).
-            if ((expected is DomainEndPoint expectedDomain) && (actual is IPEndPoint actualFromDomain))
-                return (expectedDomain.Port == 0) || (expectedDomain.Port == actualFromDomain.Port);
-
-            if ((actual is DomainEndPoint actualDomain) && (expected is IPEndPoint expectedToDomain))
-                return (actualDomain.Port == 0) || (actualDomain.Port == expectedToDomain.Port);
+            // Domain vs IP without pin state cannot be compared safely; callers use MatchesRemotePeer.
+            if ((expected is DomainEndPoint) || (actual is DomainEndPoint))
+                return false;
 
             return expected.Equals(actual);
+        }
+
+        // Test helper: first matching port pins; later peers must match the pinned IP:port.
+        internal static bool TryPinDomainRemotePeer(ref IPEndPoint? pinned, DomainEndPoint expected, IPEndPoint actual)
+        {
+            if ((expected is null) || (actual is null))
+                return false;
+
+            if ((expected.Port != 0) && (expected.Port != actual.Port))
+                return false;
+
+            if (pinned is null)
+            {
+                pinned = new IPEndPoint(actual.Address, actual.Port);
+                return true;
+            }
+
+            return IsExpectedRemote(pinned, actual);
         }
 
         static Socket OpenTunnelSocket(EndPoint remoteEP, Socket remoteSocket)

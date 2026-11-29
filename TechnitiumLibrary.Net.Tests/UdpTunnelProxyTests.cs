@@ -24,8 +24,13 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(UdpTunnelProxy.IsExpectedRemote(expected, null));
 
             DomainEndPoint domain = new DomainEndPoint("dns.example", 853);
-            Assert.True(UdpTunnelProxy.IsExpectedRemote(domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 853)));
-            Assert.False(UdpTunnelProxy.IsExpectedRemote(domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 53)));
+            Assert.False(UdpTunnelProxy.IsExpectedRemote(domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 853)));
+
+            IPEndPoint? pinned = null;
+            Assert.True(UdpTunnelProxy.TryPinDomainRemotePeer(ref pinned, domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 853)));
+            Assert.False(UdpTunnelProxy.TryPinDomainRemotePeer(ref pinned, domain, new IPEndPoint(IPAddress.Parse("198.51.100.1"), 853)));
+            Assert.True(UdpTunnelProxy.TryPinDomainRemotePeer(ref pinned, domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 853)));
+            Assert.False(UdpTunnelProxy.TryPinDomainRemotePeer(ref pinned, domain, new IPEndPoint(IPAddress.Parse("203.0.113.9"), 53)));
         }
 
         [Fact]
