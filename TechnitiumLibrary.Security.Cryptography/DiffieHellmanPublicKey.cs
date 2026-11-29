@@ -110,8 +110,11 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region private
 
-        private static BigInteger ReadPositiveNumber(byte[] buffer)
+        internal static BigInteger ReadPositiveNumber(byte[] buffer)
         {
+            if ((buffer is null) || (buffer.Length == 0))
+                throw new InvalidDataException("Diffie-Hellman integer is empty.");
+
             if (buffer[buffer.Length - 1] == 0)
                 return new BigInteger(buffer);
 
