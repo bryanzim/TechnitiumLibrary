@@ -218,7 +218,13 @@ namespace TechnitiumLibrary.Net
 
         public bool Contains(IPAddress address)
         {
-            if ((address is null) || (_address.AddressFamily != address.AddressFamily))
+            if (address is null)
+                return false;
+
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (_address.AddressFamily != address.AddressFamily)
                 return false;
 
             // Compare address bytes so IPv6 ScopeId cannot bypass a /128 deny rule.

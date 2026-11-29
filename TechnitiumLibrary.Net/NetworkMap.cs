@@ -200,6 +200,9 @@ namespace TechnitiumLibrary.Net
 
         public bool TryGetValue(IPAddress address, [NotNullWhen(true)] out T? value)
         {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
             if (address.AddressFamily != _addressFamily)
                 throw new ArgumentException("The address family must be '" + _addressFamily.ToString() + "'.", nameof(address));
 
