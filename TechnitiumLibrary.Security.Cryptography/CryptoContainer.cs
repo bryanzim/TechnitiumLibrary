@@ -247,11 +247,36 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region public
 
+        // Writes a sibling temporary file and swaps it in, so a failure or crash while serializing never truncates or half-writes the existing container.
         public void SaveAs(string file)
         {
-            using (FileStream fS = new FileStream(file, FileMode.Create, FileAccess.ReadWrite))
+            string fullPath = Path.GetFullPath(file);
+            string directory = Path.GetDirectoryName(fullPath)!;
+            string tempPath = Path.Combine(directory, "." + Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+
+            try
             {
-                WriteTo(fS);
+                using (FileStream fS = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                {
+                    WriteTo(fS);
+                    fS.Flush(true);
+                }
+
+                if (File.Exists(fullPath))
+                    File.Replace(tempPath, fullPath, null);
+                else
+                    File.Move(tempPath, fullPath);
+            }
+            catch
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch
+                { }
+
+                throw;
             }
         }
 
