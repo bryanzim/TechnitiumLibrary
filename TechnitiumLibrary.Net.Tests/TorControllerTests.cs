@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net;
 using TechnitiumLibrary.Net.Tor;
 using Xunit;
@@ -50,6 +51,30 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("--SocksPort 127.0.0.1:9050", TorController.FormatSocksPortArgument(null));
             Assert.Equal("--SocksPort 127.0.0.1:9150", TorController.FormatSocksPortArgument(new IPEndPoint(IPAddress.Loopback, 9150)));
             Assert.Equal("--SocksPort [::1]:9050", TorController.FormatSocksPortArgument(new IPEndPoint(IPAddress.IPv6Loopback, 9050)));
+        }
+
+        [Fact]
+        public void ProxyCredentialsGoInTorrcNotOnTheCommandLine()
+        {
+            string lines = TorController.FormatProxyTorrcLines(TorProxyType.Http, "proxy.example", 8080, new NetworkCredential("alice", "secret"));
+
+            Assert.Contains("HTTPProxy proxy.example:8080", lines);
+            Assert.Contains("HTTPProxyAuthenticator alice:secret", lines);
+            Assert.Equal(64 * 1024, TorController.MaxControlLineLength);
+        }
+
+        [Fact]
+        public void TorControlLinesAreLengthCapped()
+        {
+            using (StringReader reader = new StringReader("250 OK\n"))
+            {
+                Assert.Equal("250 OK", TorController.ReadTorLine(reader, 64));
+            }
+
+            using (StringReader reader = new StringReader(new string('a', 20) + "\n"))
+            {
+                Assert.Throws<TorControllerException>(() => TorController.ReadTorLine(reader, 8));
+            }
         }
 
         [Fact]

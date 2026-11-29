@@ -23,6 +23,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 namespace TechnitiumLibrary.Net.Tor
@@ -230,46 +231,20 @@ namespace TechnitiumLibrary.Net.Tor
                 if (!Directory.Exists(dataDir))
                     Directory.CreateDirectory(dataDir);
 
-                string arguments = "--DataDirectory \"" + dataDir + "\" --controlport " + _controlPort + " --HashedControlPassword " + HashPassword(password);
-
                 if (_Socks5EP == null)
                     _Socks5EP = new IPEndPoint(IPAddress.Loopback, 9050); //default
 
-                arguments += " " + FormatSocksPortArgument(_Socks5EP);
+                // Proxy credentials stay in a torrc under DataDirectory so they are not on the process command line.
+                string configPath = Path.Combine(dataDir, "technitium.torrc");
+                StringBuilder config = new StringBuilder();
+                config.Append("DataDirectory ").Append(dataDir).Append('\n');
+                config.Append("ControlPort ").Append(_controlPort).Append('\n');
+                config.Append("HashedControlPassword ").Append(HashPassword(password)).Append('\n');
+                config.Append("SocksPort ").Append(_Socks5EP.ToString()).Append('\n');
+                config.Append(FormatProxyTorrcLines(_proxyType, _proxyHost, _proxyPort, _proxyCredential));
+                File.WriteAllText(configPath, config.ToString());
 
-                switch (_proxyType)
-                {
-                    case TorProxyType.Http:
-                        arguments += " --HTTPProxy " + _proxyHost + (_proxyPort == 0 ? "" : ":" + _proxyPort);
-
-                        if (_proxyCredential != null)
-                            arguments += " --HTTPProxyAuthenticator " + _proxyCredential.UserName + ":" + _proxyCredential.Password;
-
-                        break;
-
-                    case TorProxyType.Https:
-                        arguments += " --HTTPSProxy " + _proxyHost + (_proxyPort == 0 ? "" : ":" + _proxyPort);
-
-                        if (_proxyCredential != null)
-                            arguments += " --HTTPSProxyAuthenticator " + _proxyCredential.UserName + ":" + _proxyCredential.Password;
-
-                        break;
-
-                    case TorProxyType.Socks4:
-                        arguments += " --Socks4Proxy " + _proxyHost + (_proxyPort == 0 ? "" : ":" + _proxyPort);
-                        break;
-
-                    case TorProxyType.Socks5:
-                        arguments += " --Socks5Proxy " + _proxyHost + (_proxyPort == 0 ? "" : ":" + _proxyPort);
-
-                        if (_proxyCredential != null)
-                        {
-                            arguments += " --Socks5ProxyUsername " + _proxyCredential.UserName;
-                            arguments += " --Socks5ProxyPassword " + _proxyCredential.Password;
-                        }
-
-                        break;
-                }
+                string arguments = "-f \"" + configPath + "\"";
 
                 ProcessStartInfo processInfo = new ProcessStartInfo(_torExecutableFilePath, arguments);
 
@@ -372,13 +347,103 @@ namespace TechnitiumLibrary.Net.Tor
             }
         }
 
+        internal const int MaxControlLineLength = 64 * 1024;
+
         string ReadReply()
         {
-            string response = _sR.ReadLine();
+            string response = ReadTorLine(_sR, MaxControlLineLength);
             if (response is null)
                 throw new TorControllerException("Control connection closed.");
 
             return response;
+        }
+
+        internal static string ReadTorLine(TextReader reader, int maxLength)
+        {
+            if (reader == null)
+                throw new ArgumentNullException(nameof(reader));
+
+            if (maxLength < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            StringBuilder line = new StringBuilder();
+            bool sawCarriageReturn = false;
+
+            while (true)
+            {
+                int next = reader.Read();
+                if (next < 0)
+                {
+                    if (line.Length == 0)
+                        return null;
+
+                    return line.ToString();
+                }
+
+                char value = (char)next;
+
+                if (sawCarriageReturn)
+                {
+                    if (value == '\n')
+                        return line.ToString();
+
+                    line.Append('\r');
+                    sawCarriageReturn = false;
+                }
+
+                if (value == '\r')
+                {
+                    sawCarriageReturn = true;
+                    continue;
+                }
+
+                if (value == '\n')
+                    return line.ToString();
+
+                if (line.Length >= maxLength)
+                    throw new TorControllerException("Tor control line exceeds the allowed maximum.");
+
+                line.Append(value);
+            }
+        }
+
+        internal static string FormatProxyTorrcLines(TorProxyType proxyType, string proxyHost, int proxyPort, NetworkCredential credential)
+        {
+            if (proxyType == TorProxyType.None)
+                return "";
+
+            StringBuilder lines = new StringBuilder();
+            string endpoint = proxyHost + (proxyPort == 0 ? "" : ":" + proxyPort);
+
+            switch (proxyType)
+            {
+                case TorProxyType.Http:
+                    lines.Append("HTTPProxy ").Append(endpoint).Append('\n');
+                    if (credential != null)
+                        lines.Append("HTTPProxyAuthenticator ").Append(credential.UserName).Append(':').Append(credential.Password).Append('\n');
+                    break;
+
+                case TorProxyType.Https:
+                    lines.Append("HTTPSProxy ").Append(endpoint).Append('\n');
+                    if (credential != null)
+                        lines.Append("HTTPSProxyAuthenticator ").Append(credential.UserName).Append(':').Append(credential.Password).Append('\n');
+                    break;
+
+                case TorProxyType.Socks4:
+                    lines.Append("Socks4Proxy ").Append(endpoint).Append('\n');
+                    break;
+
+                case TorProxyType.Socks5:
+                    lines.Append("Socks5Proxy ").Append(endpoint).Append('\n');
+                    if (credential != null)
+                    {
+                        lines.Append("Socks5ProxyUsername ").Append(credential.UserName).Append('\n');
+                        lines.Append("Socks5ProxyPassword ").Append(credential.Password).Append('\n');
+                    }
+                    break;
+            }
+
+            return lines.ToString();
         }
 
         public void Shutdown()
