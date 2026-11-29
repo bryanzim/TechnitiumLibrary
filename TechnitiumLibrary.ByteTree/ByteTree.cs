@@ -40,6 +40,8 @@ namespace TechnitiumLibrary.ByteTree
     {
         #region variables
 
+        public const int MaxKeyLength = 256;
+
         protected readonly int _keySpace;
         protected readonly Node _root;
 
@@ -345,6 +347,12 @@ namespace TechnitiumLibrary.ByteTree
 
             public bool AddNodeValue(byte[] key, Func<NodeValue> newValue, int keySpace, out NodeValue? addedValue, out NodeValue? existingValue)
             {
+                if (key is null)
+                    throw new ArgumentNullException(nameof(key));
+
+                if (key.Length > MaxKeyLength)
+                    throw new ArgumentOutOfRangeException(nameof(key), "ByteTree key exceeds the allowed maximum length.");
+
                 Node current = this;
 
                 do //try again loop

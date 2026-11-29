@@ -31,6 +31,17 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void KeysLongerThanTheMaximumAreRejected()
+        {
+            Assert.Equal(256, ByteTree<string>.MaxKeyLength);
+
+            ByteTree<string> tree = new ByteTree<string>();
+            byte[] key = new byte[ByteTree<string>.MaxKeyLength + 1];
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => tree.Add(key, "too-long"));
+        }
+
+        [Fact]
         public void AddOrUpdateInsertsThenUpdates()
         {
             ByteTree<string> tree = new ByteTree<string>();
