@@ -98,30 +98,51 @@ namespace TechnitiumLibrary.Net.Tor
 
         #region private
 
-        private string HashPassword(string password)
+        // RFC 2440 iterated-and-salted S2K (SHA-1), Tor control-spec "16:" encoding.
+        // Computed in-process so the live control password never appears on a process command line.
+        internal static string HashControlPassword(string password, byte[] salt = null, byte indicator = 96)
         {
-            ProcessStartInfo processInfo = new ProcessStartInfo(_torExecutableFilePath, "--hash-password " + password);
+            if (password is null)
+                throw new ArgumentNullException(nameof(password));
 
-            processInfo.UseShellExecute = false;
-            processInfo.RedirectStandardOutput = true;
-            processInfo.CreateNoWindow = true;
-
-            using (Process process = Process.Start(processInfo))
+            if (salt is null)
             {
-                StreamReader sR = process.StandardOutput;
-
-                while (true)
-                {
-                    string response = sR.ReadLine();
-                    if (response == null)
-                        break;
-
-                    if (response.StartsWith("16:"))
-                        return response;
-                }
+                salt = new byte[8];
+                RandomNumberGenerator.Fill(salt);
+            }
+            else if (salt.Length != 8)
+            {
+                throw new ArgumentException("Tor control password salt must be 8 bytes.", nameof(salt));
             }
 
-            throw new TorControllerException("Unable to hash password.");
+            int count = (16 + (indicator & 15)) << ((indicator >> 4) + 6);
+            byte[] passphrase = Encoding.UTF8.GetBytes(password);
+            byte[] material = new byte[salt.Length + passphrase.Length];
+            Buffer.BlockCopy(salt, 0, material, 0, salt.Length);
+            Buffer.BlockCopy(passphrase, 0, material, salt.Length, passphrase.Length);
+
+            using (IncrementalHash sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1))
+            {
+                int written = 0;
+                while (written < count)
+                {
+                    int toWrite = Math.Min(material.Length, count - written);
+                    sha1.AppendData(material.AsSpan(0, toWrite));
+                    written += toWrite;
+                }
+
+                byte[] hash = sha1.GetHashAndReset();
+                byte[] payload = new byte[salt.Length + 1 + hash.Length];
+                Buffer.BlockCopy(salt, 0, payload, 0, salt.Length);
+                payload[salt.Length] = indicator;
+                Buffer.BlockCopy(hash, 0, payload, salt.Length + 1, hash.Length);
+                return "16:" + Convert.ToHexString(payload);
+            }
+        }
+
+        private string HashPassword(string password)
+        {
+            return HashControlPassword(password);
         }
 
         internal static string FormatSocksPortArgument(IPEndPoint socksEndPoint)
