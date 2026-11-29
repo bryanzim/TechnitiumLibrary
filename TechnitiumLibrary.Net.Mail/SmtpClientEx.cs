@@ -126,7 +126,9 @@ namespace TechnitiumLibrary.Net.Mail
 
                 bool currentTunnel = IsCurrentSmtpTunnel(smtpClient, sender);
 
-                if (AcceptSmtpCertificate(sslPolicyErrors, currentTunnel, smtpClient._smtpTargetHost, certificate))
+                // IP-connect sets SmtpClient.Host to the address string, which triggers NameMismatch; allow it when the cert names _smtpTargetHost.
+                bool allowNameMismatch = currentTunnel || IPAddress.TryParse(smtpClient.Host, out _);
+                if (AcceptSmtpCertificate(sslPolicyErrors, allowNameMismatch, smtpClient._smtpTargetHost, certificate))
                     return true;
 
                 if (!currentTunnel || !_ignoreCertificateErrorsForProxy)
@@ -156,11 +158,14 @@ namespace TechnitiumLibrary.Net.Mail
             return address.Equals(smtpClient._tunnelProxy.TunnelEndPoint.Address);
         }
 
-        internal static bool AcceptSmtpCertificate(SslPolicyErrors errors, bool isTunnel, string targetHost, X509Certificate cert)
+        internal static bool AcceptSmtpCertificate(SslPolicyErrors errors, bool allowNameMismatchForTargetHost, string targetHost, X509Certificate cert)
         {
-            if (!isTunnel)
+            // Hostname connect: SmtpClient already bound SNI/Host to the mail name.
+            if (!allowNameMismatchForTargetHost)
                 return errors == SslPolicyErrors.None;
 
+            // IP-connect / tunnel: Host is an address, so NameMismatch is expected; still require the
+            // certificate to name _smtpTargetHost (including when errors is None for an IP SAN).
             if ((errors != SslPolicyErrors.None) && (errors != SslPolicyErrors.RemoteCertificateNameMismatch))
                 return false;
 
@@ -259,7 +264,8 @@ namespace TechnitiumLibrary.Net.Mail
                     return;
                 }
 
-                await DeliverAsync(message, _host, _port);
+                // Explicit relay Host is operator-configured; do not apply MX private-address SSRF policy.
+                await DeliverAsync(message, _host, _port, allowPrivateHost: true);
             }
             finally
             {
@@ -522,18 +528,28 @@ namespace TechnitiumLibrary.Net.Mail
             return 0;
         }
 
-        async Task DeliverAsync(MailMessage message, string host, int port, IPAddress connectAddress = null)
+        async Task DeliverAsync(MailMessage message, string host, int port, IPAddress connectAddress = null, bool allowPrivateHost = false)
         {
             // Certificate checks use the SMTP hostname; the socket connects to the already-validated address.
             _smtpTargetHost = host;
 
             if (connectAddress is null)
-                connectAddress = await ResolveAllowedMailExchangerAsync(host, AllowPrivateMailExchangers);
+            {
+                // When a proxy is configured, skip local DNS for hostnames so the name does not leak past Tor/SOCKS.
+                if ((_proxy is not null) && !IPAddress.TryParse(host.Trim().TrimEnd('.'), out _))
+                    connectAddress = null; // tunnel via DomainEndPoint below
+                else
+                    connectAddress = await ResolveAllowedMailExchangerAsync(host, AllowPrivateMailExchangers || allowPrivateHost);
+            }
 
             if ((_proxy == null) && !_smtpOverTls)
             {
                 base.Host = connectAddress.ToString();
                 base.Port = port;
+            }
+            else if (connectAddress is null)
+            {
+                await EnsureTunnelAsync(new DomainEndPoint(host, port), _smtpOverTls, _ignoreCertificateErrors, _proxy);
             }
             else
             {
