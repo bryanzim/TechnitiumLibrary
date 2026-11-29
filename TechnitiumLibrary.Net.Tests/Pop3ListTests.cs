@@ -164,9 +164,9 @@ namespace TechnitiumLibrary.Net.Tests
         [Theory]
         [InlineData("+OK POP3 ready <123.456@host>", "<123.456@host>")]
         [InlineData("+OK POP3 ready <123.456@host> extra > text", "<123.456@host>")]
-        [InlineData("+OK <first> <second>", "<first>")]
+        [InlineData("+OK <first> <second>", null)] // missing '@' is not a valid APOP msg-id
         [InlineData("+OK > before <ts@host> after", "<ts@host>")]
-        [InlineData("+OK <>", "<>")]
+        [InlineData("+OK <>", null)]
         [InlineData("+OK POP3 ready", null)]
         [InlineData("+OK <unterminated", null)]
         [InlineData("+OK only > here", null)]
