@@ -20,8 +20,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Net.BitTorrent
@@ -111,6 +113,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         public static TrackerClient Create(Uri trackerURI, byte[] infoHash, TrackerClientID clientID, int customUpdateInterval = 0)
         {
+            if (!IsAllowedTrackerUri(trackerURI))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
             switch (trackerURI.Scheme)
             {
                 case "udp":
@@ -125,16 +130,82 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
-        // A non-positive interval would schedule another announce immediately. Values above Int32 are clamped so a bencoded integer cannot throw.
+        internal const int MinAnnounceIntervalSeconds = 30;
+        internal const int MaxAnnounceIntervalSeconds = 3600;
+
+        // Hostile trackers must not force sub-second announces or multi-year silence.
         internal static int ClampInterval(long interval)
         {
-            if (interval < 1)
-                return 1;
+            if (interval < MinAnnounceIntervalSeconds)
+                return MinAnnounceIntervalSeconds;
 
-            if (interval > int.MaxValue)
-                return int.MaxValue;
+            if (interval > MaxAnnounceIntervalSeconds)
+                return MaxAnnounceIntervalSeconds;
 
             return (int)interval;
+        }
+
+        internal static bool IsAllowedTrackerUri(Uri trackerUri)
+        {
+            if (trackerUri is null)
+                return false;
+
+            switch (trackerUri.Scheme)
+            {
+                case "udp":
+                case "http":
+                case "https":
+                    break;
+
+                default:
+                    return false;
+            }
+
+            string host = trackerUri.DnsSafeHost;
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (IPAddress.TryParse(host, out IPAddress address))
+                return !IsDiscardedPeerAddress(address);
+
+            return true;
+        }
+
+        // Shared HTTP/UDP peer policy: reject port 0, loopback, unspecified, multicast, broadcast, and other special-use.
+        internal static bool IsDiscardedPeer(IPAddress address, int port)
+        {
+            if ((port < 1) || (port > 65535))
+                return true;
+
+            return IsDiscardedPeerAddress(address);
+        }
+
+        internal static bool IsDiscardedPeerAddress(IPAddress address)
+        {
+            if (address is null)
+                return true;
+
+            if (address.IsIPv4MappedToIPv6)
+                return IsDiscardedPeerAddress(address.MapToIPv4());
+
+            if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.Broadcast))
+                return true;
+
+            if (NetUtilities.IsPrivateIP(address))
+                return true;
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                byte[] bytes = address.GetAddressBytes();
+                if ((bytes[0] & 0xFF) == 0xFF) // multicast ff00::/8
+                    return true;
+            }
+
+            return false;
         }
 
         internal static int ClampTrackerCount(long value)

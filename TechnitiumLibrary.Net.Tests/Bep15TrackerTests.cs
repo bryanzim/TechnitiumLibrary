@@ -29,28 +29,30 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.False(HttpTrackerClient.TryAddPeer("tracker.example", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer(null, 6881, peers));
-            Assert.False(HttpTrackerClient.TryAddPeer("203.0.113.5", 0, peers));
-            Assert.False(HttpTrackerClient.TryAddPeer("203.0.113.5", -1, peers));
-            Assert.False(HttpTrackerClient.TryAddPeer("203.0.113.5", 65536, peers));
+            Assert.False(HttpTrackerClient.TryAddPeer("8.8.8.8", 0, peers));
+            Assert.False(HttpTrackerClient.TryAddPeer("8.8.8.8", -1, peers));
+            Assert.False(HttpTrackerClient.TryAddPeer("8.8.8.8", 65536, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("0.0.0.0", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("127.0.0.1", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("127.0.0.2", 6881, peers));
+            Assert.False(HttpTrackerClient.TryAddPeer("203.0.113.5", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("::", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("::1", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("::ffff:127.0.0.1", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("::ffff:127.0.0.2", 6881, peers));
             Assert.False(HttpTrackerClient.TryAddPeer("::ffff:0.0.0.0", 6881, peers));
+            Assert.False(HttpTrackerClient.TryAddPeer("2001:db8::5", 51413, peers));
 
-            Assert.True(HttpTrackerClient.TryAddPeer("203.0.113.5", 1, peers));
-            Assert.True(HttpTrackerClient.TryAddPeer("203.0.113.6", 65535, peers));
-            Assert.True(HttpTrackerClient.TryAddPeer("2001:db8::5", 51413, peers));
-            Assert.True(HttpTrackerClient.TryAddPeer("::ffff:203.0.113.7", 6881, peers));
+            Assert.True(HttpTrackerClient.TryAddPeer("8.8.8.8", 1, peers));
+            Assert.True(HttpTrackerClient.TryAddPeer("1.1.1.1", 65535, peers));
+            Assert.True(HttpTrackerClient.TryAddPeer("2001:4860:4860::8888", 51413, peers));
+            Assert.True(HttpTrackerClient.TryAddPeer("::ffff:8.8.4.4", 6881, peers));
 
             Assert.Equal(4, peers.Count);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.5"), 1), peers[0]);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.6"), 65535), peers[1]);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:db8::5"), 51413), peers[2]);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("::ffff:203.0.113.7"), 6881), peers[3]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("8.8.8.8"), 1), peers[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("1.1.1.1"), 65535), peers[1]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 51413), peers[2]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("::ffff:8.8.4.4"), 6881), peers[3]);
         }
 
         [Fact]
@@ -84,7 +86,7 @@ namespace TechnitiumLibrary.Net.Tests
                 }),
                 new Bencoding(BencodingType.Dictionary, new Dictionary<string, Bencoding>
                 {
-                    { "ip", new Bencoding(BencodingType.String, "198.51.100.10") },
+                    { "ip", new Bencoding(BencodingType.String, "8.8.8.8") },
                     { "port", new Bencoding(BencodingType.Integer, 6881) },
                     { "peer id", new Bencoding(BencodingType.String, "abcdefghijklmnopqrst") }
                 })
@@ -94,7 +96,7 @@ namespace TechnitiumLibrary.Net.Tests
             HttpTrackerClient.AddDictionaryPeers(peerList, peers);
 
             Assert.Single(peers);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("198.51.100.10"), 6881), peers[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("8.8.8.8"), 6881), peers[0]);
         }
 
         [Fact]
@@ -106,11 +108,13 @@ namespace TechnitiumLibrary.Net.Tests
                 ("127.0.0.1", 6881),
                 ("127.0.0.2", 6881),
                 ("203.0.113.9", 6881),
-                ("198.51.100.4", 0)), ipv4);
+                ("8.8.8.8", 0),
+                ("8.8.8.8", 6881),
+                ("1.1.1.1", 6882)), ipv4);
 
             Assert.Equal(2, ipv4.Count);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.9"), 6881), ipv4[0]);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("198.51.100.4"), 0), ipv4[1]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("8.8.8.8"), 6881), ipv4[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("1.1.1.1"), 6882), ipv4[1]);
 
             List<IPEndPoint> ipv6 = new List<IPEndPoint>();
             HttpTrackerClient.ParseCompactPeersIPv6(CompactIPv6(
@@ -120,11 +124,13 @@ namespace TechnitiumLibrary.Net.Tests
                 ("::ffff:127.0.0.2", 6881),
                 ("::ffff:0.0.0.0", 6881),
                 ("2001:db8::10", 6881),
-                ("::ffff:203.0.113.11", 6881)), ipv6);
+                ("::ffff:203.0.113.11", 6881),
+                ("2001:4860:4860::8888", 6881),
+                ("::ffff:8.8.4.4", 6881)), ipv6);
 
             Assert.Equal(2, ipv6.Count);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:db8::10"), 6881), ipv6[0]);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("::ffff:203.0.113.11"), 6881), ipv6[1]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 6881), ipv6[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("::ffff:8.8.4.4"), 6881), ipv6[1]);
 
             HttpTrackerClient.ParseCompactPeersIPv4(null, ipv4);
             Assert.Equal(2, ipv4.Count);
@@ -170,8 +176,8 @@ namespace TechnitiumLibrary.Net.Tests
 
             List<IPEndPoint> misread = new List<IPEndPoint>();
             UdpTrackerClient.ParsePeersIPv6(response, response.Length, misread);
-            Assert.Single(misread);
-            Assert.Equal(AddressFamily.InterNetworkV6, misread[0].AddressFamily);
+            // Misreading IPv4 peer bytes as IPv6 yields a non-global address that the peer policy discards.
+            Assert.Empty(misread);
 
             List<IPEndPoint> peers = new List<IPEndPoint>();
             UdpTrackerClient.ParseAnnouncePeers(response, response.Length, peers);
@@ -189,39 +195,41 @@ namespace TechnitiumLibrary.Net.Tests
                 ("0.0.0.0", 6881),
                 ("127.0.0.1", 6881),
                 ("127.0.0.2", 6881),
-                ("203.0.113.9", 6881));
+                ("203.0.113.9", 6881),
+                ("8.8.8.8", 6881));
 
             List<IPEndPoint> peers = new List<IPEndPoint>();
             UdpTrackerClient.ParsePeersIPv4(ipv4, ipv4.Length, peers);
 
             Assert.Single(peers);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.9"), 6881), peers[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("8.8.8.8"), 6881), peers[0]);
 
-            byte[] ipv6 = new byte[20 + (18 * 5)];
+            byte[] ipv6 = new byte[20 + (18 * 6)];
             CopyIpv6Peer(ipv6, 0, "::", 6881);
             CopyIpv6Peer(ipv6, 1, "::1", 6881);
             CopyIpv6Peer(ipv6, 2, "::ffff:127.0.0.2", 6881);
             CopyIpv6Peer(ipv6, 3, "::ffff:0.0.0.0", 6881);
             CopyIpv6Peer(ipv6, 4, "2001:db8::10", 6881);
+            CopyIpv6Peer(ipv6, 5, "2001:4860:4860::8888", 6881);
 
             List<IPEndPoint> ipv6Peers = new List<IPEndPoint>();
             UdpTrackerClient.ParsePeersIPv6(ipv6, ipv6.Length, ipv6Peers);
 
             Assert.Single(ipv6Peers);
-            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:db8::10"), 6881), ipv6Peers[0]);
+            Assert.Equal(new IPEndPoint(IPAddress.Parse("2001:4860:4860::8888"), 6881), ipv6Peers[0]);
         }
 
         [Fact]
-        public void AnnounceIntervalIsAtLeastOneSecond()
+        public void AnnounceIntervalIsClampedToSaneRange()
         {
-            Assert.Equal(1, UdpTrackerClient.ClampInterval(0));
-            Assert.Equal(1, UdpTrackerClient.ClampInterval(-1));
-            Assert.Equal(1, UdpTrackerClient.ClampInterval(int.MinValue));
-            Assert.Equal(1, UdpTrackerClient.ClampInterval(1));
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, UdpTrackerClient.ClampInterval(0));
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, UdpTrackerClient.ClampInterval(-1));
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, UdpTrackerClient.ClampInterval(int.MinValue));
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, UdpTrackerClient.ClampInterval(1));
             Assert.Equal(1800, UdpTrackerClient.ClampInterval(1800));
-            Assert.Equal(1, TrackerClient.ClampInterval(long.MinValue));
-            Assert.Equal(int.MaxValue, TrackerClient.ClampInterval((long)int.MaxValue + 1));
-            Assert.Equal(int.MaxValue, TrackerClient.ClampInterval(long.MaxValue));
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, TrackerClient.ClampInterval(long.MinValue));
+            Assert.Equal(TrackerClient.MaxAnnounceIntervalSeconds, TrackerClient.ClampInterval((long)int.MaxValue + 1));
+            Assert.Equal(TrackerClient.MaxAnnounceIntervalSeconds, TrackerClient.ClampInterval(long.MaxValue));
         }
 
         [Fact]
@@ -233,8 +241,8 @@ namespace TechnitiumLibrary.Net.Tests
 
             HttpTrackerClient.ApplyAnnounceIntervals(response.ValueDictionary, ref interval, ref minInterval);
 
-            Assert.Equal(int.MaxValue, interval);
-            Assert.Equal(1, minInterval);
+            Assert.Equal(TrackerClient.MaxAnnounceIntervalSeconds, interval);
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, minInterval);
 
             interval = 7;
             minInterval = 9;
@@ -245,11 +253,11 @@ namespace TechnitiumLibrary.Net.Tests
             }, ref interval, ref minInterval);
 
             Assert.Equal(7, interval);
-            Assert.Equal(15, minInterval);
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, minInterval);
 
             HttpTrackerClient.ApplyAnnounceIntervals(null, ref interval, ref minInterval);
             Assert.Equal(7, interval);
-            Assert.Equal(15, minInterval);
+            Assert.Equal(TrackerClient.MinAnnounceIntervalSeconds, minInterval);
         }
 
         [Fact]

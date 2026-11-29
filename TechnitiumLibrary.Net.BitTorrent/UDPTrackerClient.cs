@@ -267,32 +267,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         static void AddPeer(IPAddress address, int port, List<IPEndPoint> peers)
         {
-            if ((peers.Count >= MaxPeers) || IsDiscardedPeerAddress(address))
+            if ((peers.Count >= MaxPeers) || IsDiscardedPeer(address, port))
                 return;
 
             peers.Add(new IPEndPoint(address, port));
-        }
-
-        static bool IsDiscardedPeerAddress(IPAddress address)
-        {
-            if (address == null)
-                return true;
-
-            // IsLoopback rejects ::ffff:127.0.0.1 but not the rest of the mapped 127/8 range.
-            if (address.IsIPv4MappedToIPv6)
-                return IsDiscardedPeerAddress(address.MapToIPv4());
-
-            if (IPAddress.IsLoopback(address))
-                return true;
-
-            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
-                return true;
-
-            byte[] bytes = address.GetAddressBytes();
-            if ((bytes.Length == 4) && (bytes[0] == 127))
-                return true;
-
-            return false;
         }
 
         #endregion
