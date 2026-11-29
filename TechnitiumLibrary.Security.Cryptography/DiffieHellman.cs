@@ -100,7 +100,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
         {
-            DiffieHellmanPublicKey opPublicKey = new DiffieHellmanPublicKey(otherPartyPublicKey);
+            // Compare group parameters to the local key before any Miller-Rabin work on a peer modulus.
+            DiffieHellmanPublicKey opPublicKey = new DiffieHellmanPublicKey(otherPartyPublicKey, validateCustomModulus: false);
 
             if (opPublicKey.Group != _group)
                 throw new CryptoException("DiffieHellman group mismatch.");
@@ -113,6 +114,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (opPublicKey.G != _g)
                 throw new CryptoException("DiffieHellman public key parameter G doesn't match.");
+
+            // P/G match the local group (already validated), so subgroup checks are against a trusted modulus.
+            DiffieHellmanPublicKey.VerifyPublicKey(opPublicKey.KeySize, opPublicKey.P, opPublicKey.G, opPublicKey.X);
 
             BigInteger sharedSecret = BigInteger.ModPow(opPublicKey.X, _privateKey, _p);
             int modulusWidth = (int)((_p.GetBitLength() + 7) / 8);

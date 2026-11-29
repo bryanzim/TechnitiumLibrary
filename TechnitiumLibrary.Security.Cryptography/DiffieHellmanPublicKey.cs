@@ -66,6 +66,12 @@ namespace TechnitiumLibrary.Security.Cryptography
         }
 
         public DiffieHellmanPublicKey(byte[] publicKey)
+            : this(publicKey, validateCustomModulus: true)
+        { }
+
+        // When validateCustomModulus is false, callers must compare P/G to a trusted local group
+        // before using the key so an attacker cannot force expensive Miller-Rabin work.
+        internal DiffieHellmanPublicKey(byte[] publicKey, bool validateCustomModulus)
         {
             using (MemoryStream mS = new MemoryStream(publicKey, false))
             {
@@ -85,7 +91,10 @@ namespace TechnitiumLibrary.Security.Cryptography
                             _p = ReadPositiveNumber(bR.ReadBuffer());
                             _g = ReadPositiveNumber(bR.ReadBuffer());
                             _x = ReadPositiveNumber(bR.ReadBuffer());
-                            EnsureStrongCustomModulus(_keySize, _p, _g);
+                            if (validateCustomModulus)
+                                EnsureStrongCustomModulus(_keySize, _p, _g);
+                            else
+                                EnsureCustomModulusShape(_keySize, _p, _g);
                         }
                         else
                         {
@@ -103,7 +112,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                 }
             }
 
-            VerifyPublicKey(_keySize, _p, _g, _x);
+            if (validateCustomModulus)
+                VerifyPublicKey(_keySize, _p, _g, _x);
         }
 
         #endregion
@@ -125,7 +135,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         internal const int MaxCustomModulusBits = 8192;
 
-        internal static void EnsureStrongCustomModulus(int keySize, BigInteger p, BigInteger g)
+        internal static void EnsureCustomModulusShape(int keySize, BigInteger p, BigInteger g)
         {
             if ((keySize < 2048) || (keySize > MaxCustomModulusBits) || (p.Sign <= 0) || p.IsEven || (p.GetBitLength() < 2048))
                 throw new CryptoException("DiffieHellman custom group modulus must be an odd integer between 2048 and " + MaxCustomModulusBits + " bits.");
@@ -136,6 +146,11 @@ namespace TechnitiumLibrary.Security.Cryptography
             BigInteger pm2 = p - 2;
             if ((g < 2) || (g > pm2))
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
+        }
+
+        internal static void EnsureStrongCustomModulus(int keySize, BigInteger p, BigInteger g)
+        {
+            EnsureCustomModulusShape(keySize, p, g);
 
             BigInteger q = (p - 1) >> 1;
             if (!IsProbablePrime(p) || !IsProbablePrime(q))
@@ -145,7 +160,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
         }
 
-        private static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
+        internal static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
         {
             if ((keySize - (p.ToByteArray().Length << 3)) > 32)
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
