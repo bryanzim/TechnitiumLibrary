@@ -230,7 +230,16 @@ namespace TechnitiumLibrary.Security.OTP
             if (step < -1)
                 throw new ArgumentOutOfRangeException(nameof(step));
 
-            Interlocked.Exchange(ref _lastAcceptedStep, step);
+            // Monotonic: never lower the replay floor (would re-open used codes).
+            while (true)
+            {
+                long current = Interlocked.Read(ref _lastAcceptedStep);
+                if (step <= current)
+                    return;
+
+                if (Interlocked.CompareExchange(ref _lastAcceptedStep, step, current) == current)
+                    return;
+            }
         }
 
         static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
