@@ -174,15 +174,16 @@ namespace TechnitiumLibrary.Net
 
                 case AddressFamily.InterNetworkV6:
                     {
-                        if (prefixLength == 128)
-                            return address;
-
                         if ((prefixLength < 0) || (prefixLength > 128))
                             throw new ArgumentOutOfRangeException(nameof(prefixLength), "Invalid network prefix.");
 
+                        // Always rebuild so ScopeId is dropped (Equals would otherwise require matching scope).
                         Span<byte> addressBytes = stackalloc byte[16];
                         if (!address.TryWriteBytes(addressBytes, out _))
                             throw new InvalidOperationException();
+
+                        if (prefixLength == 128)
+                            return new IPAddress(addressBytes);
 
                         Span<byte> networkAddress = stackalloc byte[16];
                         networkAddress.Clear();

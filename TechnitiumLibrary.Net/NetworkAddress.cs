@@ -65,6 +65,16 @@ namespace TechnitiumLibrary.Net
                 }
             }
 
+            // Store mapped IPv6 as IPv4 so ACL peers mapped in IsAddressAllowed can match.
+            if (address.IsIPv4MappedToIPv6)
+            {
+                address = address.MapToIPv4();
+                if (prefixLength >= 96)
+                    prefixLength = (byte)(prefixLength - 96);
+                else
+                    prefixLength = 0;
+            }
+
             _address = address.GetNetworkAddress(prefixLength);
             _prefixLength = prefixLength;
         }
@@ -201,10 +211,20 @@ namespace TechnitiumLibrary.Net
 
         public bool Contains(IPAddress address)
         {
-            if (_address.AddressFamily != address.AddressFamily)
+            if ((address is null) || (_address.AddressFamily != address.AddressFamily))
                 return false;
 
-            return _address.Equals(address.GetNetworkAddress(_prefixLength));
+            // Compare address bytes so IPv6 ScopeId cannot bypass a /128 deny rule.
+            IPAddress network = address.GetNetworkAddress(_prefixLength);
+            Span<byte> stored = stackalloc byte[16];
+            Span<byte> candidate = stackalloc byte[16];
+            if (!_address.TryWriteBytes(stored, out int storedLength) || !network.TryWriteBytes(candidate, out int candidateLength))
+                return false;
+
+            if (storedLength != candidateLength)
+                return false;
+
+            return stored.Slice(0, storedLength).SequenceEqual(candidate.Slice(0, candidateLength));
         }
 
         public void WriteTo(BinaryWriter bW)
