@@ -33,6 +33,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         internal const int MaxResponseLength = 64 * 1024;
+        internal const int ResponseBodyTimeoutMilliseconds = 30000;
 
         byte _formatVersion;
         string _serialNumber;
@@ -135,6 +136,11 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
         {
+            CopyResponseBody(source, destination, maxLength, ResponseBodyTimeoutMilliseconds);
+        }
+
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength, int readTimeoutMilliseconds)
+        {
             if (source == null)
                 throw new ArgumentNullException(nameof(source));
 
@@ -143,6 +149,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (maxLength < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            ApplyReadTimeout(source, readTimeoutMilliseconds);
 
             byte[] buffer = new byte[8192];
             int total = 0;
@@ -156,6 +164,19 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 destination.Write(buffer, 0, read);
             }
+        }
+
+        internal static void ApplyReadTimeout(Stream stream, int readTimeoutMilliseconds)
+        {
+            if ((stream == null) || (readTimeoutMilliseconds < 1) || !stream.CanTimeout)
+                return;
+
+            try
+            {
+                stream.ReadTimeout = readTimeoutMilliseconds;
+            }
+            catch (InvalidOperationException)
+            { }
         }
 
         internal static Uri BuildRevocationRequestUri(Uri revocationUrl, string serialNumber)

@@ -80,10 +80,21 @@ namespace TechnitiumLibrary.Net.Tests
         public void RevocationResponsesAreCappedAtSixtyFourKilobytes()
         {
             Assert.Equal(64 * 1024, RevocationCertificate.MaxResponseLength);
+            Assert.Equal(30000, RevocationCertificate.ResponseBodyTimeoutMilliseconds);
 
             using (HttpClient client = RevocationCertificate.CreateHttpClient(new FixedResponseHandler(new byte[] { 0 })))
             {
                 Assert.Equal(RevocationCertificate.MaxResponseLength, client.MaxResponseContentBufferSize);
+            }
+        }
+
+        [Fact]
+        public void ResponseBodyReadsUseAThirtySecondTimeout()
+        {
+            using (TimeoutProbeStream stream = new TimeoutProbeStream())
+            {
+                RevocationCertificate.ApplyReadTimeout(stream, RevocationCertificate.ResponseBodyTimeoutMilliseconds);
+                Assert.Equal(RevocationCertificate.ResponseBodyTimeoutMilliseconds, stream.ReadTimeout);
             }
         }
 
@@ -323,6 +334,61 @@ namespace TechnitiumLibrary.Net.Tests
 
             using (MemoryStream patchedStream = new MemoryStream(patched, false))
                 return new Certificate(patchedStream);
+        }
+
+        sealed class TimeoutProbeStream : Stream
+        {
+            int _readTimeout = -1;
+
+            public override bool CanRead
+            { get { return true; } }
+
+            public override bool CanSeek
+            { get { return false; } }
+
+            public override bool CanWrite
+            { get { return false; } }
+
+            public override bool CanTimeout
+            { get { return true; } }
+
+            public override long Length
+            { get { throw new NotSupportedException(); } }
+
+            public override long Position
+            {
+                get { throw new NotSupportedException(); }
+                set { throw new NotSupportedException(); }
+            }
+
+            public override int ReadTimeout
+            {
+                get { return _readTimeout; }
+                set { _readTimeout = value; }
+            }
+
+            public override void Flush()
+            { }
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                return 0;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void SetLength(long value)
+            {
+                throw new NotSupportedException();
+            }
+
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                throw new NotSupportedException();
+            }
         }
 
         sealed class FixedResponseHandler : HttpMessageHandler
