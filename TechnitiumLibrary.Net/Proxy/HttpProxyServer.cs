@@ -241,18 +241,32 @@ namespace TechnitiumLibrary.Net.Proxy
 
         internal static async Task EnsureDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, CancellationToken cancellationToken = default)
         {
+            await ResolveDestinationNotSelfAsync(destination, proxyLocalEP, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Resolve once, reject self addresses, and return an IPEndPoint the caller must connect to (prevents DNS rebinding).
+        internal static async Task<EndPoint> ResolveDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, CancellationToken cancellationToken = default)
+        {
             if (IsSelfDestination(destination, proxyLocalEP))
                 throw new HttpProxyServerException("Proxy destination must not target this proxy.");
 
             if (destination is not DomainEndPoint domain)
-                return;
+                return destination;
 
             IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
+            EndPoint? allowed = null;
             for (int i = 0; i < addresses.Length; i++)
             {
                 if (IsSelfDestination(addresses[i], domain.Port, proxyLocalEP))
-                    throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+                    continue;
+
+                allowed ??= new IPEndPoint(addresses[i], domain.Port);
             }
+
+            if (allowed is null)
+                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+
+            return allowed;
         }
 
         internal static bool IsLoopbackHostName(string host)
@@ -566,7 +580,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (ep.GetPort() == 0)
                     throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
 
-                await EnsureDestinationNotSelfAsync(ep, _proxyLocalEP);
+                ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP);
 
                 // Drop any prior keep-alive origin copy before switching to a CONNECT tunnel.
                 await _originCopy.StopAndWaitAsync(delegate
@@ -747,7 +761,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
                                 requestUri = absoluteUri;
 
-                            await EnsureDestinationNotSelfAsync(ep, _proxyLocalEP);
+                            ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP);
 
                             if (!ep.IsEquals(lastEP) || !_remoteSocket!.Connected)
                             {
