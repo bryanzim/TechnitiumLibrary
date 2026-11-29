@@ -40,6 +40,16 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(30u, address.OriginalTtlValue);
         }
 
+        [Fact]
+        public void SetExpiryDoesNotRaiseAnRrsigCappedTtl()
+        {
+            DnsResourceRecord address = new DnsResourceRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN, 300, new DnsARecordData(IPAddress.Parse("192.0.2.13")));
+            address.CapTtl(5);
+            address.SetExpiry(10, 3600, 0, 30);
+
+            Assert.Equal(5u, address.OriginalTtlValue);
+        }
+
         static DnsResourceRecord Rrsig(string name, DnsResourceRecordType typeCovered, uint originalTtl, uint lifetimeSeconds)
         {
             uint now = unchecked((uint)(long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);

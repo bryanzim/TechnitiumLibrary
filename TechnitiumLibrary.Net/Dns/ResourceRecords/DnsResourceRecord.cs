@@ -169,6 +169,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         DateTime _ttlExpires;
         DateTime _serveStaleTtlExpires;
         uint _serveStaleAnswerTtl;
+        bool _dnssecTtlCapped;
         DnssecStatus _dnssecStatus;
 
         #endregion
@@ -467,6 +468,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         //RFC 4035 §5.3.3: after validation, never keep a TTL above the RRSIG Original TTL or remaining signature lifetime
         internal void CapTtl(uint maxTtl)
         {
+            //SetExpiry must not raise this TTL back up to the cache minimum.
+            _dnssecTtlCapped = true;
+
             if (_ttl > maxTtl)
                 _ttl = maxTtl;
         }
@@ -515,6 +519,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             newRecord._ttlExpires = _ttlExpires;
             newRecord._serveStaleTtlExpires = _serveStaleTtlExpires;
             newRecord._serveStaleAnswerTtl = _serveStaleAnswerTtl;
+            newRecord._dnssecTtlCapped = _dnssecTtlCapped;
             newRecord._dnssecStatus = _dnssecStatus;
 
             newRecord.Tag = Tag;
@@ -528,7 +533,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (_ttl > (uint)int.MaxValue)
                 _ttl = 0;
 
-            if (_ttl < minimumTtl)
+            if (!_dnssecTtlCapped && (_ttl < minimumTtl))
                 _ttl = minimumTtl; //to help keep record in cache for a minimum time
             else if (_ttl > maximumTtl)
                 _ttl = maximumTtl; //to help remove record from cache early
