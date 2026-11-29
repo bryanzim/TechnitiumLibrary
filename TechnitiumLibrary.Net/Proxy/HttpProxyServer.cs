@@ -138,6 +138,74 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region static
 
+        internal readonly struct ForwardBodyFraming
+        {
+            readonly bool _chunked;
+            readonly bool _hasContentLength;
+            readonly int _contentLength;
+
+            ForwardBodyFraming(bool chunked, bool hasContentLength, int contentLength)
+            {
+                _chunked = chunked;
+                _hasContentLength = hasContentLength;
+                _contentLength = contentLength;
+            }
+
+            public bool Chunked
+            { get { return _chunked; } }
+
+            public bool HasContentLength
+            { get { return _hasContentLength; } }
+
+            public int ContentLength
+            { get { return _contentLength; } }
+
+            public static ForwardBodyFraming None()
+            {
+                return new ForwardBodyFraming(false, false, 0);
+            }
+
+            public static ForwardBodyFraming ChunkedBody()
+            {
+                return new ForwardBodyFraming(true, false, 0);
+            }
+
+            public static ForwardBodyFraming KnownLength(int contentLength)
+            {
+                return new ForwardBodyFraming(false, true, contentLength);
+            }
+        }
+
+        internal static ForwardBodyFraming CaptureForwardFraming(WebHeaderCollection headers)
+        {
+            if (headers == null)
+                return ForwardBodyFraming.None();
+
+            if (!string.IsNullOrEmpty(headers[HttpRequestHeader.TransferEncoding]))
+                return ForwardBodyFraming.ChunkedBody();
+
+            if (HttpRequest.TryParseContentLength(headers[HttpRequestHeader.ContentLength], out int contentLength))
+                return ForwardBodyFraming.KnownLength(contentLength);
+
+            return ForwardBodyFraming.None();
+        }
+
+        internal static void RestoreForwardFraming(WebHeaderCollection headers, ForwardBodyFraming framing)
+        {
+            if (headers == null)
+                return;
+
+            if (framing.Chunked)
+            {
+                headers.Remove(HttpRequestHeader.ContentLength);
+                headers[HttpRequestHeader.TransferEncoding] = "chunked";
+                return;
+            }
+
+            if (framing.HasContentLength)
+                headers[HttpRequestHeader.ContentLength] = framing.ContentLength.ToString(CultureInfo.InvariantCulture);
+        }
+
         internal static void SanitizeForwardHeaders(WebHeaderCollection headers)
         {
             string connection = headers[HttpRequestHeader.Connection];
@@ -494,7 +562,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             #region relay client request to server
 
+                            ForwardBodyFraming framing = CaptureForwardFraming(httpRequest.Headers);
                             SanitizeForwardHeaders(httpRequest.Headers);
+                            RestoreForwardFraming(httpRequest.Headers, framing);
                             SetHostFromRequestUri(httpRequest.Headers, requestUri);
 
                             await remoteStream.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.HttpMethod + " " + requestPathAndQuery + " " + httpRequest.Protocol + "\r\n"));
@@ -502,8 +572,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             if (httpRequest.InputStream != null)
                             {
-                                string transferEncoding = httpRequest.Headers[HttpRequestHeader.TransferEncoding];
-                                if (!string.IsNullOrEmpty(transferEncoding))
+                                if (framing.Chunked)
                                     await WriteChunkedBodyAsync(httpRequest.InputStream, remoteStream);
                                 else
                                     await httpRequest.InputStream.CopyToAsync(remoteStream);
