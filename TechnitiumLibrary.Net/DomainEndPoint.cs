@@ -41,6 +41,9 @@ namespace TechnitiumLibrary.Net
         {
             ArgumentNullException.ThrowIfNull(address);
 
+            if ((port < 0) || (port > 65535))
+                throw new ArgumentOutOfRangeException(nameof(port));
+
             if (IPAddress.TryParse(address, out _))
                 throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
 
@@ -159,13 +162,31 @@ namespace TechnitiumLibrary.Net
         public string Address
         {
             get { return _address; }
-            set { _address = value; }
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+
+                if (IPAddress.TryParse(value, out _))
+                    throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
+
+                if (DnsClient.IsDomainNameUnicode(value))
+                    value = DnsClient.ConvertDomainNameToAscii(value);
+
+                DnsClient.IsDomainNameValid(value, true);
+                _address = value;
+            }
         }
 
         public int Port
         {
             get { return _port; }
-            set { _port = value; }
+            set
+            {
+                if ((value < 0) || (value > 65535))
+                    throw new ArgumentOutOfRangeException(nameof(value));
+
+                _port = value;
+            }
         }
 
         #endregion
