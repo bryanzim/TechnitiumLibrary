@@ -317,6 +317,22 @@ namespace TechnitiumLibrary.Net.Dns
             IPv6_ROOT_HINTS = ipv6RootHints;
         }
 
+        internal const string TrustAnchorDateFormat = "yyyy-MM-ddTHH:mm:sszzz";
+
+        // Compare validity windows as absolute UTC instants. DateTime.ParseExact with zzz
+        // returns Local Kind, and DateTime operators ignore Kind, which skews boundaries
+        // by the host UTC offset on non-UTC machines.
+        internal static bool IsTrustAnchorActive(DateTimeOffset utcNow, DateTimeOffset? validFrom, DateTimeOffset? validUntil)
+        {
+            if (validFrom.HasValue && (validFrom.Value > utcNow))
+                return false;
+
+            if (validUntil.HasValue && (validUntil.Value < utcNow))
+                return false;
+
+            return true;
+        }
+
         public static void ReloadRootTrustAnchors()
         {
             string rootTrustXmlFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "root-anchors.xml");
@@ -329,13 +345,13 @@ namespace TechnitiumLibrary.Net.Dns
             if (nodeList is null)
                 return;
 
-            const string dateFormat = "yyyy-MM-ddTHH:mm:sszzz";
             List<DnsResourceRecord> rootTrustAnchors = new List<DnsResourceRecord>();
+            DateTimeOffset utcNow = DateTimeOffset.UtcNow;
 
             foreach (XmlNode keyDigestNode in nodeList)
             {
-                DateTime validFrom = DateTime.MinValue;
-                DateTime validUntil = DateTime.MinValue;
+                DateTimeOffset? validFrom = null;
+                DateTimeOffset? validUntil = null;
 
                 XmlAttributeCollection? attributes = keyDigestNode.Attributes;
                 if (attributes is not null)
@@ -345,20 +361,17 @@ namespace TechnitiumLibrary.Net.Dns
                         switch (attribute.Name)
                         {
                             case "validFrom":
-                                validFrom = DateTime.ParseExact(attribute.Value, dateFormat, CultureInfo.InvariantCulture);
+                                validFrom = DateTimeOffset.ParseExact(attribute.Value, TrustAnchorDateFormat, CultureInfo.InvariantCulture);
                                 break;
 
                             case "validUntil":
-                                validUntil = DateTime.ParseExact(attribute.Value, dateFormat, CultureInfo.InvariantCulture);
+                                validUntil = DateTimeOffset.ParseExact(attribute.Value, TrustAnchorDateFormat, CultureInfo.InvariantCulture);
                                 break;
                         }
                     }
                 }
 
-                if ((validFrom != DateTime.MinValue) && (validFrom > DateTime.UtcNow))
-                    continue;
-
-                if ((validUntil != DateTime.MinValue) && (validUntil < DateTime.UtcNow))
+                if (!IsTrustAnchorActive(utcNow, validFrom, validUntil))
                     continue;
 
                 ushort keyTag = 0;
