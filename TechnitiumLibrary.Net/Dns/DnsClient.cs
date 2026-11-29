@@ -337,8 +337,9 @@ namespace TechnitiumLibrary.Net.Dns
         {
             string rootTrustXmlFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "root-anchors.xml");
 
-            XmlDocument rootTrustXml = new XmlDocument();
-            rootTrustXml.Load(rootTrustXmlFile);
+            using (FileStream xmlStream = new FileStream(rootTrustXmlFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                XmlDocument rootTrustXml = LoadXmlDocument(xmlStream);
 
             XmlNamespaceManager nsMgr = new XmlNamespaceManager(rootTrustXml.NameTable);
             XmlNodeList? nodeList = rootTrustXml.SelectNodes("//TrustAnchor/KeyDigest", nsMgr);
@@ -409,6 +410,21 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (rootTrustAnchors.Count > 0)
                 ROOT_TRUST_ANCHORS = rootTrustAnchors;
+            }
+        }
+
+        internal static XmlDocument LoadXmlDocument(Stream stream)
+        {
+            XmlReaderSettings settings = new XmlReaderSettings();
+            settings.DtdProcessing = DtdProcessing.Prohibit;
+            settings.XmlResolver = null;
+
+            using (XmlReader reader = XmlReader.Create(stream, settings))
+            {
+                XmlDocument document = new XmlDocument();
+                document.Load(reader);
+                return document;
+            }
         }
 
         public static async Task<DnsDatagram> RecursiveResolveAsync(DnsQuestionRecord question, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, bool minimalResponse = false, bool asyncNsResolution = false, List<DnsDatagram>? rawResponses = null, ResolverContext? context = null, CancellationToken cancellationToken = default)

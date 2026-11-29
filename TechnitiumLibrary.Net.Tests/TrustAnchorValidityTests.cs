@@ -1,5 +1,8 @@
 using System;
 using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Xml;
 using TechnitiumLibrary.Net.Dns;
 using Xunit;
 
@@ -42,6 +45,29 @@ namespace TechnitiumLibrary.Net.Tests
             DateTimeOffset now = DateTimeOffset.UtcNow;
 
             Assert.True(DnsClient.IsTrustAnchorActive(now, null, null));
+        }
+
+        [Fact]
+        public void TrustAnchorXmlLoadsWithoutADocumentType()
+        {
+            byte[] xml = Encoding.UTF8.GetBytes("<TrustAnchor><KeyDigest id=\"x\"/></TrustAnchor>");
+
+            using (MemoryStream stream = new MemoryStream(xml))
+            {
+                XmlDocument document = DnsClient.LoadXmlDocument(stream);
+                Assert.NotNull(document.SelectSingleNode("//KeyDigest"));
+            }
+        }
+
+        [Fact]
+        public void TrustAnchorXmlRejectsADocumentTypeDeclaration()
+        {
+            string xml = "<!DOCTYPE x [<!ENTITY a \"aaaaaaaaaa\">]><x>&a;</x>";
+
+            using (MemoryStream stream = new MemoryStream(Encoding.UTF8.GetBytes(xml)))
+            {
+                Assert.ThrowsAny<XmlException>(() => DnsClient.LoadXmlDocument(stream));
+            }
         }
     }
 }
