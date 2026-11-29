@@ -55,10 +55,10 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.EnableMultipleHttp2Connections = true;
             handler.UseProxy = false;
+            handler.AllowAutoRedirect = false; //DoH must not follow redirects to an untrusted Location
 
             if (DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Scheme, "h3"))
             {
-                handler.AllowAutoRedirect = false; //disable redirect since next call may bypass proxy tunnel
                 handler.SslOptions.TargetHost = Http3SslTargetHost(_server.DoHEndPoint);
             }
             else

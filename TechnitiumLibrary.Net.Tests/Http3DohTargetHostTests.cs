@@ -29,13 +29,14 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void Http2HandlerLeavesTargetHostUnset()
+        public void Http2HandlerLeavesTargetHostUnsetAndDisablesRedirects()
         {
             using (HttpsClientConnection connection = new HttpsClientConnection(new NameServerAddress(new Uri("https://dns.example.com/dns-query")), null))
             {
                 SocketsHttpHandler handler = FindHandler(connection);
 
                 Assert.True(string.IsNullOrEmpty(handler.SslOptions.TargetHost));
+                Assert.False(handler.AllowAutoRedirect);
             }
         }
 
