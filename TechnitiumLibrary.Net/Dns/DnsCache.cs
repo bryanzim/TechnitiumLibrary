@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -56,7 +56,13 @@ namespace TechnitiumLibrary.Net.Dns
         uint _serveStaleTtl;
         uint _serveStaleAnswerTtl;
 
+        public const int DEFAULT_MAX_ENTRIES = 10000;
+
+        static readonly string ROOT_CACHE_KEY = GetCacheKey("", DnsClass.IN);
+
         readonly ConcurrentDictionary<string, DnsCacheEntry> _cache = new ConcurrentDictionary<string, DnsCacheEntry>(1, 5);
+        readonly object _cacheInsertLock = new object();
+        int _maxEntries = DEFAULT_MAX_ENTRIES;
 
         #endregion
 
@@ -92,10 +98,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (resourceRecord.Type == DnsResourceRecordType.DNAME)
                     return; //DnsCache does not support DNAME
 
-                DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(resourceRecord.Name, resourceRecord.Class, eDnsClientSubnet), delegate (string key)
-                {
-                    return new DnsCacheEntry(1);
-                });
+                DnsCacheEntry entry = GetOrAddCacheEntry(GetCacheKey(resourceRecord.Name, resourceRecord.Class, eDnsClientSubnet), 1);
 
                 entry.SetRecords(resourceRecords);
             }
@@ -145,10 +148,7 @@ namespace TechnitiumLibrary.Net.Dns
                     foreach (KeyValuePair<DnsClass, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> classEntry in recordsByClass)
                     {
                         //GroupRecords already lowercased the owner name. The class keeps IN and CH from sharing an entry.
-                        DnsCacheEntry entry = _cache.GetOrAdd(GetCacheKey(cacheEntry.Key, classEntry.Key, eDnsClientSubnet), delegate (string key)
-                        {
-                            return new DnsCacheEntry(classEntry.Value.Count);
-                        });
+                        DnsCacheEntry entry = GetOrAddCacheEntry(GetCacheKey(cacheEntry.Key, classEntry.Key, eDnsClientSubnet), classEntry.Value.Count);
 
                         foreach (KeyValuePair<DnsResourceRecordType, List<DnsResourceRecord>> cacheTypeEntry in classEntry.Value)
                             entry.SetRecords(cacheTypeEntry.Value);
@@ -171,6 +171,95 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region private
+
+        private DnsCacheEntry GetOrAddCacheEntry(string key, int capacity)
+        {
+            if (_cache.TryGetValue(key, out DnsCacheEntry existing))
+                return existing;
+
+            lock (_cacheInsertLock)
+            {
+                //re-check under lock; only inserts of new keys serialize here so the cap holds even with concurrent writers
+                if (_cache.TryGetValue(key, out existing))
+                    return existing;
+
+                MakeRoomForNewEntry();
+
+                return _cache.GetOrAdd(key, delegate (string k)
+                {
+                    return new DnsCacheEntry(capacity);
+                });
+            }
+        }
+
+        private void MakeRoomForNewEntry()
+        {
+            int maxEntries = _maxEntries;
+            if (maxEntries < 1)
+                return; //unlimited
+
+            if (_cache.Count < maxEntries)
+                return;
+
+            //1. drop expired entries first
+            RemoveExpiredEntries();
+
+            if (_cache.Count < maxEntries)
+                return;
+
+            //2. still full: evict a batch (~10%) so the scan cost is amortized across many inserts; ECS-scoped variants go first, root hints are kept
+            int target = maxEntries - Math.Max(1, maxEntries / 10);
+            if (target < 0)
+                target = 0;
+
+            EvictEntries(target, scopedOnly: true);
+
+            if (_cache.Count > target)
+                EvictEntries(target, scopedOnly: false);
+
+            //never leave the cache full: always make room for the entry about to be added
+            if (_cache.Count >= maxEntries)
+                EvictEntries(maxEntries - 1, scopedOnly: false);
+        }
+
+        private void EvictEntries(int targetCount, bool scopedOnly)
+        {
+            foreach (KeyValuePair<string, DnsCacheEntry> entry in _cache)
+            {
+                if (_cache.Count <= targetCount)
+                    return;
+
+                if (entry.Key.Equals(ROOT_CACHE_KEY, StringComparison.Ordinal))
+                    continue; //preserve root hints
+
+                if (scopedOnly && !IsEcsScopedCacheKey(entry.Key))
+                    continue;
+
+                _cache.TryRemove(entry.Key, out _);
+            }
+        }
+
+        private static bool IsEcsScopedCacheKey(string key)
+        {
+            //unscoped key is "name\0class"; scoped adds a second "\0address/prefix"
+            int first = key.IndexOf('\0');
+            return (first > -1) && (key.IndexOf('\0', first + 1) > -1);
+        }
+
+        private int RemoveExpiredEntries()
+        {
+            int removedEntries = 0;
+
+            foreach (KeyValuePair<string, DnsCacheEntry> entry in _cache)
+            {
+                removedEntries += entry.Value.RemoveExpiredRecords();
+
+                if (entry.Value.IsEmpty)
+                    _cache.TryRemove(entry.Key, out _); //remove empty entry
+            }
+
+            return removedEntries;
+        }
 
         private static string GetCacheKey(string name, DnsClass dnsClass, NetworkAddress ecsScope = null)
         {
@@ -1315,17 +1404,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public virtual int RemoveExpiredRecords()
         {
-            int removedEntries = 0;
-
-            foreach (KeyValuePair<string, DnsCacheEntry> entry in _cache)
-            {
-                removedEntries += entry.Value.RemoveExpiredRecords();
-
-                if (entry.Value.IsEmpty)
-                    _cache.TryRemove(entry.Key, out _); //remove empty entry
-            }
-
-            return removedEntries;
+            return RemoveExpiredEntries();
         }
 
         public virtual void Flush()
@@ -1336,6 +1415,23 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region properties
+
+        // Maximum number of cache entries (owner name + class, plus one per ECS scope) held by this cache. 0 means unlimited.
+        // Expired entries are removed first; if still full, ECS-scoped entries and then arbitrary entries are evicted. Root hints are never evicted.
+        public int MaxEntries
+        {
+            get { return _maxEntries; }
+            set
+            {
+                if (value < 0)
+                    throw new ArgumentOutOfRangeException(nameof(MaxEntries), "Valid range is 0 (unlimited) and above.");
+
+                _maxEntries = value;
+            }
+        }
+
+        internal int EntryCount
+        { get { return _cache.Count; } }
 
         public uint FailureRecordTtl
         {
