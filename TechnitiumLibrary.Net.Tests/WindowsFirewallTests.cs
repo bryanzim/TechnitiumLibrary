@@ -29,5 +29,18 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(new int[] { 0, 1, 2 }, profiles);
             Assert.Equal(3, profiles.Distinct().Count());
         }
+
+        [Fact]
+        public void Policy2RulesCoverDomainPrivateAndPublic()
+        {
+            const int domain = 1;
+            const int privateProfile = 2;
+            const int publicProfile = 4;
+
+            Assert.Equal(domain | privateProfile | publicProfile, FirewallRuleSelection.Policy2AllProfiles);
+            Assert.Equal(domain, FirewallRuleSelection.Policy2AllProfiles & domain);
+            Assert.Equal(privateProfile, FirewallRuleSelection.Policy2AllProfiles & privateProfile);
+            Assert.Equal(publicProfile, FirewallRuleSelection.Policy2AllProfiles & publicProfile);
+        }
     }
 }

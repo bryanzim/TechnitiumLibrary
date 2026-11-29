@@ -131,6 +131,8 @@ namespace TechnitiumLibrary.Net.Firewall
                     break;
             }
 
+            firewallRule.Profiles = FirewallRuleSelection.Policy2AllProfiles;
+
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
             firewallPolicy.Rules.Add(firewallRule);
         }
@@ -181,19 +183,6 @@ namespace TechnitiumLibrary.Net.Firewall
             }
         }
 
-        static void ForEachLegacyProfile(INetFwMgr manager, Action<INetFwProfile> action)
-        {
-            foreach (int profileType in FirewallRuleSelection.LegacyProfiles)
-            {
-                try
-                {
-                    action(manager.LocalPolicy.GetProfileByType((NET_FW_PROFILE_TYPE_)profileType));
-                }
-                catch
-                { }
-            }
-        }
-
         public static RuleStatus RuleExistsVista(string name, string applicationPath, Protocol protocol = Protocol.Unknown)
         {
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
@@ -224,108 +213,83 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static void AddPort(string name, Protocol protocol, int port, bool enable)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-
-            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
-            {
-                INetFwOpenPort portClass = (INetFwOpenPort)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWOpenPort")!)!;
-                portClass.Name = name;
-                portClass.Port = port;
-                portClass.Scope = NET_FW_SCOPE_.NET_FW_SCOPE_ALL;
-                portClass.Enabled = enable;
-                portClass.Protocol = fwProtocol;
-                profile.GloballyOpenPorts.Add(portClass);
-            });
+            AddRuleVista(name, protocol: protocol, localPorts: port.ToString(), enable: enable);
         }
 
         public static void RemovePort(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
+            string portText = port.ToString();
+            INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
+            List<INetFwRule> removeRules = new List<INetFwRule>(2);
 
-            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
+            foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                profile.GloballyOpenPorts.Remove(port, fwProtocol);
-            });
+                if ((rule.Protocol == (int)protocol) && LocalPortsInclude(rule.LocalPorts, portText))
+                    removeRules.Add(rule);
+            }
+
+            foreach (INetFwRule rule in removeRules)
+            {
+                string uniqueName = FirewallRuleSelection.UniqueRuleName(rule.Name);
+
+                try
+                {
+                    rule.Name = uniqueName;
+                    firewallPolicy.Rules.Remove(uniqueName);
+                }
+                catch
+                {
+                    try
+                    {
+                        firewallPolicy.Rules.Remove(string.IsNullOrEmpty(rule.Name) ? uniqueName : rule.Name);
+                    }
+                    catch
+                    { }
+                }
+            }
         }
 
         public static bool PortExists(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol = ToFirewallProtocol(protocol);
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            bool found = false;
+            string portText = port.ToString();
+            INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
 
-            ForEachLegacyProfile(firewallManager, delegate (INetFwProfile profile)
+            foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if (found)
-                    return;
+                if ((rule.Protocol == (int)protocol) && LocalPortsInclude(rule.LocalPorts, portText))
+                    return true;
+            }
 
-                foreach (INetFwOpenPort fwPort in profile.GloballyOpenPorts)
-                {
-                    if ((fwPort.Protocol == fwProtocol) && (fwPort.Port == port))
-                    {
-                        found = true;
-                        return;
-                    }
-                }
-            });
-
-            return found;
+            return false;
         }
 
-        static NET_FW_IP_PROTOCOL_ ToFirewallProtocol(Protocol protocol)
+        static bool LocalPortsInclude(string? localPorts, string portText)
         {
-            switch (protocol)
+            if (string.IsNullOrEmpty(localPorts))
+                return false;
+
+            foreach (string part in localPorts.Split(','))
             {
-                case Protocol.UDP:
-                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-
-                case Protocol.TCP:
-                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-
-                case Protocol.ANY:
-                    return NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-
-                default:
-                    throw new Exception("Protocol not supported.");
+                if (part.Trim().Equals(portText, StringComparison.Ordinal))
+                    return true;
             }
+
+            return false;
         }
 
         public static void AddApplication(string name, string path)
         {
-            INetFwAuthorizedApplication application = (INetFwAuthorizedApplication)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwAuthorizedApplication")!)!;
-
-            application.Name = name;
-            application.ProcessImageFileName = path;
-            application.Enabled = true;
-
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications.Add(application);
+            AddRuleVista(name, applicationPath: path);
         }
 
         public static void RemoveApplication(string path)
         {
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications.Remove(path);
+            RemoveRuleVista(string.Empty, path);
         }
 
         public static RuleStatus ApplicationExists(string path)
         {
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-
-            foreach (INetFwAuthorizedApplication app in firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications)
-            {
-                if (app.ProcessImageFileName.Equals(path, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (app.Enabled)
-                        return RuleStatus.Allowed;
-                    else
-                        return RuleStatus.Disabled;
-                }
-            }
-
-            return RuleStatus.DoesNotExists;
+            return RuleExistsVista(string.Empty, path);
         }
     }
 }
