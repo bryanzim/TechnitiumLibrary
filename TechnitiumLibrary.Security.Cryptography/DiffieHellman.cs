@@ -53,11 +53,16 @@ namespace TechnitiumLibrary.Security.Cryptography
         public DiffieHellman(DiffieHellmanPublicKey publicKey, KeyAgreementKeyDerivationFunction kdFunc, KeyAgreementKeyDerivationHashAlgorithm kdHashAlgo)
             : base(kdFunc, kdHashAlgo)
         {
-            _group = DiffieHellmanGroupType.None;
+            // A built-in group (including custom p/g that matched one) is already trusted, and keys that
+            // passed the safe-prime check on construction don't need a second Miller-Rabin pass.
+            _group = publicKey.Group;
             _keySize = publicKey.KeySize;
             _p = publicKey.P;
             _g = publicKey.G;
-            DiffieHellmanPublicKey.EnsureStrongCustomModulus(_keySize, _p, _g);
+
+            if ((_group == DiffieHellmanGroupType.None) && !publicKey.CustomModulusValidated)
+                DiffieHellmanPublicKey.EnsureStrongCustomModulus(_keySize, _p, _g);
+
             _privateKey = GeneratePrivateKey(_p);
         }
 
@@ -89,7 +94,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         public override byte[] GetPublicKey()
         {
             if (_group == DiffieHellmanGroupType.None)
-                return (new DiffieHellmanPublicKey(_keySize, _p, _g, BigInteger.ModPow(_g, _privateKey, _p))).PublicKey();
+                // The custom group was validated when this instance was constructed; don't repeat Miller-Rabin.
+                return (new DiffieHellmanPublicKey(_keySize, _p, _g, BigInteger.ModPow(_g, _privateKey, _p), modulusAlreadyValidated: true)).PublicKey();
             else
                 return (new DiffieHellmanPublicKey(_group, BigInteger.ModPow(_g, _privateKey, _p))).PublicKey();
         }

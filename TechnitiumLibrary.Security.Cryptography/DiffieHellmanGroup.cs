@@ -377,6 +377,39 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
+        static readonly DiffieHellmanGroupType[] BuiltInGroups = new DiffieHellmanGroupType[]
+        {
+            DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT,
+            DiffieHellmanGroupType.RFC3526_GROUP15_3072BIT,
+            DiffieHellmanGroupType.RFC3526_GROUP16_4096BIT
+        };
+
+        // Recognizes custom p/g values that are exactly one of the built-in RFC 3526 groups so callers
+        // can treat them as that trusted group instead of running primality tests on peer-supplied values.
+        internal static bool TryGetBuiltInGroup(BigInteger p, BigInteger g, out DiffieHellmanGroup group)
+        {
+            group = null;
+
+            if ((g != 2) || (p.Sign <= 0) || p.IsEven)
+                return false;
+
+            long bitLength = p.GetBitLength();
+            if ((bitLength != 2048) && (bitLength != 3072) && (bitLength != 4096))
+                return false;
+
+            foreach (DiffieHellmanGroupType type in BuiltInGroups)
+            {
+                DiffieHellmanGroup candidate = GetGroup(type);
+                if ((candidate._keySize == bitLength) && (candidate._p == p) && (candidate._g == g))
+                {
+                    group = candidate;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         static BigInteger ReadRfc3526Modulus(byte[] modulus)
         {
             // The static arrays are the RFC 3526 prime in big-endian order, plus a trailing 0x00

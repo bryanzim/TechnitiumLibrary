@@ -35,6 +35,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         readonly BigInteger _p;
         readonly BigInteger _g;
         readonly BigInteger _x;
+        readonly bool _customModulusValidated;
 
         #endregion
 
@@ -49,19 +50,40 @@ namespace TechnitiumLibrary.Security.Cryptography
             _keySize = dhg.KeySize;
             _p = dhg.P;
             _g = dhg.G;
+            _customModulusValidated = true;
 
             VerifyPublicKey(_keySize, _p, _g, x);
         }
 
         public DiffieHellmanPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
+            : this(keySize, p, g, x, modulusAlreadyValidated: false)
+        { }
+
+        // modulusAlreadyValidated lets DiffieHellman.GetPublicKey reuse a custom group it validated in its
+        // constructor instead of repeating the Miller-Rabin work.
+        internal DiffieHellmanPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x, bool modulusAlreadyValidated)
         {
-            _group = DiffieHellmanGroupType.None;
-            _keySize = keySize;
-            _p = p;
-            _g = g;
             _x = x;
 
-            EnsureStrongCustomModulus(_keySize, _p, _g);
+            if (DiffieHellmanGroup.TryGetBuiltInGroup(p, g, out DiffieHellmanGroup dhg))
+            {
+                _group = dhg.Group;
+                _keySize = dhg.KeySize;
+                _p = dhg.P;
+                _g = dhg.G;
+            }
+            else
+            {
+                _group = DiffieHellmanGroupType.None;
+                _keySize = keySize;
+                _p = p;
+                _g = g;
+
+                if (!modulusAlreadyValidated)
+                    EnsureStrongCustomModulus(_keySize, _p, _g);
+            }
+
+            _customModulusValidated = true;
             VerifyPublicKey(_keySize, _p, _g, _x);
         }
 
@@ -91,10 +113,23 @@ namespace TechnitiumLibrary.Security.Cryptography
                             _p = ReadPositiveNumber(bR.ReadBuffer());
                             _g = ReadPositiveNumber(bR.ReadBuffer());
                             _x = ReadPositiveNumber(bR.ReadBuffer());
-                            if (validateCustomModulus)
+
+                            if (DiffieHellmanGroup.TryGetBuiltInGroup(_p, _g, out DiffieHellmanGroup dhg))
+                            {
+                                // Exact RFC 3526 parameters: use the trusted built-in group and skip primality testing.
+                                _group = dhg.Group;
+                                _keySize = dhg.KeySize;
+                                _customModulusValidated = true;
+                            }
+                            else if (validateCustomModulus)
+                            {
                                 EnsureStrongCustomModulus(_keySize, _p, _g);
+                                _customModulusValidated = true;
+                            }
                             else
+                            {
                                 EnsureCustomModulusShape(_keySize, _p, _g);
+                            }
                         }
                         else
                         {
@@ -103,6 +138,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                             _p = dhg.P;
                             _g = dhg.G;
                             _x = ReadPositiveNumber(bR.ReadBuffer());
+                            _customModulusValidated = true;
                         }
 
                         break;
@@ -133,7 +169,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             return new BigInteger(buffer2);
         }
 
-        internal const int MaxCustomModulusBits = 8192;
+        // Wire-supplied custom groups are attacker-chosen, so keep the Miller-Rabin cost bounded.
+        internal const int MaxCustomModulusBits = 4096;
 
         internal static void EnsureCustomModulusShape(int keySize, BigInteger p, BigInteger g)
         {
@@ -187,8 +224,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             211, 223, 227, 229, 233, 239, 241, 251
         };
 
+        // Test seam: lets tests assert that trusted or already-validated groups skip Miller-Rabin.
+        [ThreadStatic]
+        internal static int PrimalityTestCount;
+
         static bool IsProbablePrime(BigInteger n)
         {
+            PrimalityTestCount++;
+
             if (n < 2)
                 return false;
 
@@ -317,6 +360,11 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public BigInteger X
         { get { return _x; } }
+
+        // True when P/G is a built-in group or passed the safe-prime check; false only for keys parsed
+        // with validateCustomModulus: false, which must not be used beyond comparison to a trusted group.
+        internal bool CustomModulusValidated
+        { get { return _customModulusValidated; } }
 
         #endregion
     }
