@@ -38,13 +38,13 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void ALoopbackPeerNotOwnedByThisProcessIsRefused()
+        public async Task ALoopbackPeerNotOwnedByThisProcessIsRefused()
         {
             Func<IPEndPoint, bool?> previous = TunnelProxy.PeerOwnedByCurrentProcess;
             try
             {
                 TunnelProxy.PeerOwnedByCurrentProcess = static _ => false;
-                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+                Assert.False(await TunnelProxy.IsExpectedTunnelPeerAsync(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork, default));
             }
             finally
             {
@@ -53,13 +53,13 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void ALoopbackPeerOwnedByThisProcessIsAccepted()
+        public async Task ALoopbackPeerOwnedByThisProcessIsAccepted()
         {
             Func<IPEndPoint, bool?> previous = TunnelProxy.PeerOwnedByCurrentProcess;
             try
             {
                 TunnelProxy.PeerOwnedByCurrentProcess = static _ => true;
-                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+                Assert.True(await TunnelProxy.IsExpectedTunnelPeerAsync(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork, default));
             }
             finally
             {

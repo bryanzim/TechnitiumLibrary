@@ -210,6 +210,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
         internal static bool IsExpectedTunnelPeer(EndPoint? peer, AddressFamily tunnelFamily)
         {
+            return IsExpectedTunnelPeerAsync(peer, tunnelFamily, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        // Retries ownership lookup briefly: the TCP table can lag Accept, so a same-process client may look unknown for a moment.
+        // owned==false always refuses; owned==null after retries still accepts (non-Windows / table unavailable).
+        internal static async Task<bool> IsExpectedTunnelPeerAsync(EndPoint? peer, AddressFamily tunnelFamily, CancellationToken cancellationToken)
+        {
             if (peer is not IPEndPoint ipPeer)
                 return false;
 
@@ -219,11 +226,19 @@ namespace TechnitiumLibrary.Net.Proxy
             if (!IPAddress.IsLoopback(ipPeer.Address))
                 return false;
 
-            bool? owned = PeerOwnedByCurrentProcess(ipPeer);
-            if (owned == false)
-                return false;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                bool? owned = PeerOwnedByCurrentProcess(ipPeer);
+                if (owned == true)
+                    return true;
+                if (owned == false)
+                    return false;
 
-            return true;
+                if (attempt < 4)
+                    await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+            }
+
+            return true; // ownership unknown after retries
         }
 
         // Returns true/false when the Windows TCP owner-PID table identifies the peer; null when unavailable or the row is missing.
@@ -418,10 +433,10 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         Socket candidate = await _tunnelListener.AcceptAsync(cancellationToken1);
 
-                        if (IsExpectedTunnelPeer(candidate.RemoteEndPoint, _tunnelListener.AddressFamily))
+                        if (await IsExpectedTunnelPeerAsync(candidate.RemoteEndPoint, _tunnelListener.AddressFamily, cancellationToken1))
                             return candidate;
 
-                        //not a loopback peer of the tunnel family: refuse it and keep waiting for the real client
+                        //not an accepted loopback peer of the tunnel family: refuse it and keep waiting for the real client
                         candidate.Dispose();
                     }
                 }, TUNNEL_WAIT_TIMEOUT);
