@@ -3905,6 +3905,24 @@ namespace TechnitiumLibrary.Net.Dns
             return currentDnsKeyRecords;
         }
 
+        internal static bool AreDnsKeyAnswersSecure(IReadOnlyList<DnsResourceRecord> answer)
+        {
+            bool foundDnsKey = false;
+
+            foreach (DnsResourceRecord record in answer)
+            {
+                if (record.Type != DnsResourceRecordType.DNSKEY)
+                    continue;
+
+                if (record.DnssecStatus != DnssecStatus.Secure)
+                    return false;
+
+                foundDnsKey = true;
+            }
+
+            return foundDnsKey;
+        }
+
         private static async Task<IReadOnlyList<DnsResourceRecord>> GetDnsKeyForAsync(IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
             DnsResourceRecord lastDSRecord = lastDSRecords[0];
@@ -3915,11 +3933,11 @@ namespace TechnitiumLibrary.Net.Dns
             DnsDatagram? cacheDnsKeyResponse = await QueryCacheAsync(cache, cacheDnsKeyRequest);
             if (cacheDnsKeyResponse is not null)
             {
-                //cache response is trusted due to no CD & DO flags in request
-                if (cacheDnsKeyResponse.Answer.Count > 0)
+                //absence of CD & DO flags in the request does not make the cached records trustworthy; accept only DNSKEYs the cache holds as DNSSEC validated (Secure)
+                if (AreDnsKeyAnswersSecure(cacheDnsKeyResponse.Answer))
                     return cacheDnsKeyResponse.Answer; //found in cache
 
-                //bad cache response; continue to resolve DNSKEY
+                //missing, unvalidated or bad cache response; continue to resolve and validate DNSKEY
             }
 
             //query name server
