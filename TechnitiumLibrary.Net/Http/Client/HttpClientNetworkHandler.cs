@@ -576,6 +576,27 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
         }
 
+        // A missing trust anchor on the leaf element is what the DANE-TA Cert/Full fallback exists to resolve; any other leaf status
+        // (revoked, not valid for usage, not time valid, ...) means the certificate itself is bad and the fallback must not run.
+        internal static bool LeafHasIssueOtherThanMissingTrustAnchor(X509ChainStatus[] leafStatus)
+        {
+            foreach (X509ChainStatus status in leafStatus)
+            {
+                switch (status.Status)
+                {
+                    case X509ChainStatusFlags.NoError:
+                    case X509ChainStatusFlags.PartialChain:
+                    case X509ChainStatusFlags.UntrustedRoot:
+                        continue;
+
+                    default:
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
         internal static void ValidateDane(X509Certificate2 certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors, IReadOnlyList<DnsTLSARecordData> tlsaRecords)
         {
             if (sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
@@ -618,6 +639,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                     case DnsTLSACertificateUsage.DANE_TA:
                         {
                             bool pkixFailed = false;
+                            bool leafHasBlockingIssue = false;
 
                             for (int i = 0; i < chain.ChainElements.Count; i++)
                             {
@@ -626,6 +648,8 @@ namespace TechnitiumLibrary.Net.Http.Client
                                 if (i == 0)
                                 {
                                     //validate PKIX
+                                    leafHasBlockingIssue = LeafHasIssueOtherThanMissingTrustAnchor(chainElement.ChainElementStatus);
+
                                     if (sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch) || (chainElement.ChainElementStatus.Length > 0))
                                     {
                                         //cert has validation issues
@@ -669,9 +693,11 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                             //DANE-TA(2) Cert(0) Full(0) is the only case where the server need not provide the TA
                             //cert in its chain (rfc7671). UntrustedRoot/PartialChain above still leave this path open
-                            //unless the leaf failed a hostname check.
+                            //unless the leaf failed a hostname check or has an issue (revoked, expired, not valid for usage) that the
+                            //TA-only chain built below would not detect.
                             if ((tlsa.Selector == DnsTLSASelector.Cert) && (tlsa.MatchingType == DnsTLSAMatchingType.Full)
-                                && !sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
+                                && !sslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch)
+                                && !leafHasBlockingIssue)
                             {
                                 X509Certificate2 taCert = X509CertificateLoader.LoadCertificate(tlsa.CertificateAssociationData);
 
