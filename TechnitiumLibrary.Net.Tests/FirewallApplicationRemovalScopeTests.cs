@@ -56,5 +56,40 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(Matches(isInbound: false));
             Assert.False(Matches(matched: false));
         }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData(" * ")]
+        public void RuleExistenceTreatsUnsetOrWildcardScopeAsUnscoped(string value)
+        {
+            Assert.True(FirewallRuleSelection.IsUnscopedRule(value, value, value, value));
+        }
+
+        [Theory]
+        [InlineData("443", "*", "*", "*")]
+        [InlineData("*", "443", "*", "*")]
+        [InlineData("*", "*", "10.0.0.0/8", "*")]
+        [InlineData("*", "*", "*", "LocalSubnet")]
+        public void RuleExistenceIgnoresScopedRules(string localPorts, string remotePorts, string localAddresses, string remoteAddresses)
+        {
+            Assert.False(FirewallRuleSelection.IsUnscopedRule(localPorts, remotePorts, localAddresses, remoteAddresses));
+        }
+
+        [Fact]
+        public void PortRulesCreatedByAddPortAreMatchedWhenOtherScopeFieldsAreUnrestricted()
+        {
+            Assert.True(FirewallRuleSelection.MatchesManagedPortRule("53", 53, true, true, true, "", "*", "*", "*"));
+            Assert.True(FirewallRuleSelection.MatchesRemovablePortRule("53", 53, false, true, true, null, null, null, null));
+        }
+
+        [Theory]
+        [InlineData("443", "*")]
+        [InlineData("*", "10.0.0.0/8")]
+        public void PortRulesScopedByRemotePortsOrLocalAddressesAreNotMatched(string remotePorts, string localAddresses)
+        {
+            Assert.False(FirewallRuleSelection.MatchesManagedPortRule("53", 53, true, true, true, null, remotePorts, localAddresses, "*"));
+            Assert.False(FirewallRuleSelection.MatchesRemovablePortRule("53", 53, true, true, true, null, remotePorts, localAddresses, "*"));
+        }
     }
 }

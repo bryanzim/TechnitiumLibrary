@@ -190,6 +190,10 @@ namespace TechnitiumLibrary.Net.Firewall
                 if (!FirewallRuleMatches(rule, name, applicationPath))
                     continue;
 
+                // Same scope rule as RemoveRuleVista: a rule restricted to ports or addresses is unrelated policy.
+                if (!FirewallRuleSelection.IsUnscopedRule(rule.LocalPorts, rule.RemotePorts, rule.LocalAddresses, rule.RemoteAddresses))
+                    continue;
+
                 if ((protocol != Protocol.Unknown) && (rule.Protocol != (int)protocol))
                     continue;
 
@@ -242,6 +246,8 @@ namespace TechnitiumLibrary.Net.Firewall
                         rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
                         rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
                         rule.ApplicationName,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
                         rule.RemoteAddresses))
                 {
                     removeRules.Add(rule);
@@ -266,6 +272,8 @@ namespace TechnitiumLibrary.Net.Firewall
                         rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
                         rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
                         rule.ApplicationName,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
                         rule.RemoteAddresses))
                 {
                     return true;

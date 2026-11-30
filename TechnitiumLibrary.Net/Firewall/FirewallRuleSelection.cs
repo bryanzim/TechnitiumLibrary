@@ -45,6 +45,21 @@ namespace TechnitiumLibrary.Net.Firewall
             return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, applicationName, remoteAddresses, requireEnabled: false);
         }
 
+        // AddPort creates rules with no remote ports and no local address scope; such rules count as unrestricted too.
+        internal static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remotePorts, string localAddresses, string remoteAddresses)
+        {
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, applicationName, remoteAddresses, requireEnabled: true)
+                && IsUnrestricted(remotePorts)
+                && IsUnrestricted(localAddresses);
+        }
+
+        internal static bool MatchesRemovablePortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remotePorts, string localAddresses, string remoteAddresses)
+        {
+            return MatchesManagedPortRule(localPorts, port, enabled, isAllow, isInbound, applicationName, remoteAddresses, requireEnabled: false)
+                && IsUnrestricted(remotePorts)
+                && IsUnrestricted(localAddresses);
+        }
+
         static bool MatchesManagedPortRule(string localPorts, int port, bool enabled, bool isAllow, bool isInbound, string applicationName, string remoteAddresses, bool requireEnabled)
         {
             if ((requireEnabled && !enabled) || !isAllow || !isInbound)
@@ -82,7 +97,14 @@ namespace TechnitiumLibrary.Net.Firewall
         internal static bool MatchesManagedApplicationRule(bool nameOrPathMatched, bool enabled, bool isAllow, bool isInbound, string localPorts, string remotePorts, string localAddresses, string remoteAddresses)
         {
             return MatchesManagedApplicationRule(nameOrPathMatched, enabled, isAllow, isInbound)
-                && IsUnrestricted(localPorts)
+                && IsUnscopedRule(localPorts, remotePorts, localAddresses, remoteAddresses);
+        }
+
+        // True when no port or address field narrows the rule. RuleExistsVista uses this so a rule that an administrator or another tool
+        // scoped to particular ports or addresses is not reported as the rule AddApplication created.
+        internal static bool IsUnscopedRule(string localPorts, string remotePorts, string localAddresses, string remoteAddresses)
+        {
+            return IsUnrestricted(localPorts)
                 && IsUnrestricted(remotePorts)
                 && IsUnrestricted(localAddresses)
                 && IsUnrestricted(remoteAddresses);
