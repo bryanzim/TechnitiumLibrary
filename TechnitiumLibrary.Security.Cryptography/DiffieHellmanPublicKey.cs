@@ -205,8 +205,15 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (ValidatedCustomGroups.Contains(p, g))
                 return;
 
-            if (!IsProbablePrime(p) || !IsProbablePrime(q))
+            // Rejected moduli are remembered so a peer cannot force repeated Miller-Rabin on the same bad P.
+            if (RejectedCustomModuli.Contains(p))
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
+
+            if (!IsProbablePrime(p) || !IsProbablePrime(q))
+            {
+                RejectedCustomModuli.Add(p);
+                throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
+            }
 
             if (BigInteger.ModPow(g, q, p) != BigInteger.One)
                 throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
@@ -216,7 +223,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         // Bounded LRU of custom (p, g) pairs that already passed the safe-prime and subgroup checks, so a
         // peer repeating the same custom group doesn't make every parse repeat Miller-Rabin.
-        internal const int ValidatedCustomGroupCacheCapacity = 32;
+        internal const int ValidatedCustomGroupCacheCapacity = 64;
+
+        // Bounded LRU of custom moduli that failed primality; keyed by P only so every generator on a bad modulus is rejected cheaply.
+        internal const int RejectedCustomModulusCacheCapacity = 64;
 
         sealed class ValidatedGroupCache
         {
@@ -272,12 +282,70 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         static readonly ValidatedGroupCache ValidatedCustomGroups = new ValidatedGroupCache();
 
+        sealed class RejectedModulusCache
+        {
+            readonly object _lock = new object();
+            readonly Dictionary<BigInteger, LinkedListNode<BigInteger>> _map = new Dictionary<BigInteger, LinkedListNode<BigInteger>>();
+            readonly LinkedList<BigInteger> _order = new LinkedList<BigInteger>();
+
+            public bool Contains(BigInteger p)
+            {
+                lock (_lock)
+                {
+                    if (!_map.TryGetValue(p, out LinkedListNode<BigInteger> node))
+                        return false;
+
+                    _order.Remove(node);
+                    _order.AddFirst(node);
+                    return true;
+                }
+            }
+
+            public void Add(BigInteger p)
+            {
+                lock (_lock)
+                {
+                    if (_map.ContainsKey(p))
+                        return;
+
+                    _map[p] = _order.AddFirst(p);
+
+                    while (_map.Count > RejectedCustomModulusCacheCapacity)
+                    {
+                        LinkedListNode<BigInteger> last = _order.Last;
+                        _order.RemoveLast();
+                        _map.Remove(last.Value);
+                    }
+                }
+            }
+
+            public int Count
+            {
+                get { lock (_lock) { return _map.Count; } }
+            }
+
+            public void Clear()
+            {
+                lock (_lock)
+                {
+                    _map.Clear();
+                    _order.Clear();
+                }
+            }
+        }
+
+        static readonly RejectedModulusCache RejectedCustomModuli = new RejectedModulusCache();
+
         internal static int ValidatedCustomGroupCacheCount
         { get { return ValidatedCustomGroups.Count; } }
+
+        internal static int RejectedCustomModulusCacheCount
+        { get { return RejectedCustomModuli.Count; } }
 
         internal static void ClearValidatedCustomGroupCache()
         {
             ValidatedCustomGroups.Clear();
+            RejectedCustomModuli.Clear();
         }
 
         internal static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)

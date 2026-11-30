@@ -309,7 +309,7 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void FailedCustomGroupValidationIsNotCached()
+        public void FailedCustomGroupValidationIsCachedAsRejectedSoRepeatParsesSkipPrimalityTests()
         {
             // Odd 2048-bit modulus that is not a safe prime.
             BigInteger bad = UnsignedOddModulus(2048);
@@ -318,10 +318,18 @@ namespace TechnitiumLibrary.Net.Tests
             DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
             Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
             Assert.Equal(0, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+            Assert.Equal(1, DiffieHellmanPublicKey.RejectedCustomModulusCacheCount);
 
             DiffieHellmanPublicKey.PrimalityTestCount = 0;
             Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
             Assert.Equal(0, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+            Assert.Equal(1, DiffieHellmanPublicKey.RejectedCustomModulusCacheCount);
+
+            // A different generator on the same rejected modulus must not re-run Miller-Rabin either.
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, bad, new BigInteger(4), new BigInteger(4))));
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
         }
 
         [Fact]
