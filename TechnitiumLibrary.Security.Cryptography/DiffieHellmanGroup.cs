@@ -390,7 +390,19 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             group = null;
 
-            if ((g != 2) || (p.Sign <= 0) || p.IsEven)
+            if (g != 2)
+                return false;
+
+            return TryGetBuiltInPrime(p, out group) && (group._g == g);
+        }
+
+        // Matches on the modulus only. A peer-supplied P equal to a built-in RFC 3526 safe prime needs no
+        // Miller-Rabin work regardless of g; the caller must still check that g lies in the prime-order subgroup.
+        internal static bool TryGetBuiltInPrime(BigInteger p, out DiffieHellmanGroup group)
+        {
+            group = null;
+
+            if ((p.Sign <= 0) || p.IsEven)
                 return false;
 
             long bitLength = p.GetBitLength();
@@ -400,7 +412,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             foreach (DiffieHellmanGroupType type in BuiltInGroups)
             {
                 DiffieHellmanGroup candidate = GetGroup(type);
-                if ((candidate._keySize == bitLength) && (candidate._p == p) && (candidate._g == g))
+                if ((candidate._keySize == bitLength) && (candidate._p == p))
                 {
                     group = candidate;
                     return true;

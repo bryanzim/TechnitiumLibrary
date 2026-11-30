@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -190,11 +191,93 @@ namespace TechnitiumLibrary.Security.Cryptography
             EnsureCustomModulusShape(keySize, p, g);
 
             BigInteger q = (p - 1) >> 1;
+
+            // A built-in RFC 3526 prime is a known safe prime, so only the generator needs checking
+            // (shape already ensured 2 <= g <= p-2), whatever its value.
+            if (DiffieHellmanGroup.TryGetBuiltInPrime(p, out _))
+            {
+                if (BigInteger.ModPow(g, q, p) != BigInteger.One)
+                    throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
+
+                return;
+            }
+
+            if (ValidatedCustomGroups.Contains(p, g))
+                return;
+
             if (!IsProbablePrime(p) || !IsProbablePrime(q))
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
 
             if (BigInteger.ModPow(g, q, p) != BigInteger.One)
                 throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
+
+            ValidatedCustomGroups.Add(p, g);
+        }
+
+        // Bounded LRU of custom (p, g) pairs that already passed the safe-prime and subgroup checks, so a
+        // peer repeating the same custom group doesn't make every parse repeat Miller-Rabin.
+        internal const int ValidatedCustomGroupCacheCapacity = 32;
+
+        sealed class ValidatedGroupCache
+        {
+            readonly object _lock = new object();
+            readonly Dictionary<(BigInteger, BigInteger), LinkedListNode<(BigInteger, BigInteger)>> _map = new Dictionary<(BigInteger, BigInteger), LinkedListNode<(BigInteger, BigInteger)>>();
+            readonly LinkedList<(BigInteger, BigInteger)> _order = new LinkedList<(BigInteger, BigInteger)>();
+
+            public bool Contains(BigInteger p, BigInteger g)
+            {
+                lock (_lock)
+                {
+                    if (!_map.TryGetValue((p, g), out LinkedListNode<(BigInteger, BigInteger)> node))
+                        return false;
+
+                    _order.Remove(node);
+                    _order.AddFirst(node);
+                    return true;
+                }
+            }
+
+            public void Add(BigInteger p, BigInteger g)
+            {
+                lock (_lock)
+                {
+                    if (_map.ContainsKey((p, g)))
+                        return;
+
+                    _map[(p, g)] = _order.AddFirst((p, g));
+
+                    while (_map.Count > ValidatedCustomGroupCacheCapacity)
+                    {
+                        LinkedListNode<(BigInteger, BigInteger)> last = _order.Last;
+                        _order.RemoveLast();
+                        _map.Remove(last.Value);
+                    }
+                }
+            }
+
+            public int Count
+            {
+                get { lock (_lock) { return _map.Count; } }
+            }
+
+            public void Clear()
+            {
+                lock (_lock)
+                {
+                    _map.Clear();
+                    _order.Clear();
+                }
+            }
+        }
+
+        static readonly ValidatedGroupCache ValidatedCustomGroups = new ValidatedGroupCache();
+
+        internal static int ValidatedCustomGroupCacheCount
+        { get { return ValidatedCustomGroups.Count; } }
+
+        internal static void ClearValidatedCustomGroupCache()
+        {
+            ValidatedCustomGroups.Clear();
         }
 
         internal static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)

@@ -138,6 +138,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             BigInteger p = Ffdhe2048();
 
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
             DiffieHellmanPublicKey.PrimalityTestCount = 0;
             DiffieHellmanPublicKey key = new DiffieHellmanPublicKey(2048, p, new BigInteger(2), new BigInteger(4));
             int afterKey = DiffieHellmanPublicKey.PrimalityTestCount;
@@ -207,6 +208,137 @@ namespace TechnitiumLibrary.Net.Tests
             DiffieHellmanPublicKey.PrimalityTestCount = 0;
             Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(8192, wide, new BigInteger(2), new BigInteger(4)));
             Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+        }
+
+        [Theory]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT, 2048)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP15_3072BIT, 3072)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP16_4096BIT, 4096)]
+        public void BuiltInPrimeWithNonDefaultSubgroupGeneratorSkipsPrimalityTests(DiffieHellmanGroupType group, int keySize)
+        {
+            DiffieHellmanGroup builtIn = DiffieHellmanGroup.GetGroup(group);
+            byte[] wire = EncodeCustomPublicKey(keySize, builtIn.P, new BigInteger(4), new BigInteger(4));
+
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            DiffieHellmanPublicKey parsed = new DiffieHellmanPublicKey(wire);
+
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+            Assert.Equal(0, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+            Assert.Equal(builtIn.P, parsed.P);
+            Assert.Equal(new BigInteger(4), parsed.G);
+            Assert.True(parsed.CustomModulusValidated);
+
+            // Quick even on a cold JIT: full Miller-Rabin on these sizes takes far longer than this bound.
+            new DiffieHellmanPublicKey(wire);
+            System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 5; i++)
+                new DiffieHellmanPublicKey(wire);
+            watch.Stop();
+
+            Assert.True(watch.ElapsedMilliseconds < 1000, "5 parses took " + watch.ElapsedMilliseconds + "ms");
+        }
+
+        [Fact]
+        public void BuiltInPrimeWithNonDefaultGeneratorIsAcceptedByTheConstructorWithoutPrimalityTests()
+        {
+            DiffieHellmanGroup builtIn = DiffieHellmanGroup.GetGroup(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT);
+
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            DiffieHellmanPublicKey key = new DiffieHellmanPublicKey(2048, builtIn.P, new BigInteger(4), new BigInteger(4));
+
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+            Assert.Equal(new BigInteger(4), key.G);
+            Assert.Equal(DiffieHellmanGroupType.None, key.Group);
+        }
+
+        [Theory]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP14_2048BIT)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP15_3072BIT)]
+        [InlineData(DiffieHellmanGroupType.RFC3526_GROUP16_4096BIT)]
+        public void BuiltInPrimeWithGeneratorOutsideThePrimeOrderSubgroupIsRejected(DiffieHellmanGroupType group)
+        {
+            DiffieHellmanGroup builtIn = DiffieHellmanGroup.GetGroup(group);
+            BigInteger q = (builtIn.P - 1) >> 1;
+
+            // Shape rejects trivial g; find a g in 2..p-2 that is outside the order-q subgroup (quadratic non-residue).
+            BigInteger badG = BigInteger.Zero;
+            for (BigInteger candidate = 3; candidate < 4096; candidate += 2)
+            {
+                if (BigInteger.ModPow(candidate, q, builtIn.P) != BigInteger.One)
+                {
+                    badG = candidate;
+                    break;
+                }
+            }
+
+            Assert.NotEqual(BigInteger.Zero, badG);
+
+            foreach (BigInteger g in new[] { badG, builtIn.P - 1, BigInteger.One, BigInteger.Zero, builtIn.P })
+            {
+                byte[] wire = EncodeCustomPublicKey(builtIn.KeySize, builtIn.P, g, new BigInteger(4));
+
+                DiffieHellmanPublicKey.PrimalityTestCount = 0;
+                Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+                Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+            }
+        }
+
+        [Fact]
+        public void ValidatedCustomGroupIsCachedSoRepeatParsesSkipPrimalityTests()
+        {
+            BigInteger p = Ffdhe2048();
+            byte[] wire = EncodeCustomPublicKey(2048, p, new BigInteger(2), new BigInteger(4));
+
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            new DiffieHellmanPublicKey(wire);
+            Assert.True(DiffieHellmanPublicKey.PrimalityTestCount > 0);
+            Assert.Equal(1, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            DiffieHellmanPublicKey again = new DiffieHellmanPublicKey(wire);
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+            Assert.True(again.CustomModulusValidated);
+
+            // A different generator of the same modulus is a different cache entry and is validated on its own.
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, p, new BigInteger(4), new BigInteger(4)));
+            Assert.True(DiffieHellmanPublicKey.PrimalityTestCount > 0);
+            Assert.Equal(2, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+        }
+
+        [Fact]
+        public void FailedCustomGroupValidationIsNotCached()
+        {
+            // Odd 2048-bit modulus that is not a safe prime.
+            BigInteger bad = UnsignedOddModulus(2048);
+            byte[] wire = EncodeCustomPublicKey(2048, bad, new BigInteger(2), new BigInteger(4));
+
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+            Assert.Equal(0, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+            Assert.Equal(0, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+        }
+
+        [Fact]
+        public void ValidatedCustomGroupCacheIsBounded()
+        {
+            BigInteger p = Ffdhe2048();
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+
+            // Each distinct valid generator (squares mod p) is its own (p, g) entry.
+            int total = DiffieHellmanPublicKey.ValidatedCustomGroupCacheCapacity + 8;
+            for (int i = 0; i < total; i++)
+            {
+                BigInteger g = BigInteger.ModPow(new BigInteger(i + 2), 2, p);
+                new DiffieHellmanPublicKey(2048, p, g, new BigInteger(4));
+            }
+
+            Assert.Equal(DiffieHellmanPublicKey.ValidatedCustomGroupCacheCapacity, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
         }
 
         static BigInteger UnsignedOddModulus(int bits)
