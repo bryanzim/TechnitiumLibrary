@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -38,6 +39,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region constructor
 
+        // On Unix the connections are pinned to the interface that owns bindAddress with SO_BINDTODEVICE and the constructor throws ArgumentException when no interface owns it.
+        // On Windows there is no interface pinning: the socket is bound to bindAddress itself, so a bind address that no interface owns fails the bind, and therefore the connect, at connect time.
         public InterfaceBoundProxyServerConnectionManager(IPAddress bindAddress)
         {
             _bindEP = new IPEndPoint(bindAddress, 0);
@@ -48,27 +51,44 @@ namespace TechnitiumLibrary.Net.Proxy
                     break;
 
                 case PlatformID.Unix:
-                    //find interface names
-                    foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
-                    {
-                        foreach (UnicastIPAddressInformation ip in nic.GetIPProperties().UnicastAddresses)
-                        {
-                            if (ip.Address.Equals(bindAddress))
-                            {
-                                _bindToInterfaceName = Encoding.Latin1.GetBytes(nic.Name);
-                                break;
-                            }
-                        }
-
-                        if (_bindToInterfaceName is not null)
-                            break;
-                    }
-
+                    //find interface name; fail closed when no interface owns the bind address so the socket is never left unpinned from the intended interface
+                    _bindToInterfaceName = ResolveBindToInterfaceName(bindAddress, EnumerateInterfaceAddresses());
                     break;
 
                 default:
                     throw new PlatformNotSupportedException();
             }
+        }
+
+        #endregion
+
+        #region private
+
+        private static IEnumerable<KeyValuePair<string, IPAddress>> EnumerateInterfaceAddresses()
+        {
+            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                foreach (UnicastIPAddressInformation ip in nic.GetIPProperties().UnicastAddresses)
+                    yield return new KeyValuePair<string, IPAddress>(nic.Name, ip.Address);
+            }
+        }
+
+        // Returns the SO_BINDTODEVICE name of the interface that owns bindAddress. A wildcard address has no owning interface and stays unpinned.
+        // Any other address that no interface owns is rejected instead of silently continuing without an interface binding.
+        internal static byte[]? ResolveBindToInterfaceName(IPAddress bindAddress, IEnumerable<KeyValuePair<string, IPAddress>> interfaceAddresses)
+        {
+            ArgumentNullException.ThrowIfNull(bindAddress);
+
+            if (bindAddress.Equals(IPAddress.Any) || bindAddress.Equals(IPAddress.IPv6Any))
+                return null;
+
+            foreach (KeyValuePair<string, IPAddress> interfaceAddress in interfaceAddresses)
+            {
+                if (interfaceAddress.Value.Equals(bindAddress))
+                    return Encoding.Latin1.GetBytes(interfaceAddress.Key);
+            }
+
+            throw new ArgumentException("No network interface has the bind address " + bindAddress + ".", nameof(bindAddress));
         }
 
         #endregion
