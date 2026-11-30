@@ -201,9 +201,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region private
 
-        // The tunnel listens on loopback, so only a local peer of the same address family can connect. Any local process, including one running as
-        // another user on a multi-user host, can still reach a loopback port: the first loopback peer to connect owns the tunnel (it is single-use
-        // and bounded by TUNNEL_WAIT_TIMEOUT), so callers must connect to TunnelEndPoint immediately after creating the tunnel.
+        // The tunnel listens on loopback. When PeerOwnedByCurrentProcess can determine ownership, only a loopback peer owned by this process is
+        // accepted (blocks another local user from winning the Accept race). When ownership is unknown (null), loopback peers are still accepted
+        // so platforms without a PID lookup keep working; callers should still connect to TunnelEndPoint immediately after creating the tunnel.
+        internal static Func<IPEndPoint, bool?> PeerOwnedByCurrentProcess { get; set; } = static _ => null;
+
         internal static bool IsExpectedTunnelPeer(EndPoint? peer, AddressFamily tunnelFamily)
         {
             if (peer is not IPEndPoint ipPeer)
@@ -212,7 +214,14 @@ namespace TechnitiumLibrary.Net.Proxy
             if (ipPeer.AddressFamily != tunnelFamily)
                 return false;
 
-            return IPAddress.IsLoopback(ipPeer.Address);
+            if (!IPAddress.IsLoopback(ipPeer.Address))
+                return false;
+
+            bool? owned = PeerOwnedByCurrentProcess(ipPeer);
+            if (owned == false)
+                return false;
+
+            return true;
         }
 
         // Stores the accepted socket for disposal; when Dispose already ran, the socket would never be released, so it is disposed here.

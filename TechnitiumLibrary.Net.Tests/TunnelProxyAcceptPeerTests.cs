@@ -12,19 +12,59 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void OnlyALoopbackPeerOfTheTunnelFamilyIsExpected()
         {
-            Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
-            Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("127.8.9.10"), 5000), AddressFamily.InterNetwork));
-            Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetworkV6));
+            Func<IPEndPoint, bool?> previous = TunnelProxy.PeerOwnedByCurrentProcess;
+            try
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = static _ => null;
 
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("203.0.113.5"), 5000), AddressFamily.InterNetwork));
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("2001:db8::1"), 5000), AddressFamily.InterNetworkV6));
+                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("127.8.9.10"), 5000), AddressFamily.InterNetwork));
+                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetworkV6));
 
-            //same-family requirement
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetwork));
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetworkV6));
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("203.0.113.5"), 5000), AddressFamily.InterNetwork));
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("2001:db8::1"), 5000), AddressFamily.InterNetworkV6));
 
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(null, AddressFamily.InterNetwork));
-            Assert.False(TunnelProxy.IsExpectedTunnelPeer(new DomainEndPoint("localhost", 5000), AddressFamily.InterNetwork));
+                //same-family requirement
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetwork));
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetworkV6));
+
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(null, AddressFamily.InterNetwork));
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new DomainEndPoint("localhost", 5000), AddressFamily.InterNetwork));
+            }
+            finally
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = previous;
+            }
+        }
+
+        [Fact]
+        public void ALoopbackPeerNotOwnedByThisProcessIsRefused()
+        {
+            Func<IPEndPoint, bool?> previous = TunnelProxy.PeerOwnedByCurrentProcess;
+            try
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = static _ => false;
+                Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+            }
+            finally
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = previous;
+            }
+        }
+
+        [Fact]
+        public void ALoopbackPeerOwnedByThisProcessIsAccepted()
+        {
+            Func<IPEndPoint, bool?> previous = TunnelProxy.PeerOwnedByCurrentProcess;
+            try
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = static _ => true;
+                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+            }
+            finally
+            {
+                TunnelProxy.PeerOwnedByCurrentProcess = previous;
+            }
         }
 
         static async Task<(Socket Remote, Socket Peer)> ConnectedPairAsync()
