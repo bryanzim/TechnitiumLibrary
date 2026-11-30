@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace TechnitiumLibrary.Net.Firewall
 {
@@ -104,6 +105,89 @@ namespace TechnitiumLibrary.Net.Firewall
             }
 
             return false;
+        }
+
+        const int ProtocolTcp = 6;
+        const int ProtocolUdp = 17;
+        const int ProtocolAny = 256;
+
+        // Validates the arguments of a new rule before any COM object is touched, so a bad call fails instead of
+        // creating an allow-everything rule (an Allow rule with no application and no port constrains nothing).
+        internal static void ValidateNewRule(string? name, bool isAllow, string? applicationPath, int protocol, string? localPorts, string? remotePorts)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("A firewall rule name is required.", nameof(name));
+
+            if ((protocol != ProtocolAny) && ((protocol < 0) || (protocol > 255)))
+                throw new ArgumentOutOfRangeException(nameof(protocol), "The protocol is not valid for a firewall rule.");
+
+            bool hasApplication = !string.IsNullOrWhiteSpace(applicationPath);
+            bool hasLocalPorts = localPorts != null;
+            bool hasRemotePorts = remotePorts != null;
+
+            bool constrainsPorts = false;
+
+            if (hasLocalPorts)
+                constrainsPorts |= ValidatePortList(localPorts!, nameof(localPorts));
+
+            if (hasRemotePorts)
+                constrainsPorts |= ValidatePortList(remotePorts!, nameof(remotePorts));
+
+            if (hasLocalPorts || hasRemotePorts)
+            {
+                // Windows only accepts ports for TCP and UDP rules.
+                if ((protocol != ProtocolTcp) && (protocol != ProtocolUdp))
+                    throw new ArgumentException("Ports can be specified only for the TCP or UDP protocol.", nameof(protocol));
+            }
+
+            if (isAllow && !hasApplication && !constrainsPorts)
+                throw new ArgumentException("An allow rule requires an application path or at least one port.", nameof(applicationPath));
+        }
+
+        internal static void ValidatePort(int port, string paramName)
+        {
+            if ((port < 1) || (port > 65535))
+                throw new ArgumentOutOfRangeException(paramName, "The port must be between 1 and 65535.");
+        }
+
+        internal static void ValidateTransportProtocol(int protocol, string paramName)
+        {
+            if ((protocol != ProtocolTcp) && (protocol != ProtocolUdp))
+                throw new ArgumentException("The protocol must be TCP or UDP.", paramName);
+        }
+
+        // Returns true when the list names at least one specific port; a lone "*" is valid but constrains nothing.
+        static bool ValidatePortList(string ports, string paramName)
+        {
+            bool specific = false;
+
+            foreach (string part in ports.Split(','))
+            {
+                string token = part.Trim();
+
+                if (token == "*")
+                    continue;
+
+                int dash = token.IndexOf('-');
+                if (dash >= 0)
+                {
+                    if (!TryParsePort(token.Substring(0, dash), out int low) || !TryParsePort(token.Substring(dash + 1), out int high) || (low > high))
+                        throw new ArgumentException("Invalid port range: " + token, paramName);
+                }
+                else if (!TryParsePort(token, out _))
+                {
+                    throw new ArgumentException("Invalid port: " + token, paramName);
+                }
+
+                specific = true;
+            }
+
+            return specific;
+        }
+
+        static bool TryParsePort(string value, out int port)
+        {
+            return int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port) && (port >= 1) && (port <= 65535);
         }
 
         internal static string UniqueRuleName(string name)

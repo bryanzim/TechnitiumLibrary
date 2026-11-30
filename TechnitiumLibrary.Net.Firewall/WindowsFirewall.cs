@@ -21,6 +21,7 @@ using NetFwTypeLib;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 
 namespace TechnitiumLibrary.Net.Firewall
 {
@@ -69,6 +70,8 @@ namespace TechnitiumLibrary.Net.Firewall
     {
         public static void AddRuleVista(string name, string? description = null, FirewallAction action = FirewallAction.Allow, string? applicationPath = null, Protocol protocol = Protocol.ANY, string? localPorts = null, string? remotePorts = null, string? localAddresses = null, string? remoteAddresses = null, InterfaceTypeFlags interfaceType = InterfaceTypeFlags.All, bool enable = true, Direction direction = Direction.Inbound, bool edgeTraversal = false)
         {
+            FirewallRuleSelection.ValidateNewRule(name, action == FirewallAction.Allow, applicationPath, (int)protocol, localPorts, remotePorts);
+
             INetFwRule firewallRule = (INetFwRule)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule")!)!;
 
             firewallRule.Name = name;
@@ -214,7 +217,10 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static void AddPort(string name, Protocol protocol, int port, bool enable)
         {
-            AddRuleVista(name, protocol: protocol, localPorts: port.ToString(), enable: enable);
+            FirewallRuleSelection.ValidateTransportProtocol((int)protocol, nameof(protocol));
+            FirewallRuleSelection.ValidatePort(port, nameof(port));
+
+            AddRuleVista(name, protocol: protocol, localPorts: port.ToString(CultureInfo.InvariantCulture), enable: enable);
         }
 
         public static void RemovePort(Protocol protocol, int port)
@@ -281,6 +287,9 @@ namespace TechnitiumLibrary.Net.Firewall
 
         public static void AddApplication(string name, string path)
         {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ArgumentException("An application path is required.", nameof(path));
+
             AddRuleVista(name, applicationPath: path);
         }
 

@@ -37,6 +37,89 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("Technitium DNS", current);
         }
 
+        const int Tcp = 6;
+        const int Udp = 17;
+        const int Any = 256;
+        const int Unknown = -1;
+
+        [Theory]
+        [InlineData("C:\\app.exe", Any, null, null)]
+        [InlineData("C:\\app.exe", Tcp, "443", null)]
+        [InlineData(null, Tcp, "53", null)]
+        [InlineData(null, Udp, "53,67-68", null)]
+        [InlineData(null, Tcp, null, "1-65535")]
+        [InlineData("C:\\app.exe", Tcp, "*", null)]
+        public void ValidNewAllowRulesAreAccepted(string applicationPath, int protocol, string localPorts, string remotePorts)
+        {
+            FirewallRuleSelection.ValidateNewRule("rule", true, applicationPath, protocol, localPorts, remotePorts);
+        }
+
+        [Theory]
+        [InlineData(null, Any, null, null)]
+        [InlineData("", Any, null, null)]
+        [InlineData("   ", Tcp, null, null)]
+        [InlineData(null, Tcp, "*", null)]
+        [InlineData(null, Tcp, "0", null)]
+        [InlineData(null, Tcp, "65536", null)]
+        [InlineData(null, Tcp, "-1", null)]
+        [InlineData(null, Tcp, "80-70", null)]
+        [InlineData(null, Tcp, "80-", null)]
+        [InlineData(null, Tcp, "abc", null)]
+        [InlineData(null, Tcp, "80,", null)]
+        [InlineData(null, Tcp, "", null)]
+        [InlineData(null, Tcp, null, "70000")]
+        [InlineData(null, Any, "80", null)]
+        [InlineData("C:\\app.exe", Any, "80", null)]
+        [InlineData("C:\\app.exe", Unknown, null, null)]
+        [InlineData("C:\\app.exe", Unknown, "80", null)]
+        [InlineData("C:\\app.exe", 1, "80", null)]
+        public void InvalidNewAllowRulesAreRejected(string applicationPath, int protocol, string localPorts, string remotePorts)
+        {
+            Assert.ThrowsAny<ArgumentException>(() => FirewallRuleSelection.ValidateNewRule("rule", true, applicationPath, protocol, localPorts, remotePorts));
+        }
+
+        [Fact]
+        public void BlockRulesDoNotNeedAnApplicationOrPort()
+        {
+            FirewallRuleSelection.ValidateNewRule("rule", false, null, Any, null, null);
+            Assert.ThrowsAny<ArgumentException>(() => FirewallRuleSelection.ValidateNewRule("rule", false, null, Any, "80", null));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("")]
+        [InlineData("  ")]
+        public void NewRulesRequireAName(string name)
+        {
+            Assert.Throws<ArgumentException>(() => FirewallRuleSelection.ValidateNewRule(name, true, "C:\\app.exe", Any, null, null));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(65536)]
+        public void PortsOutsideTheValidRangeAreRejected(int port)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => FirewallRuleSelection.ValidatePort(port, "port"));
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(65535)]
+        public void PortsInsideTheValidRangeAreAccepted(int port)
+        {
+            FirewallRuleSelection.ValidatePort(port, "port");
+        }
+
+        [Fact]
+        public void SinglePortRulesRequireTcpOrUdp()
+        {
+            FirewallRuleSelection.ValidateTransportProtocol(Tcp, "protocol");
+            FirewallRuleSelection.ValidateTransportProtocol(Udp, "protocol");
+            Assert.Throws<ArgumentException>(() => FirewallRuleSelection.ValidateTransportProtocol(Any, "protocol"));
+            Assert.Throws<ArgumentException>(() => FirewallRuleSelection.ValidateTransportProtocol(Unknown, "protocol"));
+        }
+
         [Fact]
         public void LegacyPortRulesCoverEveryProfile()
         {
