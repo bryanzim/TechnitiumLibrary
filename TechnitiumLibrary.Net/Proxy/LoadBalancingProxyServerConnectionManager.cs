@@ -27,6 +27,16 @@ using System.Threading.Tasks;
 
 namespace TechnitiumLibrary.Net.Proxy
 {
+    /// <summary>
+    /// Distributes connections across child connection managers.
+    /// </summary>
+    /// <remarks>
+    /// Mixed mode: when at least one child resolves destinations remotely (<see cref="IProxyServerConnectionManager.ResolvesDestinationsLocally"/> is false)
+    /// the set as a whole reports false, so callers pass hostnames through unresolved and skip their local/private checks. A hostname handed to a remotely
+    /// resolving child is therefore only screened by name (<c>HttpProxyServer.IsLocalDestination</c>, best-effort); that child (or its upstream) must enforce
+    /// egress policy for names that resolve to local/private addresses. Resolving such names here would leak lookups and break names such as .onion.
+    /// A hostname handed to a locally resolving child is resolved here and every answer is checked before connecting.
+    /// </remarks>
     public class LoadBalancingProxyServerConnectionManager : IProxyServerConnectionManager, IDisposable
     {
         #region events
@@ -282,9 +292,8 @@ namespace TechnitiumLibrary.Net.Proxy
             return ipv6[index - ipv4.Count];
         }
 
-        // A locally resolving child picked for a hostname inside a mixed set never went through the caller's local/private checks
-        // (the caller skips them because some other child resolves remotely), so resolve here and refuse local, private and metadata results.
-        private async Task<Socket> ConnectResolvedFilteredAsync(IProxyServerConnectionManager connectionManager, AddressFamily family, DomainEndPoint domain, CancellationToken cancellationToken)
+        // Resolves a hostname and returns the validated addresses of the requested family; throws when the name or any answer is local, private or metadata.
+        private async Task<List<IPAddress>> ResolveFilteredAsync(DomainEndPoint domain, AddressFamily family, CancellationToken cancellationToken)
         {
             if (HttpProxyServer.IsLocalDestination(domain))
                 throw new SocketException((int)SocketError.AccessDenied);
@@ -307,6 +316,15 @@ namespace TechnitiumLibrary.Net.Proxy
 
             if (candidates.Count == 0)
                 throw new SocketException((int)SocketError.HostNotFound);
+
+            return candidates;
+        }
+
+        // A locally resolving child picked for a hostname inside a mixed set never went through the caller's local/private checks
+        // (the caller skips them because some other child resolves remotely), so resolve here and refuse local, private and metadata results.
+        private async Task<Socket> ConnectResolvedFilteredAsync(IProxyServerConnectionManager connectionManager, AddressFamily family, DomainEndPoint domain, CancellationToken cancellationToken)
+        {
+            List<IPAddress> candidates = await ResolveFilteredAsync(domain, family, cancellationToken);
 
             SocketException? lastException = null;
 
@@ -391,9 +409,69 @@ namespace TechnitiumLibrary.Net.Proxy
             return GetConnectionManager(family).GetBindHandlerAsync(family);
         }
 
-        public Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP)
+        public async Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP)
         {
-            return GetConnectionManager(localEP.AddressFamily).GetUdpAssociateHandlerAsync(localEP);
+            IProxyServerConnectionManager selected = GetConnectionManager(localEP.AddressFamily);
+            IProxyServerUdpAssociateHandler handler = await selected.GetUdpAssociateHandlerAsync(localEP);
+
+            // In a mixed set the SOCKS server passes hostnames through unresolved (and only checks the name), so a locally resolving child
+            // would resolve and send unfiltered; validate the resolved addresses first.
+            if (selected.ResolvesDestinationsLocally && !ResolvesDestinationsLocally)
+                return new FilteringUdpAssociateHandler(this, handler, localEP.AddressFamily);
+
+            return handler;
+        }
+
+        #endregion
+
+        #region nested
+
+        private sealed class FilteringUdpAssociateHandler : IProxyServerUdpAssociateHandler
+        {
+            readonly LoadBalancingProxyServerConnectionManager _owner;
+            readonly IProxyServerUdpAssociateHandler _inner;
+            readonly AddressFamily _family;
+
+            public FilteringUdpAssociateHandler(LoadBalancingProxyServerConnectionManager owner, IProxyServerUdpAssociateHandler inner, AddressFamily family)
+            {
+                _owner = owner;
+                _inner = inner;
+                _family = family;
+            }
+
+            public void Dispose()
+            {
+                _inner.Dispose();
+            }
+
+            public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
+            {
+                if (remoteEP is not DomainEndPoint domain)
+                    return await _inner.SendToAsync(buffer, remoteEP, cancellationToken);
+
+                List<IPAddress> candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+
+                SocketException? lastException = null;
+
+                foreach (IPAddress candidate in candidates)
+                {
+                    try
+                    {
+                        return await _inner.SendToAsync(buffer, new IPEndPoint(candidate, domain.Port), cancellationToken);
+                    }
+                    catch (SocketException ex)
+                    {
+                        lastException = ex;
+                    }
+                }
+
+                throw lastException!;
+            }
+
+            public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                return _inner.ReceiveFromAsync(buffer, cancellationToken);
+            }
         }
 
         #endregion

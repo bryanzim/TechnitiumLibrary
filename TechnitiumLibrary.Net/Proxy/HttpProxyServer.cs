@@ -418,13 +418,30 @@ namespace TechnitiumLibrary.Net.Proxy
             return allowed;
         }
 
-        // Local destinations are only refused when the connection manager is another proxy; a manager that resolves locally keeps the old self-check only.
+        /// <summary>
+        /// Local destinations are only refused when the connection manager is another proxy; a manager that resolves locally keeps the old self-check only.
+        /// </summary>
+        /// <remarks>
+        /// When this returns true the destination checks are name/literal based only (see <see cref="IsLocalDestination"/>): a hostname is passed to the
+        /// upstream unresolved, so a public-looking name that the upstream resolves to a loopback/private/metadata address is NOT detected here.
+        /// A remotely resolving upstream (SOCKS/HTTP proxy, Tor) must therefore enforce its own egress policy; resolving the name locally to check it
+        /// would leak the lookup and break names that only the upstream can resolve (e.g. .onion).
+        /// </remarks>
         internal static bool ShouldBlockLocalDestinations(IProxyServerConnectionManager connectionManager, bool allowLocalDestinations)
         {
             return !allowLocalDestinations && (connectionManager is not null) && !connectionManager.ResolvesDestinationsLocally;
         }
 
-        // True for loopback, private, link-local, CGNAT, multicast, unspecified and cloud-metadata literals, plus localhost-style and metadata host names.
+        /// <summary>
+        /// True for loopback, private, link-local, CGNAT, multicast, unspecified and cloud-metadata literals, plus localhost-style and metadata host names.
+        /// </summary>
+        /// <remarks>
+        /// This is a best-effort check on the literal address or the host NAME only; it never resolves anything. On paths where the name is handed to a
+        /// remotely resolving upstream (HTTP/SOCKS proxy, Tor, a mixed load balancer picking such a child) a name that is not on the denylist but resolves
+        /// to a local/private address at the upstream is not caught, so the upstream must enforce egress policy itself. Paths that resolve locally
+        /// (see <see cref="ResolveDestinationNotSelfAsync"/> and the filtered connect in <see cref="LoadBalancingProxyServerConnectionManager"/>) additionally
+        /// check the resolved addresses.
+        /// </remarks>
         internal static bool IsLocalDestination(EndPoint destination)
         {
             switch (destination)
