@@ -76,6 +76,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             long deadlineTicks = Environment.TickCount64 + DiscoverOverallTimeoutMilliseconds;
 
+            // Cancels the description fetches at the same deadline as the receive loop, so a slow device cannot extend Discover.
+            using CancellationTokenSource deadline = new CancellationTokenSource(DiscoverOverallTimeoutMilliseconds);
+            int ignoredReceiveErrors = 0;
+
             try
             {
                 socket.Bind(new IPEndPoint(localIP, 0));
@@ -148,7 +152,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 //find service URL
                                 XmlDocument desc;
 
-                                using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null))
+                                using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null, deadline.Token))
                                 {
                                     if (descResponse.StatusCode != 200)
                                         throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + descResponse.StatusDescription);
@@ -185,6 +189,11 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 }
                             }
                         }
+                        catch (SocketException ex) when (IsIgnorableReceiveError(ex.SocketErrorCode) && (++ignoredReceiveErrors <= MaxIgnoredReceiveErrors))
+                        {
+                            // An oversized datagram or an ICMP port-unreachable for the multicast send must not end discovery; keep reading.
+                            continue;
+                        }
                         catch (SocketException)
                         {
                             break;
@@ -215,6 +224,13 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
         #endregion
 
         #region private
+
+        internal const int MaxIgnoredReceiveErrors = 64;
+
+        internal static bool IsIgnorableReceiveError(SocketError error)
+        {
+            return (error == SocketError.MessageSize) || (error == SocketError.ConnectionReset);
+        }
 
         internal static string DescriptionOrEmpty(string value)
         {
@@ -935,10 +951,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
         {
-            CopyResponseBody(source, destination, maxLength, ResponseBodyTimeoutMilliseconds);
+            CopyResponseBody(source, destination, maxLength, ResponseBodyTimeoutMilliseconds, default);
         }
 
-        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength, int readTimeoutMilliseconds)
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength, int readTimeoutMilliseconds, CancellationToken cancellationToken = default)
         {
             if (maxLength < 1)
                 throw new ArgumentOutOfRangeException(nameof(maxLength));
@@ -947,7 +963,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
             // HttpClient response streams often report CanTimeout=false, so ReadTimeout is a no-op.
             // Enforce a deadline with ReadAsync + CancellationToken instead.
-            using (CancellationTokenSource timeout = CreateBodyReadTimeout(readTimeoutMilliseconds))
+            using (CancellationTokenSource timeout = CreateBodyReadTimeout(readTimeoutMilliseconds, cancellationToken))
             {
                 byte[] buffer = new byte[8192];
                 int total = 0;
@@ -971,12 +987,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             }
         }
 
-        internal static CancellationTokenSource CreateBodyReadTimeout(int readTimeoutMilliseconds)
+        internal static CancellationTokenSource CreateBodyReadTimeout(int readTimeoutMilliseconds, CancellationToken cancellationToken = default)
         {
-            if (readTimeoutMilliseconds < 1)
-                return new CancellationTokenSource();
+            CancellationTokenSource source = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource();
 
-            return new CancellationTokenSource(readTimeoutMilliseconds);
+            if (readTimeoutMilliseconds >= 1)
+                source.CancelAfter(readTimeoutMilliseconds);
+
+            return source;
         }
 
         internal static void ApplyReadTimeout(Stream stream, int readTimeoutMilliseconds)
@@ -992,7 +1010,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             { }
         }
 
-        static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction)
+        internal static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction, CancellationToken cancellationToken = default)
         {
             using (HttpRequestMessage request = new HttpRequestMessage(method, uri))
             {
@@ -1009,13 +1027,13 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 try
                 {
-                    using (HttpResponseMessage response = _httpClient.Send(request, HttpCompletionOption.ResponseHeadersRead))
+                    using (HttpResponseMessage response = _httpClient.Send(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
                     {
                         using (Stream stream = response.Content.ReadAsStream())
                         {
                             using (MemoryStream copy = new MemoryStream())
                             {
-                                CopyResponseBody(stream, copy, MaxResponseLength);
+                                CopyResponseBody(stream, copy, MaxResponseLength, ResponseBodyTimeoutMilliseconds, cancellationToken);
                                 return new UpnpResponse((int)response.StatusCode, response.ReasonPhrase ?? "", copy.ToArray());
                             }
                         }
@@ -1032,7 +1050,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             }
         }
 
-        sealed class UpnpResponse : IDisposable
+        internal sealed class UpnpResponse : IDisposable
         {
             readonly MemoryStream _body;
 
