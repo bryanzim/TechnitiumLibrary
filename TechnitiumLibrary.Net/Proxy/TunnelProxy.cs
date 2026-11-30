@@ -105,12 +105,14 @@ namespace TechnitiumLibrary.Net.Proxy
             GC.SuppressFinalize(this);
         }
 
-        bool _disposed = false;
+        volatile bool _disposed = false;
 
         protected virtual void Dispose(bool disposing)
         {
             if (_disposed)
                 return;
+
+            _disposed = true; //set first so a concurrent AdoptTunnelSocket either is seen by this disposal or sees the flag and disposes its own socket
 
             if (disposing)
             {
@@ -191,16 +193,62 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region private
 
+        // The tunnel listens on loopback, so only a local peer of the same address family can connect. Any local process, including one running as
+        // another user on a multi-user host, can still reach a loopback port: the first loopback peer to connect owns the tunnel (it is single-use
+        // and bounded by TUNNEL_WAIT_TIMEOUT), so callers must connect to TunnelEndPoint immediately after creating the tunnel.
+        internal static bool IsExpectedTunnelPeer(EndPoint? peer, AddressFamily tunnelFamily)
+        {
+            if (peer is not IPEndPoint ipPeer)
+                return false;
+
+            if (ipPeer.AddressFamily != tunnelFamily)
+                return false;
+
+            return IPAddress.IsLoopback(ipPeer.Address);
+        }
+
+        // Stores the accepted socket for disposal; when Dispose already ran, the socket would never be released, so it is disposed here.
+        internal bool AdoptTunnelSocket(Socket accepted)
+        {
+            _tunnelSocket = accepted;
+
+            if (_disposed)
+            {
+                try
+                {
+                    accepted.Dispose();
+                }
+                catch
+                { }
+
+                return false;
+            }
+
+            return true;
+        }
+
         private async Task AcceptTunnelConnectionAsync()
         {
             try
             {
-                _tunnelSocket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                Socket accepted = await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken1)
                 {
-                    return _tunnelListener.AcceptAsync(cancellationToken1).AsTask();
+                    while (true)
+                    {
+                        Socket candidate = await _tunnelListener.AcceptAsync(cancellationToken1);
+
+                        if (IsExpectedTunnelPeer(candidate.RemoteEndPoint, _tunnelListener.AddressFamily))
+                            return candidate;
+
+                        //not a loopback peer of the tunnel family: refuse it and keep waiting for the real client
+                        candidate.Dispose();
+                    }
                 }, TUNNEL_WAIT_TIMEOUT);
 
                 _tunnelListener.Dispose();
+
+                if (!AdoptTunnelSocket(accepted))
+                    return;
 
                 Stream remoteStream = new NetworkStream(_remoteSocket);
 
@@ -228,7 +276,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     remoteStream = sslStream;
                 }
 
-                Stream tunnelStream = new NetworkStream(_tunnelSocket);
+                Stream tunnelStream = new NetworkStream(accepted);
 
                 IdleWatchdog watchdog = new IdleWatchdog(_idleTimeout);
                 _idleWatchdog = watchdog;
