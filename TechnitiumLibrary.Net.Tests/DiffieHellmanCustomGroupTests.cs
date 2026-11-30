@@ -415,6 +415,17 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(DiffieHellmanPublicKey.TryChargePrimalityBudgetForTests());
         }
 
+        [Fact]
+        public void CheapCustomGroupPrimalityChecksAreRateLimited()
+        {
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+
+            for (int i = 0; i < DiffieHellmanPublicKey.MaxCheapCustomGroupPrimalityChecksPerSecond; i++)
+                Assert.True(DiffieHellmanPublicKey.TryChargeCheapPrimalityBudgetForTests());
+
+            Assert.False(DiffieHellmanPublicKey.TryChargeCheapPrimalityBudgetForTests());
+        }
+
         static BigInteger UnsignedOddModulus(int bits)
         {
             byte[] bigEndian = new byte[bits / 8];
