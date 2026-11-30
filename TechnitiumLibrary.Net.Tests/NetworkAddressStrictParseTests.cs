@@ -62,6 +62,32 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(NetworkAddress.TryParse(value, out _));
         }
 
+        [Theory]
+        [InlineData("::ffff:010.0.0.1")]
+        [InlineData("::ffff:010.0.0.1/128")]
+        [InlineData("::ffff:10.00.0.1/128")]
+        [InlineData("::ffff:10.0.0.0001/128")]
+        [InlineData("::ffff:10.0.0/104")]
+        [InlineData("[::1]")]
+        [InlineData("[::1]/128")]
+        [InlineData("::1]")]
+        [InlineData("fe80::1%5")]
+        [InlineData("fe80::1%5/64")]
+        [InlineData("fe80::1%eth0")]
+        public void MappedDottedLeadingZeroBracketsAndScopeAreRejected(string value)
+        {
+            Assert.False(NetworkAddress.TryParse(value, out _));
+            Assert.Throws<FormatException>(() => NetworkAddress.Parse(value));
+        }
+
+        [Fact]
+        public void MappedDottedTailWithoutLeadingZerosStillParses()
+        {
+            Assert.True(NetworkAddress.TryParse("::ffff:10.0.0.1", out NetworkAddress network));
+            Assert.Equal(IPAddress.Parse("10.0.0.1"), network.Address);
+            Assert.Equal(32, network.PrefixLength);
+        }
+
         [Fact]
         public void MappedIPv6PrefixAtLeast96StillMapsToIPv4()
         {

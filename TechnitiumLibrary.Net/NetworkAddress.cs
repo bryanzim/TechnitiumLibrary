@@ -101,6 +101,13 @@ namespace TechnitiumLibrary.Net
         {
             string[] parts = network.Split(_slashSeparator, 2);
 
+            // An ACL entry is a bare address: IPAddress.TryParse also accepts "[::1]" and a "%scope" suffix, neither of which belongs in a network.
+            if (parts[0].AsSpan().IndexOfAny('[', ']', '%') >= 0)
+            {
+                networkAddress = null;
+                return false;
+            }
+
             if (!IPAddress.TryParse(parts[0], out IPAddress? address))
             {
                 networkAddress = null;
@@ -137,6 +144,13 @@ namespace TechnitiumLibrary.Net
                     break;
 
                 case AddressFamily.InterNetworkV6:
+                    // A dotted tail (e.g. "::ffff:10.0.0.1") must follow the same strict dotted-quad rule as plain IPv4 (no leading zeros).
+                    if (parts[0].Contains('.') && !IsDottedQuadIPv4(parts[0].Substring(parts[0].LastIndexOf(':') + 1)))
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
+
                     if (!prefixSpecified)
                         prefixLength = 128;
                     else if (prefixLength > 128)
