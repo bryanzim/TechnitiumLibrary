@@ -23,7 +23,8 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void AnUnknownBooleanTokenIsRejected()
         {
-            Assert.Throws<FormatException>(() => InternetGatewayDevice.ParseBoolean("maybe"));
+            Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseBoolean("maybe"));
+            Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseBoolean(null));
         }
 
         [Fact]

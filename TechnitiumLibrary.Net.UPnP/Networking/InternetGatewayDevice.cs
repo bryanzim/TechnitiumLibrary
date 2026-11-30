@@ -311,6 +311,9 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         internal static bool ParseBoolean(string value)
         {
+            if (value == null)
+                throw new InternetGatewayDeviceException("UPnP boolean is missing.");
+
             switch (value.Trim().ToLowerInvariant())
             {
                 case "1":
@@ -324,7 +327,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     return false;
 
                 default:
-                    throw new FormatException("UPnP boolean is invalid: " + value);
+                    throw new InternetGatewayDeviceException("UPnP boolean is invalid: " + value);
             }
         }
 
@@ -577,32 +580,49 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         private UpnpResponse SOAPRequest(string SOAP, string functionName)
         {
-            Exception exPPP = null;
+            return SOAPRequestWithFallback(_controlUrlWanPPP, _controlUrlWanIP, SOAP, functionName, SOAPRequest);
+        }
 
-            if (_controlUrlWanPPP != null)
+        // UPnP error codes where the device gave a definitive answer about the requested entry; trying the other WAN service cannot improve on it.
+        internal static bool IsDefinitiveErrorCode(int errorCode)
+        {
+            return (errorCode == 713) || (errorCode == 714);
+        }
+
+        internal static UpnpResponse SOAPRequestWithFallback(Uri controlUrlWanPPP, Uri controlUrlWanIP, string SOAP, string functionName, Func<Uri, string, string, string, UpnpResponse> request)
+        {
+            InternetGatewayDeviceException exPPP = null;
+
+            if (controlUrlWanPPP != null)
             {
                 try
                 {
-                    return SOAPRequest(_controlUrlWanPPP, SOAP, functionName, "WANPPPConnection");
+                    return request(controlUrlWanPPP, SOAP, functionName, "WANPPPConnection");
                 }
                 catch (InternetGatewayDeviceException ex)
                 {
+                    if (IsDefinitiveErrorCode(ex.ErrorCode))
+                        throw; //do not fall through to the other service after a definitive answer
+
                     exPPP = ex;
                 }
             }
 
-            if (_controlUrlWanIP != null)
+            if (controlUrlWanIP != null)
             {
                 try
                 {
-                    return SOAPRequest(_controlUrlWanIP, SOAP.Replace("service:WANPPPConnection:1", "service:WANIPConnection:1"), functionName, "WANIPConnection");
+                    return request(controlUrlWanIP, SOAP.Replace("service:WANPPPConnection:1", "service:WANIPConnection:1"), functionName, "WANIPConnection");
                 }
                 catch (InternetGatewayDeviceException ex)
                 {
-                    if (exPPP != null)
-                        throw new InternetGatewayDeviceException("Server returned an error.", exPPP);
-                    else
-                        throw new InternetGatewayDeviceException("Server returned an error.", ex);
+                    // keep the device error code so callers can still react to it (e.g. 713/714)
+                    int errorCode = ex.ErrorCode;
+
+                    if ((errorCode == 0) && (exPPP != null))
+                        errorCode = exPPP.ErrorCode;
+
+                    throw new InternetGatewayDeviceException(errorCode, "Server returned an error.", exPPP ?? ex);
                 }
             }
 

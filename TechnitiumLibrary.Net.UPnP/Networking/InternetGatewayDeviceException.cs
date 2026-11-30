@@ -44,6 +44,12 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             _errorCode = errorCode;
         }
 
+        public InternetGatewayDeviceException(int errorCode, string message, Exception innerException)
+            : base(message, innerException)
+        {
+            _errorCode = errorCode;
+        }
+
         public InternetGatewayDeviceException(string message, Exception innerException)
             : base(message, innerException)
         { }
