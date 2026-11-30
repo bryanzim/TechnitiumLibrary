@@ -267,6 +267,12 @@ namespace TechnitiumLibrary.Net.Proxy
         // Reject destinations that would dial this listener and recurse until sockets are exhausted.
         internal static bool IsSelfDestination(EndPoint destination, IPEndPoint proxyLocalEP)
         {
+            return IsSelfDestination(destination, proxyLocalEP, IsLocalInterfaceAddress);
+        }
+
+        // isLocalAddress reports whether an address belongs to this host; it is only consulted when the listener is bound to Any/IPv6Any.
+        internal static bool IsSelfDestination(EndPoint destination, IPEndPoint proxyLocalEP, Func<IPAddress, bool> isLocalAddress)
+        {
             if ((destination is null) || (proxyLocalEP is null))
                 return false;
 
@@ -284,7 +290,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (!EndPointExtensions.TryParse(destination.ToString(), out EndPoint? parsed))
                     return false;
 
-                return IsSelfDestination(parsed, proxyLocalEP);
+                return IsSelfDestination(parsed, proxyLocalEP, isLocalAddress);
             }
 
             if (ip.Port != proxyLocalEP.Port)
@@ -296,16 +302,60 @@ namespace TechnitiumLibrary.Net.Proxy
             if (destAddress.Equals(localAddress))
                 return true;
 
-            // Listener bound to Any/IPv6Any accepts every local address on that port.
-            if (localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any))
-                return true;
+            bool listenerIsWildcard = localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any);
 
             // Connecting to 0.0.0.0/:: reaches the local stack on many platforms (loopback listener included).
             if (destAddress.Equals(IPAddress.Any) || destAddress.Equals(IPAddress.IPv6Any))
                 return true;
 
             if (IPAddress.IsLoopback(destAddress))
-                return IPAddress.IsLoopback(localAddress) || localAddress.Equals(IPAddress.Any) || localAddress.Equals(IPAddress.IPv6Any);
+                return IPAddress.IsLoopback(localAddress) || listenerIsWildcard;
+
+            // A listener bound to Any/IPv6Any accepts connections to every address that this host owns, so only those recurse.
+            // A remote host that merely uses the same port is a legitimate destination and must not be refused.
+            if (listenerIsWildcard)
+                return (isLocalAddress is not null) && isLocalAddress(destAddress);
+
+            return false;
+        }
+
+        // True when the address is assigned to one of this host's network interfaces (scope ids and IPv4-mapped forms are ignored).
+        internal static bool IsLocalInterfaceAddress(IPAddress address)
+        {
+            if (address is null)
+                return false;
+
+            address = NormalizeComparableAddress(address);
+
+            if (IPAddress.IsLoopback(address))
+                return true;
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in nic.GetIPProperties().UnicastAddresses)
+                    {
+                        IPAddress local = NormalizeComparableAddress(unicast.Address);
+
+                        if (local.AddressFamily == AddressFamily.InterNetworkV6)
+                            local = new IPAddress(local.GetAddressBytes()); //drop scope id
+
+                        IPAddress candidate = address;
+
+                        if (candidate.AddressFamily == AddressFamily.InterNetworkV6)
+                            candidate = new IPAddress(candidate.GetAddressBytes());
+
+                        if (local.Equals(candidate))
+                            return true;
+                    }
+                }
+            }
+            catch (System.Net.NetworkInformation.NetworkInformationException)
+            {
+                //interface list unavailable: fail closed so a wildcard listener never recurses through itself
+                return true;
+            }
 
             return false;
         }
@@ -313,10 +363,15 @@ namespace TechnitiumLibrary.Net.Proxy
         // Re-check after DNS: hostnames that resolve to this listener must not recurse.
         internal static bool IsSelfDestination(IPAddress resolvedAddress, int port, IPEndPoint proxyLocalEP)
         {
+            return IsSelfDestination(resolvedAddress, port, proxyLocalEP, IsLocalInterfaceAddress);
+        }
+
+        internal static bool IsSelfDestination(IPAddress resolvedAddress, int port, IPEndPoint proxyLocalEP, Func<IPAddress, bool> isLocalAddress)
+        {
             if ((resolvedAddress is null) || (proxyLocalEP is null))
                 return false;
 
-            return IsSelfDestination(new IPEndPoint(resolvedAddress, port), proxyLocalEP);
+            return IsSelfDestination(new IPEndPoint(resolvedAddress, port), proxyLocalEP, isLocalAddress);
         }
 
         // An upstream connection opened by an authenticating chained manager belongs to the user that opened it, so a keep-alive connection must not be reused for a different user.

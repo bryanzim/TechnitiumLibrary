@@ -23,7 +23,7 @@ namespace TechnitiumLibrary.Net.Tests
             IPEndPoint proxy = new IPEndPoint(IPAddress.Any, 8080);
 
             Assert.True(HttpProxyServer.IsSelfDestination(new IPEndPoint(IPAddress.Loopback, 8080), proxy));
-            Assert.True(HttpProxyServer.IsSelfDestination(new IPEndPoint(IPAddress.Parse("203.0.113.9"), 8080), proxy));
+            Assert.False(HttpProxyServer.IsSelfDestination(new IPEndPoint(IPAddress.Parse("203.0.113.9"), 8080), proxy)); //remote host on the same port is not this listener
             Assert.False(HttpProxyServer.IsSelfDestination(new IPEndPoint(IPAddress.Loopback, 9), proxy));
         }
 
