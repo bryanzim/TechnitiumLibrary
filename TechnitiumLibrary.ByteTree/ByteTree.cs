@@ -146,8 +146,7 @@ namespace TechnitiumLibrary.ByteTree
                 throw new ArgumentNullException(nameof(key));
 
             byte[] bKey = ConvertToByteKey(key);
-            if (!IsKeyWithinKeySpace(bKey, _keySpace))
-                throw new ArgumentException("Key contains a byte outside the tree key space.", nameof(key));
+            EnsureKeyWithinKeySpace(bKey, nameof(key));
 
             if (!_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _))
                 throw new ArgumentException("Key already exists.");
@@ -165,10 +164,16 @@ namespace TechnitiumLibrary.ByteTree
                 return false;
             }
 
-            if (!IsKeyWithinKeySpace(bKey, _keySpace))
+            if ((bKey.Length > MaxKeyLength) || !IsKeyWithinKeySpace(bKey, _keySpace))
                 return false;
 
             return _root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _);
+        }
+
+        private void EnsureKeyWithinKeySpace(byte[] bKey, string paramName)
+        {
+            if (!IsKeyWithinKeySpace(bKey, _keySpace))
+                throw new ArgumentException("Key contains a byte outside the tree key space.", paramName);
         }
 
         internal static bool IsKeyWithinKeySpace(byte[] key, int keySpace)
@@ -193,6 +198,7 @@ namespace TechnitiumLibrary.ByteTree
             while (true)
             {
                 byte[] bKey = ConvertToByteKey(key);
+                EnsureKeyWithinKeySpace(bKey, nameof(key));
 
                 if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, addValueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
                     return addedValue!.Value;
@@ -232,6 +238,7 @@ namespace TechnitiumLibrary.ByteTree
                 throw new ArgumentNullException(nameof(key));
 
             byte[] bKey = ConvertToByteKey(key);
+            EnsureKeyWithinKeySpace(bKey, nameof(key));
 
             if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, valueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
                 return addedValue!.Value;
