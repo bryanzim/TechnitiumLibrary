@@ -478,8 +478,9 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly LoadBalancingProxyServerConnectionManager _owner;
             readonly IProxyServerUdpAssociateHandler _inner;
             readonly AddressFamily _family;
-            readonly Dictionary<string, List<IPAddress>> _resolvedDestinations = new Dictionary<string, List<IPAddress>>(StringComparer.OrdinalIgnoreCase);
-            const int MaxCachedDestinations = 64;
+            readonly Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates)>>(StringComparer.OrdinalIgnoreCase);
+            readonly LinkedList<(string Key, List<IPAddress>? Candidates)> _resolvedOrder = new LinkedList<(string Key, List<IPAddress>? Candidates)>();
+            const int MaxCachedDestinations = 256;
 
             public FilteringUdpAssociateHandler(LoadBalancingProxyServerConnectionManager owner, IProxyServerUdpAssociateHandler inner, AddressFamily family)
             {
@@ -530,22 +531,47 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 lock (_resolvedDestinations)
                 {
-                    if (_resolvedDestinations.TryGetValue(key, out List<IPAddress>? cached))
-                        return cached;
+                    if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, List<IPAddress>? Candidates)>? node))
+                    {
+                        _resolvedOrder.Remove(node);
+                        _resolvedOrder.AddFirst(node);
+                        if (node.Value.Candidates is null)
+                            throw new SocketException((int)SocketError.AccessDenied);
+
+                        return node.Value.Candidates;
+                    }
                 }
 
-                List<IPAddress> candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+                List<IPAddress> candidates;
+                try
+                {
+                    candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+                }
+                catch (SocketException)
+                {
+                    CacheFilteredDestination(key, null);
+                    throw;
+                }
 
+                CacheFilteredDestination(key, candidates);
+                return candidates;
+            }
+
+            void CacheFilteredDestination(string key, List<IPAddress>? candidates)
+            {
                 lock (_resolvedDestinations)
                 {
-                    if (_resolvedDestinations.TryGetValue(key, out List<IPAddress>? cached))
-                        return cached;
+                    if (_resolvedDestinations.ContainsKey(key))
+                        return;
 
-                    if (_resolvedDestinations.Count >= MaxCachedDestinations)
-                        _resolvedDestinations.Clear();
+                    while (_resolvedDestinations.Count >= MaxCachedDestinations)
+                    {
+                        LinkedListNode<(string Key, List<IPAddress>? Candidates)> last = _resolvedOrder.Last!;
+                        _resolvedOrder.RemoveLast();
+                        _resolvedDestinations.Remove(last.Value.Key);
+                    }
 
-                    _resolvedDestinations[key] = candidates;
-                    return candidates;
+                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, candidates));
                 }
             }
 

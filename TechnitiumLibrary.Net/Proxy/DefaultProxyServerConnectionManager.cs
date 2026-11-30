@@ -345,8 +345,9 @@ namespace TechnitiumLibrary.Net.Proxy
             #region variables
 
             readonly Socket _socket;
-            readonly Dictionary<string, EndPoint> _resolvedDestinations = new Dictionary<string, EndPoint>(StringComparer.OrdinalIgnoreCase);
-            const int MaxCachedDestinations = 64;
+            readonly Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint)>>(StringComparer.OrdinalIgnoreCase);
+            readonly LinkedList<(string Key, EndPoint? Endpoint)> _resolvedOrder = new LinkedList<(string Key, EndPoint? Endpoint)>();
+            const int MaxCachedDestinations = 256;
 
             #endregion
 
@@ -402,31 +403,62 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (remoteEP is DomainEndPoint domain)
                 {
                     string key = domain.Address + "#" + domain.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    EndPoint? cached;
+                    EndPoint? cached = null;
+                    bool hit = false;
 
                     lock (_resolvedDestinations)
                     {
-                        if (_resolvedDestinations.TryGetValue(key, out cached))
-                            remoteEP = cached;
-                        else
-                            cached = null;
+                        if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, EndPoint? Endpoint)>? node))
+                        {
+                            hit = true;
+                            cached = node.Value.Endpoint;
+                            _resolvedOrder.Remove(node);
+                            _resolvedOrder.AddFirst(node);
+                        }
                     }
 
-                    if (cached is null)
+                    if (hit)
                     {
-                        remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
+                        if (cached is null)
+                            throw new SocketException((int)SocketError.HostNotFound);
 
-                        lock (_resolvedDestinations)
+                        remoteEP = cached;
+                    }
+                    else
+                    {
+                        try
                         {
-                            if (_resolvedDestinations.Count >= MaxCachedDestinations)
-                                _resolvedDestinations.Clear();
-
-                            _resolvedDestinations[key] = remoteEP;
+                            remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
                         }
+                        catch
+                        {
+                            CacheResolvedDestination(key, null);
+                            throw;
+                        }
+
+                        CacheResolvedDestination(key, remoteEP);
                     }
                 }
 
                 return await _socket.SendToAsync(buffer, SocketFlags.None, remoteEP, cancellationToken);
+            }
+
+            void CacheResolvedDestination(string key, EndPoint? endpoint)
+            {
+                lock (_resolvedDestinations)
+                {
+                    if (_resolvedDestinations.ContainsKey(key))
+                        return;
+
+                    while (_resolvedDestinations.Count >= MaxCachedDestinations)
+                    {
+                        LinkedListNode<(string Key, EndPoint? Endpoint)> last = _resolvedOrder.Last!;
+                        _resolvedOrder.RemoveLast();
+                        _resolvedDestinations.Remove(last.Value.Key);
+                    }
+
+                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, endpoint));
+                }
             }
 
             public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
