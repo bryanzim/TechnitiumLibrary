@@ -181,6 +181,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         internal const int AcceptLoopBackoffMilliseconds = 50;
         internal const int MaxUdpAllowedRemotes = 256;
+        internal const int NegativeUdpResolveTtlMs = 30000;
 
         internal static bool ShouldContinueAcceptLoop(Exception ex, bool disposed)
         {
@@ -190,13 +191,13 @@ namespace TechnitiumLibrary.Net.Proxy
             return ex is SocketException;
         }
 
-        internal static void RememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination)
+        internal static void RememberUdpDestination(ConcurrentDictionary<string, long> allowedRemotes, EndPoint destination)
         {
             TryRememberUdpDestination(allowedRemotes, destination);
         }
 
         // Returns true when the destination is in the allow-list afterwards (newly recorded or already known); false when the cap rejected it.
-        static bool TryRememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination)
+        static bool TryRememberUdpDestination(ConcurrentDictionary<string, long> allowedRemotes, EndPoint destination)
         {
             if ((allowedRemotes is null) || (destination is null))
                 return false;
@@ -211,12 +212,13 @@ namespace TechnitiumLibrary.Net.Proxy
             if (allowedRemotes.Count >= MaxUdpAllowedRemotes)
                 return false;
 
+            // Positive allow entries do not expire (ExpiresTick = 0).
             allowedRemotes[key] = 0;
             return true;
         }
 
         // Returns false when the destination must not be forwarded (local/blocked). True means recorded or already known.
-        internal static async Task<bool> RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false, Func<string, CancellationToken, Task<IPAddress[]>>? resolver = null)
+        internal static async Task<bool> RememberUdpDestinationAsync(ConcurrentDictionary<string, long> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false, Func<string, CancellationToken, Task<IPAddress[]>>? resolver = null)
         {
             if ((allowedRemotes is null) || (destination is null))
                 return false;
@@ -230,9 +232,9 @@ namespace TechnitiumLibrary.Net.Proxy
             if (key is null)
                 return false;
 
-            // Negative entries (DNS failure / all-local answers) are stored as "!domain:port" so later datagrams skip the lookup and stay blocked.
+            // Negative entries (DNS failure / all-local answers) are stored as "!domain:port" with a short TTL so transient failures can recover.
             string negativeKey = "!" + key;
-            if (allowedRemotes.ContainsKey(negativeKey))
+            if (IsActiveNegativeUdpEntry(allowedRemotes, negativeKey))
                 return false;
 
             if (allowedRemotes.ContainsKey(key))
@@ -251,9 +253,13 @@ namespace TechnitiumLibrary.Net.Proxy
                 {
                     addresses = await (resolver is null ? System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken) : resolver(domain.Address, cancellationToken)).ConfigureAwait(false);
                 }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
                 catch
                 {
-                    TryRememberUdpDestination(allowedRemotes, negativeKey);
+                    TryRememberNegativeUdpDestination(allowedRemotes, negativeKey);
                     return false;
                 }
 
@@ -271,7 +277,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (remembered == 0)
                 {
                     // Do not record the bare domain key when nothing was allow-listed; that would make later datagrams skip the filter.
-                    TryRememberUdpDestination(allowedRemotes, negativeKey);
+                    TryRememberNegativeUdpDestination(allowedRemotes, negativeKey);
                     return false;
                 }
 
@@ -283,7 +289,39 @@ namespace TechnitiumLibrary.Net.Proxy
             return TryRememberUdpDestination(allowedRemotes, destination);
         }
 
-        static bool TryRememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, string key)
+        static bool IsActiveNegativeUdpEntry(ConcurrentDictionary<string, long> allowedRemotes, string negativeKey)
+        {
+            if (!allowedRemotes.TryGetValue(negativeKey, out long expiresTick))
+                return false;
+
+            if ((expiresTick > 0) && (Environment.TickCount64 >= expiresTick))
+            {
+                allowedRemotes.TryRemove(negativeKey, out _);
+                return false;
+            }
+
+            return true;
+        }
+
+        static bool TryRememberNegativeUdpDestination(ConcurrentDictionary<string, long> allowedRemotes, string negativeKey)
+        {
+            if ((allowedRemotes is null) || (negativeKey is null))
+                return false;
+
+            if (allowedRemotes.ContainsKey(negativeKey))
+            {
+                allowedRemotes[negativeKey] = Environment.TickCount64 + NegativeUdpResolveTtlMs;
+                return true;
+            }
+
+            if (allowedRemotes.Count >= MaxUdpAllowedRemotes)
+                return false;
+
+            allowedRemotes[negativeKey] = Environment.TickCount64 + NegativeUdpResolveTtlMs;
+            return true;
+        }
+
+        static bool TryRememberUdpDestination(ConcurrentDictionary<string, long> allowedRemotes, string key)
         {
             if ((allowedRemotes is null) || (key is null))
                 return false;
@@ -298,7 +336,7 @@ namespace TechnitiumLibrary.Net.Proxy
             return true;
         }
 
-        internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
+        internal static bool IsAllowedUdpSource(ConcurrentDictionary<string, long> allowedRemotes, EndPoint source)
         {
             if ((allowedRemotes is null) || (source is null))
                 return false;
@@ -313,7 +351,7 @@ namespace TechnitiumLibrary.Net.Proxy
         // When names are resolved by the chained proxy the allow-list only holds the "domain:port" key, so a reply from the resolved IP can never match it.
         // The first reply IP seen for a recorded domain port is pinned, and every later reply for that port must come from the same IP:port, so a
         // different host (or a spoofed source) cannot answer on that port. Without a recorded domain on the port nothing is accepted.
-        internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source, System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies)
+        internal static bool IsAllowedUdpSource(ConcurrentDictionary<string, long> allowedRemotes, EndPoint source, ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies)
         {
             if (IsAllowedUdpSource(allowedRemotes, source))
                 return true;
@@ -330,12 +368,15 @@ namespace TechnitiumLibrary.Net.Proxy
             return pinned.Address.Equals(address);
         }
 
-        static bool HasDomainKeyForPort(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, int port)
+        static bool HasDomainKeyForPort(ConcurrentDictionary<string, long> allowedRemotes, int port)
         {
             string suffix = ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             foreach (string key in allowedRemotes.Keys)
             {
+                if (key.StartsWith('!'))
+                    continue;
+
                 if (key.EndsWith(suffix, StringComparison.Ordinal) && !IsIpPeerKey(key))
                     return true;
             }
@@ -676,7 +717,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             // When allowedRemotes is set, client→remote traffic records destinations and remote→client
             // traffic is dropped unless the source was previously recorded (or matches by port for domains).
-            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null, System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies = null)
+            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, ConcurrentDictionary<string, long>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null, ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies = null)
             {
                 try
                 {
@@ -853,22 +894,17 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
-                                    EndPoint connectEP;
+                                    Socket connectedSocket;
                                     try
                                     {
                                         // Use the listener endpoint (not the accepted socket address) so Any/:: listeners still reject loopback self-connects.
-                                        connectEP = await HttpProxyServer.ResolveDestinationNotSelfAsync(request.DestinationEndPoint, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
+                                        // Connect tries every non-self A/AAAA when the manager resolves locally.
+                                        (connectedSocket, _) = await HttpProxyServer.ConnectDestinationNotSelfAsync(request.DestinationEndPoint, _proxyLocalEP, _connectionManager, username, _blockLocalDestinations);
                                     }
                                     catch (HttpProxyServerException)
                                     {
                                         throw new SocksProxyException("CONNECT destination is not allowed.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
                                     }
-
-                                    Socket connectedSocket;
-                                    if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                                        connectedSocket = await extendedConnectionManager.ConnectAsync(connectEP, username);
-                                    else
-                                        connectedSocket = await _connectionManager.ConnectAsync(connectEP);
 
                                     AssignRemoteSocket(connectedSocket);
 
@@ -1046,7 +1082,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                     using (IProxyServerUdpAssociateHandler udpLocalHandler = new SocksProxyUdpAssociateHandler(_localSocket, _udpRelaySocket, new IPEndPoint(clientRemote.Address, destinationPort)))
                                     {
-                                        var allowedRemotes = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+                                        var allowedRemotes = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
                                         // One idle timer covers both directions: the session ends when no datagram is forwarded either way for the idle period.
                                         using (IdleWatchdog idleWatchdog = new IdleWatchdog(_udpAssociateIdleTimeout))
