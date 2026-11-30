@@ -43,12 +43,17 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         protected const int IP_BIND_ADDRESS_NO_PORT = 24;
 
         readonly static Timer _maintenanceTimer;
+        static readonly object _poolLock = new object();
         const int MAINTENANCE_TIMER_INITIAL_INTERVAL = CONNECTION_EXPIRY;
         const int MAINTENANCE_TIMER_PERIODIC_INTERVAL = CONNECTION_EXPIRY;
         const int CONNECTION_EXPIRY = 15 * 60 * 1000;
 
         protected readonly NameServerAddress _server;
         protected readonly NetProxy? _proxy;
+
+        const int RETIRED = int.MinValue;
+        int _activeQueries; //number of queries in flight; RETIRED once the pool has claimed the connection for disposal
+        long _lastQueriedTicks = DateTime.UtcNow.Ticks;
 
         static IReadOnlyList<NetworkAddress>? _ipv4SourceAddresses;
         static IReadOnlyList<NetworkAddress>? _ipv6SourceAddresses;
@@ -72,86 +77,15 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 {
                     DateTime expiryTime = DateTime.UtcNow.AddMilliseconds(CONNECTION_EXPIRY * -1);
 
-                    //cleanup unused tcp connections
-                    foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, TcpClientConnection>> existingTcpConnection in _existingTcpConnections)
-                    {
-                        foreach (KeyValuePair<NetProxy, TcpClientConnection> connection in existingTcpConnection.Value)
-                        {
-                            if (connection.Value.LastQueried < expiryTime)
-                            {
-                                if (existingTcpConnection.Value.TryRemove(connection.Key, out TcpClientConnection? removedConnection))
-                                {
-                                    removedConnection.Pooled = false;
-                                    removedConnection.Dispose();
-                                }
-                            }
-                        }
-
-                        if (existingTcpConnection.Value.IsEmpty)
-                            _existingTcpConnections.TryRemove(existingTcpConnection.Key, out _);
-                    }
-
-                    //cleanup unused tls connections
-                    foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, TlsClientConnection>> existingTlsConnection in _existingTlsConnections)
-                    {
-                        foreach (KeyValuePair<NetProxy, TlsClientConnection> connection in existingTlsConnection.Value)
-                        {
-                            if (connection.Value.LastQueried < expiryTime)
-                            {
-                                if (existingTlsConnection.Value.TryRemove(connection.Key, out TlsClientConnection? removedConnection))
-                                {
-                                    removedConnection.Pooled = false;
-                                    removedConnection.Dispose();
-                                }
-                            }
-                        }
-
-                        if (existingTlsConnection.Value.IsEmpty)
-                            _existingTlsConnections.TryRemove(existingTlsConnection.Key, out _);
-                    }
-
-                    //cleanup unused https connections
-                    foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, HttpsClientConnection>> existingHttpsConnection in _existingHttpsConnections)
-                    {
-                        foreach (KeyValuePair<NetProxy, HttpsClientConnection> connection in existingHttpsConnection.Value)
-                        {
-                            if (connection.Value.LastQueried < expiryTime)
-                            {
-                                if (existingHttpsConnection.Value.TryRemove(connection.Key, out HttpsClientConnection? removedConnection))
-                                {
-                                    removedConnection.Pooled = false;
-                                    removedConnection.Dispose();
-                                }
-                            }
-                        }
-
-                        if (existingHttpsConnection.Value.IsEmpty)
-                            _existingHttpsConnections.TryRemove(existingHttpsConnection.Key, out _);
-                    }
-
-                    //cleanup unused quic connections
-                    foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, QuicClientConnection>> existingQuicConnection in _existingQuicConnections)
-                    {
-                        foreach (KeyValuePair<NetProxy, QuicClientConnection> connection in existingQuicConnection.Value)
-                        {
-                            if (connection.Value.LastQueried < expiryTime)
-                            {
-                                if (existingQuicConnection.Value.TryRemove(connection.Key, out QuicClientConnection? removedConnection))
-                                {
-                                    removedConnection.Pooled = false;
-                                    await removedConnection.DisposeAsync();
-                                }
-                            }
-                        }
-
-                        if (existingQuicConnection.Value.IsEmpty)
-                            _existingQuicConnections.TryRemove(existingQuicConnection.Key, out _);
-                    }
+                    //cleanup unused connections; connections with queries in flight are never expired
+                    await DisposeConnectionsAsync(RemoveExpiredConnections(_existingTcpConnections, expiryTime));
+                    await DisposeConnectionsAsync(RemoveExpiredConnections(_existingTlsConnections, expiryTime));
+                    await DisposeConnectionsAsync(RemoveExpiredConnections(_existingHttpsConnections, expiryTime));
+                    await DisposeConnectionsAsync(RemoveExpiredConnections(_existingQuicConnections, expiryTime));
                 }
                 catch
                 { }
             });
-
             _maintenanceTimer.Change(MAINTENANCE_TIMER_INITIAL_INTERVAL, MAINTENANCE_TIMER_PERIODIC_INTERVAL);
         }
 
@@ -202,6 +136,67 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region static
 
+        // Looks up or creates the pooled connection. The lookup, the creation and the activity refresh happen under the pool lock so that
+        // the maintenance cleanup (which takes the same lock) can neither expire the connection that is being handed out nor remove the
+        // per name server dictionary that the connection is being added to.
+        internal static T GetPooledConnection<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, NameServerAddress server, NetProxy? proxy, Func<T> create) where T : DnsClientConnection
+        {
+            NetProxy proxyKey = proxy ?? NetProxy.NONE;
+
+            lock (_poolLock)
+            {
+                ConcurrentDictionary<NetProxy, T> connections = pool.GetOrAdd(server, delegate (NameServerAddress nameServer)
+                {
+                    return new ConcurrentDictionary<NetProxy, T>();
+                });
+
+                if (!connections.TryGetValue(proxyKey, out T? connection))
+                {
+                    connection = create();
+                    connection.Pooled = true;
+                    connections[proxyKey] = connection;
+                }
+
+                connection.MarkActive();
+                return connection;
+            }
+        }
+
+        // Removes connections that are idle past the expiry time and have no query in flight. The empty check and the removal of the per name
+        // server dictionary happen under the same lock that GetPooledConnection uses. The removed connections must be disposed by the caller.
+        internal static List<T> RemoveExpiredConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, DateTime expiryTime) where T : DnsClientConnection
+        {
+            List<T> removed = new List<T>();
+
+            lock (_poolLock)
+            {
+                foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+                {
+                    foreach (KeyValuePair<NetProxy, T> connection in existing.Value)
+                    {
+                        if ((connection.Value.LastQueried < expiryTime) && connection.Value.TryRetire())
+                        {
+                            if (existing.Value.TryRemove(connection.Key, out T? removedConnection))
+                                removed.Add(removedConnection);
+                        }
+                    }
+
+                    if (existing.Value.IsEmpty)
+                        pool.TryRemove(existing.Key, out _);
+                }
+            }
+
+            return removed;
+        }
+
+        private static async Task DisposeConnectionsAsync<T>(List<T> connections) where T : DnsClientConnection
+        {
+            foreach (T connection in connections)
+            {
+                connection.Pooled = false;
+                await connection.DisposeAsync();
+            }
+        }
         public static DnsClientConnection GetConnection(NameServerAddress server, NetProxy? proxy)
         {
             switch (server.Protocol)
@@ -210,85 +205,16 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     return new UdpClientConnection(server, proxy);
 
                 case DnsTransportProtocol.Tcp:
-                    {
-                        ConcurrentDictionary<NetProxy, TcpClientConnection> existingTcpConnection = _existingTcpConnections.GetOrAdd(server, delegate (NameServerAddress nameServer)
-                        {
-                            return new ConcurrentDictionary<NetProxy, TcpClientConnection>();
-                        });
-
-                        NetProxy? proxyKey = proxy;
-
-                        if (proxyKey is null)
-                            proxyKey = NetProxy.NONE;
-
-                        return existingTcpConnection.GetOrAdd(proxyKey, delegate (NetProxy netProxyKey)
-                        {
-                            TcpClientConnection connection = new TcpClientConnection(server, proxy);
-                            connection.Pooled = true;
-                            return connection;
-                        });
-                    }
+                    return GetPooledConnection(_existingTcpConnections, server, proxy, delegate () { return new TcpClientConnection(server, proxy); });
 
                 case DnsTransportProtocol.Tls:
-                    {
-                        ConcurrentDictionary<NetProxy, TlsClientConnection> existingTlsConnection = _existingTlsConnections.GetOrAdd(server, delegate (NameServerAddress nameServer)
-                        {
-                            return new ConcurrentDictionary<NetProxy, TlsClientConnection>();
-                        });
-
-                        NetProxy? proxyKey = proxy;
-
-                        if (proxyKey is null)
-                            proxyKey = NetProxy.NONE;
-
-                        return existingTlsConnection.GetOrAdd(proxyKey, delegate (NetProxy netProxyKey)
-                        {
-                            TlsClientConnection connection = new TlsClientConnection(server, proxy);
-                            connection.Pooled = true;
-                            return connection;
-                        });
-                    }
+                    return GetPooledConnection(_existingTlsConnections, server, proxy, delegate () { return new TlsClientConnection(server, proxy); });
 
                 case DnsTransportProtocol.Https:
-                    {
-                        ConcurrentDictionary<NetProxy, HttpsClientConnection> existingHttpsConnection = _existingHttpsConnections.GetOrAdd(server, delegate (NameServerAddress nameServer)
-                        {
-                            return new ConcurrentDictionary<NetProxy, HttpsClientConnection>();
-                        });
-
-                        NetProxy? proxyKey = proxy;
-
-                        if (proxyKey is null)
-                            proxyKey = NetProxy.NONE;
-
-                        return existingHttpsConnection.GetOrAdd(proxyKey, delegate (NetProxy netProxyKey)
-                        {
-                            HttpsClientConnection connection = new HttpsClientConnection(server, proxy);
-                            connection.Pooled = true;
-                            return connection;
-                        });
-                    }
+                    return GetPooledConnection(_existingHttpsConnections, server, proxy, delegate () { return new HttpsClientConnection(server, proxy); });
 
                 case DnsTransportProtocol.Quic:
-                    {
-                        ConcurrentDictionary<NetProxy, QuicClientConnection> existingQuicConnection = _existingQuicConnections.GetOrAdd(server, delegate (NameServerAddress nameServer)
-                        {
-                            return new ConcurrentDictionary<NetProxy, QuicClientConnection>();
-                        });
-
-                        NetProxy? proxyKey = proxy;
-
-                        if (proxyKey is null)
-                            proxyKey = NetProxy.NONE;
-
-                        return existingQuicConnection.GetOrAdd(proxyKey, delegate (NetProxy netProxyKey)
-                        {
-                            QuicClientConnection connection = new QuicClientConnection(server, proxy);
-                            connection.Pooled = true;
-                            return connection;
-                        });
-                    }
-
+                    return GetPooledConnection(_existingQuicConnections, server, proxy, delegate () { return new QuicClientConnection(server, proxy); });
                 default:
                     throw new NotSupportedException("DnsClient protocol not supported: " + server.Protocol.ToString());
             }
@@ -462,6 +388,40 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         public abstract Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken);
 
+        // Runs a query on a pooled connection while keeping it from being expired by the pool maintenance: the connection counts as busy
+        // while the query is in flight and its last queried time is refreshed when the query completes.
+        protected async Task<DnsDatagram> TrackQueryAsync(Func<Task<DnsDatagram>> query)
+        {
+            if (Interlocked.Increment(ref _activeQueries) < 0)
+            {
+                Interlocked.Decrement(ref _activeQueries);
+                throw new ObjectDisposedException(GetType().Name);
+            }
+
+            MarkActive();
+
+            try
+            {
+                return await query();
+            }
+            finally
+            {
+                MarkActive();
+                Interlocked.Decrement(ref _activeQueries);
+            }
+        }
+
+        internal void MarkActive()
+        {
+            Interlocked.Exchange(ref _lastQueriedTicks, DateTime.UtcNow.Ticks);
+        }
+
+        // Claims an idle connection for disposal. Fails when a query is in flight, and once it succeeds no new query can start on the connection.
+        internal bool TryRetire()
+        {
+            return Interlocked.CompareExchange(ref _activeQueries, RETIRED, 0) == 0;
+        }
+
         #endregion
 
         #region properties
@@ -469,6 +429,19 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         public NameServerAddress Server
         { get { return _server; } }
 
+        internal DateTime LastQueried
+        { get { return new DateTime(Interlocked.Read(ref _lastQueriedTicks), DateTimeKind.Utc); } }
+
+        internal int ActiveQueries
+        {
+            get
+            {
+                int active = Volatile.Read(ref _activeQueries);
+                return active < 0 ? 0 : active;
+            }
+        }
+
+        internal bool Pooled { get; set; }
         public NetProxy? NetProxy
         { get { return _proxy; } }
 

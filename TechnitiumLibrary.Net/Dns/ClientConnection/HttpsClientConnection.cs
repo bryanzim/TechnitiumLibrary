@@ -41,9 +41,6 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         readonly HttpClient _httpClient;
         UdpTunnelProxy? _udpTunnelProxy;
 
-        bool _pooled;
-        DateTime _lastQueried;
-
         #endregion
 
         #region constructor
@@ -106,7 +103,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && !_pooled)
+            if (disposing && !Pooled)
             {
                 _httpClient?.Dispose();
                 _udpTunnelProxy?.Dispose();
@@ -115,7 +112,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override ValueTask DisposeAsyncCore()
         {
-            if (!_pooled)
+            if (!Pooled)
             {
                 _httpClient?.Dispose();
                 _udpTunnelProxy?.Dispose();
@@ -316,10 +313,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region public
 
-        public override async Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        public override Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
         {
-            _lastQueried = DateTime.UtcNow;
+            return TrackQueryAsync(delegate () { return QueryCoreAsync(request, timeout, retries, cancellationToken); });
+        }
 
+        private async Task<DnsDatagram> QueryCoreAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        {
             //serialize request
             byte[] requestBuffer;
 
@@ -438,15 +438,6 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         #endregion
 
         #region properties
-
-        internal DateTime LastQueried
-        { get { return _lastQueried; } }
-
-        internal bool Pooled
-        {
-            get { return _pooled; }
-            set { _pooled = value; }
-        }
 
         #endregion
     }
