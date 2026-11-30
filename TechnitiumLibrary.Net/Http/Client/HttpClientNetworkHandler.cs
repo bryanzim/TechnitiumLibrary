@@ -45,6 +45,13 @@ namespace TechnitiumLibrary.Net.Http.Client
     //The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance (RFC 7671)
     //https://datatracker.ietf.org/doc/rfc7671/
 
+    /// <remarks>
+    /// Redirects: the inner <see cref="SocketsHttpHandler"/> keeps its default <c>AllowAutoRedirect = true</c>, and every redirect target is
+    /// resolved and dialed by this handler with no destination filtering. When the request URL comes from an untrusted source, set
+    /// <c>InnerHandler.AllowAutoRedirect = false</c> and validate each Location yourself (for example against a private/local address policy),
+    /// otherwise a public server can redirect the request to an internal address. The default is left unchanged because existing callers
+    /// (downloads, update checks) depend on following redirects.
+    /// </remarks>
     public sealed class HttpClientNetworkHandler : DelegatingHandler
     {
         #region variables
@@ -55,8 +62,12 @@ namespace TechnitiumLibrary.Net.Http.Client
 
         readonly SocketsHttpHandler _innerHandler;
 
+        // Guards the settings below and the lazily created default DnsClient, which is built from NetworkType and Proxy.
+        readonly object _stateLock = new object();
+
         HttpClientNetworkType _networkType = HttpClientNetworkType.Default;
-        IDnsClient? _dnsClient;
+        IDnsClient? _dnsClient; //caller supplied
+        DnsClient? _defaultDnsClient; //created on demand; dropped whenever NetworkType, Proxy, or DnsClient changes
         NetProxy? _proxy;
         bool _enableDANE;
 
@@ -177,6 +188,9 @@ namespace TechnitiumLibrary.Net.Http.Client
             if (_innerHandler.UseProxy && (_innerHandler.Proxy is not null))
                 throw new NotSupportedException("Proxy is not supported at SocketsHttpHandler level.");
 
+            NetProxy? proxy = Proxy;
+            bool enableDane = EnableDANE;
+
             DnsResolutionResult dnsResult = await ResolveAddressesAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, cancellationToken);
             IDisposable disposeOnFailure = null;
 
@@ -184,7 +198,7 @@ namespace TechnitiumLibrary.Net.Http.Client
             {
                 Socket socket;
 
-                if (_proxy is null)
+                if (proxy is null)
                 {
                     socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
                     disposeOnFailure = socket;
@@ -194,7 +208,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                 }
                 else
                 {
-                    socket = await _proxy.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
+                    socket = await proxy.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
                     disposeOnFailure = socket;
                 }
 
@@ -216,7 +230,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                 else
                     sslOptions.TargetHost = GetSslTargetHost(context.InitialRequestMessage.Headers.Host, context.DnsEndPoint.Host);
 
-                if (_enableDANE && (dnsResult.TlsaRecords is not null) && (dnsResult.TlsaRecords.Count > 0))
+                if (enableDane && (dnsResult.TlsaRecords is not null) && (dnsResult.TlsaRecords.Count > 0))
                 {
                     sslOptions.RemoteCertificateValidationCallback += delegate (object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors)
                     {
@@ -278,11 +292,45 @@ namespace TechnitiumLibrary.Net.Http.Client
             }
         }
 
+        internal readonly record struct ResolverState(HttpClientNetworkType NetworkType, bool EnableDane, IDnsClient? DnsClient);
+
+        // Takes the settings and the DNS client together under one lock. The default client is created at most once per
+        // NetworkType/Proxy configuration, so concurrent first requests share it and a changed setting is never served by a stale client.
+        internal ResolverState GetResolverState(bool createDnsClient)
+        {
+            lock (_stateLock)
+            {
+                IDnsClient? dnsClient = _dnsClient;
+
+                if (dnsClient is null && createDnsClient)
+                {
+                    if (_defaultDnsClient is null)
+                    {
+                        DnsClient created = new DnsClient(GetIPv6Mode(_networkType));
+                        created.Cache = new DnsCache();
+                        created.Proxy = _proxy;
+                        created.DnssecValidation = true;
+
+                        _defaultDnsClient = created;
+                    }
+
+                    dnsClient = _defaultDnsClient;
+                }
+
+                return new ResolverState(_networkType, _enableDANE, dnsClient);
+            }
+        }
+
         internal async ValueTask<DnsResolutionResult> ResolveAddressesAsync(string host, int port, CancellationToken cancellationToken)
         {
+            // One consistent view of the settings for the whole resolution, so a concurrent setter cannot mix old and new values.
+            ResolverState state = GetResolverState(false);
+            HttpClientNetworkType networkType = state.NetworkType;
+            bool enableDane = state.EnableDane;
+
             if (IPAddress.TryParse(host, out IPAddress? ip))
             {
-                switch (_networkType)
+                switch (networkType)
                 {
                     case HttpClientNetworkType.IPv4Only:
                         if (ip.AddressFamily != AddressFamily.InterNetwork)
@@ -300,26 +348,21 @@ namespace TechnitiumLibrary.Net.Http.Client
                 return new DnsResolutionResult([ip], null, null);
             }
 
-            if (_dnsClient is null)
-            {
-                DnsClient dnsClient = new DnsClient(GetIPv6Mode(_networkType));
-                dnsClient.Cache = new DnsCache();
-                dnsClient.Proxy = _proxy;
-                dnsClient.DnssecValidation = true;
-
-                _dnsClient = dnsClient;
-            }
+            state = GetResolverState(true);
+            networkType = state.NetworkType;
+            enableDane = state.EnableDane;
+            IDnsClient dnsClient = state.DnsClient!;
 
             DnsDatagram response;
             IReadOnlyList<IPAddress> addresses;
 
             try
             {
-                switch (_networkType)
+                switch (networkType)
                 {
                     case HttpClientNetworkType.IPv4Only:
                         {
-                            response = await _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
+                            response = await dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
 
                             addresses = Dns.DnsClient.ParseResponseA(response);
                             if (addresses.Count < 1)
@@ -329,7 +372,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                     case HttpClientNetworkType.IPv6Only:
                         {
-                            response = await _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
+                            response = await dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
 
                             addresses = Dns.DnsClient.ParseResponseAAAA(response);
                             if (addresses.Count < 1)
@@ -339,7 +382,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                     default:
                         {
-                            bool queryIpv6 = (_networkType == HttpClientNetworkType.PreferIPv6) || IsPublicIPv6Available();
+                            bool queryIpv6 = (networkType == HttpClientNetworkType.PreferIPv6) || IsPublicIPv6Available();
                             Task<DnsDatagram> ipv6Task = null;
                             Task<DnsDatagram> ipv4Task = null;
                             DnsDatagram ipv4Response = null;
@@ -351,7 +394,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                             {
                                 try
                                 {
-                                    ipv6Task = _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
+                                    ipv6Task = dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
                                 }
                                 catch (Exception ex)
                                 {
@@ -361,7 +404,7 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                             try
                             {
-                                ipv4Task = _dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
+                                ipv4Task = dnsClient.ResolveAsync(new DnsQuestionRecord(host, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
                             }
                             catch (Exception ex)
                             {
@@ -410,7 +453,7 @@ namespace TechnitiumLibrary.Net.Http.Client
                                 addresses = ipv4Addresses;
                                 response = ipv4Response ?? ipv6Response;
                             }
-                            else if (_networkType == HttpClientNetworkType.PreferIPv6)
+                            else if (networkType == HttpClientNetworkType.PreferIPv6)
                             {
                                 addresses = [.. ipv6Addresses, .. ipv4Addresses];
                                 response = ipv6Response ?? ipv4Response;
@@ -441,17 +484,17 @@ namespace TechnitiumLibrary.Net.Http.Client
             string? tlsaBaseDomain = null;
             IReadOnlyList<DnsTLSARecordData>? tlsaRecords = null;
 
-            if (_enableDANE)
+            if (enableDane)
             {
                 try
                 {
-                    EnsureDaneUsesDnssecValidatingClient(_dnsClient);
+                    EnsureDaneUsesDnssecValidatingClient(dnsClient);
 
                     // baseDomain is the TLSA owner name after the secure CNAME chain. It is not the SNI name.
                     // An insecure CNAME stops the chain, so TLSA is queried only at the final trusted name.
                     string baseDomain = Dns.DnsClient.FollowTlsaOwnerName(response.Answer, host);
 
-                    DnsDatagram tlsaResponse = await _dnsClient.ResolveAsync(new DnsQuestionRecord("_" + port + "._tcp." + baseDomain, DnsResourceRecordType.TLSA, DnsClass.IN), cancellationToken);
+                    DnsDatagram tlsaResponse = await dnsClient.ResolveAsync(new DnsQuestionRecord("_" + port + "._tcp." + baseDomain, DnsResourceRecordType.TLSA, DnsClass.IN), cancellationToken);
                     IReadOnlyList<DnsTLSARecordData> tlsaRecords1 = Dns.DnsClient.ParseResponseTLSA(tlsaResponse);
 
                     if ((tlsaRecords1 is not null) && (tlsaRecords1.Count > 0))
@@ -742,26 +785,47 @@ namespace TechnitiumLibrary.Net.Http.Client
 
         public HttpClientNetworkType NetworkType
         {
-            get { return _networkType; }
-            set { _networkType = value; }
+            get { lock (_stateLock) { return _networkType; } }
+            set
+            {
+                lock (_stateLock)
+                {
+                    _networkType = value;
+                    _defaultDnsClient = null; //rebuilt on the next lookup with the new network type
+                }
+            }
         }
 
         public IDnsClient? DnsClient
         {
-            get { return _dnsClient; }
-            set { _dnsClient = value; }
+            get { lock (_stateLock) { return _dnsClient ?? _defaultDnsClient; } }
+            set
+            {
+                lock (_stateLock)
+                {
+                    _dnsClient = value;
+                    _defaultDnsClient = null;
+                }
+            }
         }
 
         public NetProxy? Proxy
         {
-            get { return _proxy; }
-            set { _proxy = value; }
+            get { lock (_stateLock) { return _proxy; } }
+            set
+            {
+                lock (_stateLock)
+                {
+                    _proxy = value;
+                    _defaultDnsClient = null; //rebuilt on the next lookup so DNS queries use the new proxy
+                }
+            }
         }
 
         public bool EnableDANE
         {
-            get { return _enableDANE; }
-            set { _enableDANE = value; }
+            get { lock (_stateLock) { return _enableDANE; } }
+            set { lock (_stateLock) { _enableDANE = value; } }
         }
 
         #endregion
