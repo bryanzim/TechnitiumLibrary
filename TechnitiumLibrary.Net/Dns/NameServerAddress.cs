@@ -580,6 +580,9 @@ namespace TechnitiumLibrary.Net.Dns
             return !NetUtilities.IsPrivateIP(address);
         }
 
+        // Upper bound on the NS records followed from one referral/NS response.
+        internal const int MaxReferralNameServers = 64;
+
         internal static List<NameServerAddress> GetNameServersFromResponse(DnsDatagram response, IPv6Mode ipv6Mode, bool filterPrivateAddresses)
         {
             if (response.Question.Count != 1)
@@ -611,7 +614,12 @@ namespace TechnitiumLibrary.Net.Dns
                 authorityRecords = response.Authority;
             }
 
-            List<NameServerAddress> nameServers = new List<NameServerAddress>(authorityRecords.Count);
+            List<NameServerAddress> nameServers = new List<NameServerAddress>(Math.Min(authorityRecords.Count, MaxReferralNameServers));
+
+            //index the glue by name once so each NS record only looks at the records for its own name instead of scanning the whole Additional section
+            Dictionary<string, List<DnsResourceRecord>>? glueByName = null;
+            HashSet<string>? seenNameServers = null;
+            int nameServerRecords = 0;
 
             foreach (DnsResourceRecord authorityRecord in authorityRecords)
             {
@@ -624,11 +632,39 @@ namespace TechnitiumLibrary.Net.Dns
                         if (IPAddress.TryParse(nsRecord.NameServer, out _) || !DomainEndPoint.IsNetworkHostNameValid(nsRecord.NameServer) || (nsRecord.NameServer.Length == 0))
                             continue; //skip misconfigured NS record
 
+                        seenNameServers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        if (!seenNameServers.Add(authorityRecord.Name + "|" + nsRecord.NameServer))
+                            continue; //repeated NS record
+
+                        if (++nameServerRecords > MaxReferralNameServers)
+                            break; //a legitimate delegation has a handful of name servers; ignore the rest of an oversized referral
+
+                        if (glueByName is null)
+                        {
+                            glueByName = new Dictionary<string, List<DnsResourceRecord>>(StringComparer.OrdinalIgnoreCase);
+
+                            foreach (DnsResourceRecord rr in response.Additional)
+                            {
+                                if ((rr.Type != DnsResourceRecordType.A) && (rr.Type != DnsResourceRecordType.AAAA))
+                                    continue;
+
+                                if (!glueByName.TryGetValue(rr.Name, out List<DnsResourceRecord>? list))
+                                {
+                                    list = new List<DnsResourceRecord>(2);
+                                    glueByName.Add(rr.Name, list);
+                                }
+
+                                list.Add(rr);
+                            }
+                        }
+
                         bool ipv4GlueFound = false;
                         bool ipv6GlueFound = false;
 
                         //find ip address of authoritative name server from additional records
-                        foreach (DnsResourceRecord rr in response.Additional)
+                        glueByName.TryGetValue(nsRecord.NameServer, out List<DnsResourceRecord>? nameServerGlue);
+
+                        foreach (DnsResourceRecord rr in (IEnumerable<DnsResourceRecord>?)nameServerGlue ?? Array.Empty<DnsResourceRecord>())
                         {
                             if (!IsUsableReferralGlue(rr, nsRecord.NameServer, authorityRecord.Name))
                                 continue;
