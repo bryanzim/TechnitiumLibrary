@@ -139,11 +139,20 @@ namespace TechnitiumLibrary.Net.Proxy
                 return true;
 
             IPEndPoint[] expectedPeers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken, resolveDomains: false);
-            if ((expectedPeers is null) || (expectedPeers.Length == 0))
-                return true;
-
             if (reported is not IPEndPoint reportedIp)
                 return false;
+
+            if ((expectedPeers is null) || (expectedPeers.Length == 0))
+            {
+                // Chained managers do not resolve locally; still require the reported peer's port to match the expected domain/IP port.
+                if (_expectedRemoteEP is DomainEndPoint domain)
+                    return reportedIp.Port == domain.Port;
+
+                if (_expectedRemoteEP is IPEndPoint expectedIp)
+                    return reportedIp.Port == expectedIp.Port;
+
+                return true;
+            }
 
             return DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(reportedIp, expectedPeers);
         }
