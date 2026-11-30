@@ -109,7 +109,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (disposing)
             {
                 if (_lastClientEP != null)
-                    _ = UpdateAsync(TrackerClientEvent.Stopped, _lastClientEP);
+                {
+                    // Observe failures so an unobserved Stopped announce cannot crash the process; do not await Dispose.
+                    _ = UpdateAsync(TrackerClientEvent.Stopped, _lastClientEP).ContinueWith(
+                        static t => { _ = t.Exception; },
+                        System.Threading.CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
             }
 
             _disposed = true;
