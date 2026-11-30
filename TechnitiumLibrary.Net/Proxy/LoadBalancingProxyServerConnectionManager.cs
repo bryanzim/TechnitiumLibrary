@@ -331,18 +331,31 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             List<IPAddress> candidates = await ResolveFilteredAsync(domain, family, cancellationToken);
 
-            SocketException? lastException = null;
+            // Bound the work done for one name: only the first few answers are tried, and the whole loop shares one deadline,
+            // so a name with many black-holed A/AAAA records cannot hold the caller for (answers x per-attempt timeout).
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(ConnectDeadlineMilliseconds);
 
-            foreach (IPAddress candidate in candidates)
+            SocketException? lastException = null;
+            int attempts = Math.Min(candidates.Count, MaxConnectCandidates);
+
+            for (int i = 0; i < attempts; i++)
             {
                 try
                 {
-                    return await connectionManager.ConnectAsync(new IPEndPoint(candidate, domain.Port), cancellationToken);
+                    return await connectionManager.ConnectAsync(new IPEndPoint(candidates[i], domain.Port), deadline.Token);
                 }
                 catch (SocketException ex)
                 {
                     lastException = ex;
                 }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+                {
+                    throw new SocketException((int)SocketError.TimedOut);
+                }
+
+                if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    throw new SocketException((int)SocketError.TimedOut);
             }
 
             throw lastException!;
@@ -354,6 +367,12 @@ namespace TechnitiumLibrary.Net.Proxy
 
         // Hostname resolver used before a locally resolving child connects in a mixed set; replaceable for tests.
         internal Func<string, CancellationToken, Task<IPAddress[]>> ResolveHostAsync { get; set; } = static (host, cancellationToken) => System.Net.Dns.GetHostAddressesAsync(host, cancellationToken);
+
+        // Upper bound on resolved addresses tried by the filtered connect of a locally resolving child in a mixed set; replaceable for tests.
+        internal int MaxConnectCandidates { get; set; } = 3;
+
+        // Overall deadline shared by all attempts of the filtered connect; replaceable for tests.
+        internal int ConnectDeadlineMilliseconds { get; set; } = NetProxy.DefaultConnectTimeoutMilliseconds;
 
         // Reports whether an address belongs to one of this host's network interfaces; replaceable for tests.
         internal Func<IPAddress, bool> IsLocalInterfaceAddress { get; set; } = HttpProxyServer.IsLocalInterfaceAddress;
