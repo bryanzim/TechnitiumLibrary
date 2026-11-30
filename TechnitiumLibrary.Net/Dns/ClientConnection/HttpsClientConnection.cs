@@ -40,6 +40,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         readonly HttpClient _httpClient;
         UdpTunnelProxy? _udpTunnelProxy;
+        readonly SemaphoreSlim _udpTunnelSemaphore = new SemaphoreSlim(1, 1);
 
         #endregion
 
@@ -233,6 +234,31 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             return new NetworkStream(socket, true);
         }
 
+        // Concurrent queries on a pooled h3 connection must share one UDP tunnel: without serialization each caller sees it missing/broken, creates its own and orphans the others.
+        internal async Task<UdpTunnelProxy> GetUdpTunnelProxyAsync(Func<CancellationToken, Task<UdpTunnelProxy>> createTunnelProxyAsync, CancellationToken cancellationToken)
+        {
+            UdpTunnelProxy? udpTunnelProxy = Volatile.Read(ref _udpTunnelProxy);
+            if ((udpTunnelProxy is not null) && !udpTunnelProxy.IsBroken)
+                return udpTunnelProxy;
+
+            await _udpTunnelSemaphore.WaitAsync(cancellationToken);
+            try
+            {
+                udpTunnelProxy = _udpTunnelProxy;
+                if ((udpTunnelProxy is not null) && !udpTunnelProxy.IsBroken)
+                    return udpTunnelProxy;
+
+                udpTunnelProxy = await createTunnelProxyAsync(cancellationToken);
+                Volatile.Write(ref _udpTunnelProxy, udpTunnelProxy);
+
+                return udpTunnelProxy;
+            }
+            finally
+            {
+                _udpTunnelSemaphore.Release();
+            }
+        }
+
         private async Task<HttpRequestMessage> GetHttpRequestAsync(byte[] requestBuffer, CancellationToken cancellationToken)
         {
             bool isH3 = DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Scheme, "h3");
@@ -247,22 +273,33 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (_server.IsIPEndPointStale)
                         await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
 
-                    if ((_udpTunnelProxy is null) || _udpTunnelProxy.IsBroken)
+                    IPEndPoint serverEP = _server.IPEndPoint!;
+
+                    UdpTunnelProxy udpTunnelProxy = await GetUdpTunnelProxyAsync(delegate (CancellationToken cancellationToken1)
                     {
                         IPEndPoint bindEP;
 
-                        if (_server.IPEndPoint!.AddressFamily == AddressFamily.InterNetworkV6)
+                        if (serverEP.AddressFamily == AddressFamily.InterNetworkV6)
                             bindEP = new IPEndPoint(IPAddress.IPv6Any, 0);
                         else
                             bindEP = new IPEndPoint(IPAddress.Any, 0);
 
                         Socket remoteSocket = new Socket(bindEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                        remoteSocket.Bind(bindEP);
 
-                        _udpTunnelProxy = new UdpTunnelProxy(remoteSocket, _server.IPEndPoint);
-                    }
+                        try
+                        {
+                            remoteSocket.Bind(bindEP);
+                        }
+                        catch
+                        {
+                            remoteSocket.Dispose();
+                            throw;
+                        }
 
-                    queryUri = new Uri("https://" + _udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
+                        return Task.FromResult(new UdpTunnelProxy(remoteSocket, serverEP));
+                    }, cancellationToken);
+
+                    queryUri = new Uri("https://" + udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
                     httpVersion = HttpVersion.Version30;
                     httpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
                 }
@@ -280,10 +317,14 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (!await _proxy.IsUdpAvailableAsync(cancellationToken))
                         throw new DnsClientException("Unable to connect: The configured proxy server does not support UDP transport required by HTTP/3 protocol.");
 
-                    if ((_udpTunnelProxy is null) || _udpTunnelProxy.IsBroken)
-                        _udpTunnelProxy = await _proxy.CreateUdpTunnelProxyAsync(_server.EndPoint, cancellationToken);
+                    NetProxy proxy = _proxy;
 
-                    queryUri = new Uri("https://" + _udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
+                    UdpTunnelProxy udpTunnelProxy = await GetUdpTunnelProxyAsync(delegate (CancellationToken cancellationToken1)
+                    {
+                        return proxy.CreateUdpTunnelProxyAsync(_server.EndPoint, cancellationToken1);
+                    }, cancellationToken);
+
+                    queryUri = new Uri("https://" + udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
                     httpVersion = HttpVersion.Version30;
                     httpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
                 }
