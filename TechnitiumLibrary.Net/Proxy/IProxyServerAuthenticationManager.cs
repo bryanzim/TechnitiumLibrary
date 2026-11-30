@@ -17,10 +17,18 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
+using System.Net;
+
 namespace TechnitiumLibrary.Net.Proxy
 {
     public interface IProxyServerAuthenticationManager
     {
         bool Authenticate(string username, string password);
+
+        // clientAddress lets an implementation throttle or lock out guessing per source; existing managers keep the two-argument behaviour via this default.
+        bool Authenticate(string username, string password, IPAddress? clientAddress)
+        {
+            return Authenticate(username, password);
+        }
     }
 }

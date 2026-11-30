@@ -472,8 +472,20 @@ namespace TechnitiumLibrary.Net.Proxy
 
             public bool Authenticate(string username, string password)
             {
-                return string.Equals(username, _credential.UserName, StringComparison.Ordinal)
-                    && string.Equals(password, _credential.Password, StringComparison.Ordinal);
+                byte[] user = System.Text.Encoding.UTF8.GetBytes(username ?? string.Empty);
+                byte[] expectedUser = System.Text.Encoding.UTF8.GetBytes(_credential.UserName ?? string.Empty);
+                byte[] pass = System.Text.Encoding.UTF8.GetBytes(password ?? string.Empty);
+                byte[] expectedPass = System.Text.Encoding.UTF8.GetBytes(_credential.Password ?? string.Empty);
+
+                bool userOk = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Security.Cryptography.SHA256.HashData(user),
+                    System.Security.Cryptography.SHA256.HashData(expectedUser));
+                bool passOk = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Security.Cryptography.SHA256.HashData(pass),
+                    System.Security.Cryptography.SHA256.HashData(expectedPass));
+
+                // Hash first so unequal lengths still compare in fixed time via FixedTimeEquals on digests.
+                return userOk && passOk;
             }
         }
     }

@@ -1196,7 +1196,8 @@ namespace TechnitiumLibrary.Net.Proxy
                                 password = credParts[1];
                             }
 
-                            if (!_authenticationManager.Authenticate(username, password))
+                            IPAddress? clientAddress = (_localSocket.RemoteEndPoint as IPEndPoint)?.Address;
+                            if (!_authenticationManager.Authenticate(username, password, clientAddress))
                             {
                                 await SendResponseAsync(407, "<h1>Proxy Authentication Required</h1><p>Invalid username or password.</p>");
                                 return;
