@@ -44,7 +44,7 @@ namespace TechnitiumLibrary.Net.Tor
         readonly object _lock = new object();
 
         readonly string _torExecutableFilePath;
-        int _controlPort = 9051;
+        int _controlPort; // 0 selects an ephemeral loopback port so a pre-bound 9051 cannot steal AUTHENTICATE.
         IPEndPoint _Socks5EP;
 
         TorProxyType _proxyType = TorProxyType.None;
@@ -249,6 +249,15 @@ namespace TechnitiumLibrary.Net.Tor
             return command;
         }
 
+        static int AllocateEphemeralLoopbackPort()
+        {
+            using (Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+            {
+                listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                return ((IPEndPoint)listener.LocalEndPoint!).Port;
+            }
+        }
+
         internal static void ValidateTorToken(string value, string paramName, bool required)
         {
             if (string.IsNullOrEmpty(value))
@@ -314,6 +323,9 @@ namespace TechnitiumLibrary.Net.Tor
 
                 if (_Socks5EP == null)
                     _Socks5EP = new IPEndPoint(IPAddress.Loopback, 9050); //default
+
+                if (_controlPort == 0)
+                    _controlPort = AllocateEphemeralLoopbackPort();
 
                 // Proxy credentials stay in a torrc under DataDirectory so they are not on the process command line.
                 string configPath = Path.Combine(dataDir, "technitium.torrc");
