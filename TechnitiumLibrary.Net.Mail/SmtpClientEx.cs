@@ -292,7 +292,7 @@ namespace TechnitiumLibrary.Net.Mail
                 // prefer well-known recursive resolvers that the proxy can reach.
                 _dnsClient = (_proxy is null)
                     ? new DnsClient()
-                    : new DnsClient(IPAddress.Parse("1.1.1.1"), IPAddress.Parse("1.0.0.1")) { Proxy = _proxy };
+                    : new DnsClient(new[] { IPAddress.Parse("1.1.1.1"), IPAddress.Parse("1.0.0.1") }) { Proxy = _proxy };
             }
 
             Dictionary<string, RecipientGroup> groups = new Dictionary<string, RecipientGroup>(StringComparer.OrdinalIgnoreCase);
