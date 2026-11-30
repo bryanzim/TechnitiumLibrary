@@ -122,7 +122,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     // Version 0 remains plaintext. Version 3 authenticates the algorithm, key size, IV, salt, and ciphertext.
                     throw new CryptoException("CryptoContainer format versions 1 and 2 are not supported because they do not authenticate the IV.");
 
-                case 3: //PBKDF2-HMAC-SHA256, MAC covers the header and ciphertext, fresh IV per write
+                case 3: // Legacy: AES and HMAC share one derived key. Still readable; new writes use version 4.
                     {
                         if (password == null)
                             throw new InvalidCryptoContainerException("Password required.");
@@ -153,6 +153,49 @@ namespace TechnitiumLibrary.Security.Cryptography
                             throw new CryptoException("Invalid password or data tampered.");
 
                         _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
+                        ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
+                    }
+                    break;
+
+                case 4: // PBKDF2-HMAC-SHA256 with separate encryption and MAC keys
+                    {
+                        if (password == null)
+                            throw new InvalidCryptoContainerException("Password required.");
+
+                        SymmetricEncryptionAlgorithm cryptoAlgo = (SymmetricEncryptionAlgorithm)ReadHeaderByte(s);
+                        int keySizeBytes = ReadHeaderByte(s);
+
+                        if ((keySizeBytes != 16) && (keySizeBytes != 24) && (keySizeBytes != 32))
+                            throw new InvalidCryptoContainerException("CryptoContainer key size is not supported.");
+
+                        byte[] IV = new byte[ReadHeaderByte(s)];
+                        s.ReadExactly(IV, 0, IV.Length);
+
+                        byte[] salt = new byte[ReadHeaderByte(s)];
+                        s.ReadExactly(salt, 0, salt.Length);
+
+                        byte[] HMAC = new byte[ReadHeaderByte(s)];
+                        s.ReadExactly(HMAC, 0, HMAC.Length);
+
+                        byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
+
+                        _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
+                        byte[] material = _kdf.GetBytes(keySizeBytes * 2);
+                        byte[] encKey = new byte[keySizeBytes];
+                        byte[] macKey = new byte[keySizeBytes];
+                        Buffer.BlockCopy(material, 0, encKey, 0, keySizeBytes);
+                        Buffer.BlockCopy(material, keySizeBytes, macKey, 0, keySizeBytes);
+                        CryptographicOperations.ZeroMemory(material);
+
+                        _hmac = new HMACSHA256(macKey);
+                        CryptographicOperations.ZeroMemory(macKey);
+
+                        byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
+                        if (!HmacEquals(HMAC, computedHMAC))
+                            throw new CryptoException("Invalid password or data tampered.");
+
+                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
+                        CryptographicOperations.ZeroMemory(encKey);
                         ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
                     }
                     break;
@@ -254,6 +297,29 @@ namespace TechnitiumLibrary.Security.Cryptography
             return existingMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
+        static void TrySetWindowsOwnerOnlyAcl(string path)
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                System.Security.AccessControl.FileSecurity security = new System.Security.AccessControl.FileSecurity();
+                security.SetAccessRuleProtection(true, false);
+                var id = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+                // Owner-only: current user full control.
+                var rule = new System.Security.AccessControl.FileSystemAccessRule(
+                    System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+                    System.Security.AccessControl.FileSystemRights.FullControl,
+                    System.Security.AccessControl.AccessControlType.Allow);
+                security.AddAccessRule(rule);
+                info.SetAccessControl(security);
+            }
+            catch
+            { }
+        }
+
         public void SaveAs(string file)
         {
             string fullPath = Path.GetFullPath(file);
@@ -293,6 +359,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                 //the swap carries the temp file's mode, so apply the exact mode after umask has had its say
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(tempPath, SelectTempFileMode(existingMode));
+                else if (!File.Exists(fullPath))
+                    TrySetWindowsOwnerOnlyAcl(tempPath);
 
                 if (File.Exists(fullPath))
                     File.Replace(tempPath, fullPath, null);
@@ -331,7 +399,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 RandomNumberGenerator.Fill(iv);
                 _containerKey.IV = iv;
 
-                s.WriteByte(3); //version uses PBKDF2-HMAC-SHA256 and authenticates the header
+                s.WriteByte(4); // version 4: separate encryption and MAC keys; authenticates the header
                 s.WriteByte((byte)_containerKey.Algorithm); //CryptoAlgoName
                 s.WriteByte(Convert.ToByte(_containerKey.KeySize / 8)); //KeySizeBytes
                 s.WriteByte(Convert.ToByte(_containerKey.IV.Length)); //IV Size
@@ -384,10 +452,17 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             int keySizeBytes = keySize / 8;
             PBKDF2 kdf = PBKDF2.CreateHMACSHA256(password, keySizeBytes, PBKDF2_ITERATION_COUNT);
-            byte[] key = kdf.GetBytes(keySizeBytes);
+            byte[] material = kdf.GetBytes(keySizeBytes * 2);
+            byte[] encKey = new byte[keySizeBytes];
+            byte[] macKey = new byte[keySizeBytes];
+            Buffer.BlockCopy(material, 0, encKey, 0, keySizeBytes);
+            Buffer.BlockCopy(material, keySizeBytes, macKey, 0, keySizeBytes);
+            CryptographicOperations.ZeroMemory(material);
 
-            SymmetricCryptoKey containerKey = new SymmetricCryptoKey(cryptoAlgo, key);
-            HMAC hmac = new HMACSHA256(key);
+            SymmetricCryptoKey containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey);
+            CryptographicOperations.ZeroMemory(encKey);
+            HMAC hmac = new HMACSHA256(macKey);
+            CryptographicOperations.ZeroMemory(macKey);
 
             // Swap first and release the replaced key material afterwards, so a failure above leaves the previous password in effect.
             SymmetricCryptoKey oldContainerKey = _containerKey;
