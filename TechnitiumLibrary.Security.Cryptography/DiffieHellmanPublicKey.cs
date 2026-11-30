@@ -80,6 +80,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 _p = p;
                 _g = g;
 
+                // Cheap shape/x checks before any Miller-Rabin work on a peer-supplied modulus.
+                EnsurePublicKeyRange(_keySize, _p, _x);
+
                 if (!modulusAlreadyValidated)
                     EnsureStrongCustomModulus(_keySize, _p, _g);
             }
@@ -124,6 +127,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                             }
                             else if (validateCustomModulus)
                             {
+                                // Cheap shape/x checks before any Miller-Rabin work on a peer-supplied modulus.
+                                EnsurePublicKeyRange(_keySize, _p, _x);
                                 EnsureStrongCustomModulus(_keySize, _p, _g);
                                 _customModulusValidated = true;
                             }
@@ -217,7 +222,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             EnsureCustomGroupPrimalityBudget();
 
-            if (!IsProbablePrime(p) || !IsProbablePrime(q))
+            // Pre-test q with a single base-2 Miller-Rabin round before spending 32 rounds on p.
+            // A hostile peer that supplies a real prime p with composite q=(p-1)/2 is rejected cheaply.
+            if (!IsProbablePrimeQuick(q) || !IsProbablePrime(p) || !IsProbablePrime(q))
             {
                 RejectedCustomModuli.Add(p);
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
@@ -330,17 +337,30 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             ValidatedSafePrimes.Clear();
             RejectedCustomModuli.Clear();
+
+            lock (RejectedCustomModuli)
+            {
+                _primalityWindowStartTick = 0;
+                _primalityChecksInWindow = 0;
+            }
         }
 
-        internal static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
+        // Cheap key-size and public-value range checks that must run before Miller-Rabin on custom groups.
+        internal static void EnsurePublicKeyRange(int keySize, BigInteger p, BigInteger x)
         {
             if ((keySize - (p.ToByteArray().Length << 3)) > 32)
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
 
             BigInteger pm2 = p - 2;
-
             if ((x < 2) || (x > pm2))
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
+        }
+
+        internal static void VerifyPublicKey(int keySize, BigInteger p, BigInteger g, BigInteger x)
+        {
+            EnsurePublicKeyRange(keySize, p, x);
+
+            BigInteger pm2 = p - 2;
 
             if ((g < 2) || (g > pm2))
                 throw new CryptoException("DiffieHellman invalid public key parameter.");
@@ -363,9 +383,37 @@ namespace TechnitiumLibrary.Security.Cryptography
         [ThreadStatic]
         internal static int PrimalityTestCount;
 
+        // Single base-2 Miller-Rabin round after the small-prime sieve; used to reject composite q cheaply.
+        static bool IsProbablePrimeQuick(BigInteger n)
+        {
+            PrimalityTestCount++;
+
+            if (!PassesSmallPrimeSieve(n, out BigInteger d, out int s))
+                return false;
+
+            return MillerRabinRound(n, d, s, witness: 2);
+        }
+
         static bool IsProbablePrime(BigInteger n)
         {
             PrimalityTestCount++;
+
+            if (!PassesSmallPrimeSieve(n, out BigInteger d, out int s))
+                return false;
+
+            for (int round = 0; round < 32; round++)
+            {
+                if (!MillerRabinRound(n, d, s, NextWitness(n)))
+                    return false;
+            }
+
+            return true;
+        }
+
+        static bool PassesSmallPrimeSieve(BigInteger n, out BigInteger d, out int s)
+        {
+            d = BigInteger.Zero;
+            s = 0;
 
             if (n < 2)
                 return false;
@@ -376,14 +424,24 @@ namespace TechnitiumLibrary.Security.Cryptography
             foreach (int prime in SmallPrimes)
             {
                 if (n == prime)
+                {
+                    d = n - 1;
+                    s = 0;
+                    while (d.IsEven)
+                    {
+                        d >>= 1;
+                        s++;
+                    }
+
                     return true;
+                }
 
                 if ((n % prime) == 0)
                     return false;
             }
 
-            BigInteger d = n - 1;
-            int s = 0;
+            d = n - 1;
+            s = 0;
 
             while (d.IsEven)
             {
@@ -391,35 +449,28 @@ namespace TechnitiumLibrary.Security.Cryptography
                 s++;
             }
 
-            for (int round = 0; round < 32; round++)
+            return true;
+        }
+
+        static bool MillerRabinRound(BigInteger n, BigInteger d, int s, BigInteger witness)
+        {
+            BigInteger x = BigInteger.ModPow(witness, d, n);
+
+            if ((x == BigInteger.One) || (x == (n - 1)))
+                return true;
+
+            for (int r = 1; r < s; r++)
             {
-                BigInteger a = NextWitness(n);
-                BigInteger x = BigInteger.ModPow(a, d, n);
+                x = BigInteger.ModPow(x, 2, n);
 
-                if ((x == BigInteger.One) || (x == (n - 1)))
-                    continue;
+                if (x == (n - 1))
+                    return true;
 
-                bool witnessPassed = false;
-
-                for (int r = 1; r < s; r++)
-                {
-                    x = BigInteger.ModPow(x, 2, n);
-
-                    if (x == (n - 1))
-                    {
-                        witnessPassed = true;
-                        break;
-                    }
-
-                    if (x == BigInteger.One)
-                        return false;
-                }
-
-                if (!witnessPassed)
+                if (x == BigInteger.One)
                     return false;
             }
 
-            return true;
+            return false;
         }
 
         static BigInteger NextWitness(BigInteger n)

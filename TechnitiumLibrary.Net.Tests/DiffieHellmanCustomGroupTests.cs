@@ -354,6 +354,37 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void OutOfRangePublicValueIsRejectedBeforePrimalityTests()
+        {
+            BigInteger p = Ffdhe2048();
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(2048, p, new BigInteger(2), BigInteger.One));
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+
+            byte[] wire = EncodeCustomPublicKey(2048, p, new BigInteger(2), p - 1);
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+        }
+
+        [Fact]
+        public void CompositeSophieGermainCandidateIsRejectedWithoutFullRoundsOnP()
+        {
+            // Odd 2048-bit p with q=(p-1)/2 failing the cheap base-2 round; must not spend 32 rounds on p.
+            BigInteger bad = UnsignedOddModulus(2048);
+            byte[] wire = EncodeCustomPublicKey(2048, bad, new BigInteger(2), new BigInteger(4));
+
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            DiffieHellmanPublicKey.PrimalityTestCount = 0;
+            Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(wire));
+
+            // Quick reject of q is a single primality entry; full IsProbablePrime(p) would add another 1+.
+            Assert.True(DiffieHellmanPublicKey.PrimalityTestCount <= 2, "PrimalityTestCount=" + DiffieHellmanPublicKey.PrimalityTestCount);
+        }
+
+        [Fact]
         public void CustomGroupPrimalityChecksAreRateLimited()
         {
             DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
