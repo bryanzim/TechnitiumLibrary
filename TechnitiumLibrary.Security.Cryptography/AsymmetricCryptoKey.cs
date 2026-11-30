@@ -210,6 +210,19 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("DSA signatures only support the SHA1 hash algorithm.");
         }
 
+        static void EnsureMinimumRsaKeySize(RSACryptoServiceProvider rsa)
+        {
+            if (rsa.KeySize < MinRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at least " + MinRsaKeySizeBits + " bits.");
+        }
+
+        static void EnsureStrongRsaHashAlgorithm(string hashAlgo)
+        {
+            string name = CanonicalHashAlgorithmName(hashAlgo);
+            if ((name == "MD5") || (name == "SHA1"))
+                throw new CryptoException("RSA signatures must not use the " + name + " hash algorithm.");
+        }
+
         internal const int MinRsaKeySizeBits = 2048;
 
         // Upper bound on the RSA modulus accepted from untrusted key data; an enormous modulus makes every verify/encrypt a CPU sink.
@@ -353,6 +366,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     {
                         rsa.PersistKeyInCsp = false;
                         ImportRsaXml(rsa, publicKey);
+                        EnsureMinimumRsaKeySize(rsa);
                         return rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -370,6 +384,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     {
                         rsa.PersistKeyInCsp = false;
                         ImportRsaXml(rsa, privateKey);
+                        EnsureMinimumRsaKeySize(rsa);
                         return rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -404,9 +419,11 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    EnsureStrongRsaHashAlgorithm(hashAlgo);
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
                         ImportRsaXml(RSA, publicKey);
+                        EnsureMinimumRsaKeySize(RSA);
 
                         return RSA.VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
                     }
@@ -442,9 +459,11 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    EnsureStrongRsaHashAlgorithm(hashAlgo);
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
                         ImportRsaXml(RSA, privateKey);
+                        EnsureMinimumRsaKeySize(RSA);
 
                         return RSA.SignHash(hash, HashAlgorithmOid(hashAlgo));
                     }
