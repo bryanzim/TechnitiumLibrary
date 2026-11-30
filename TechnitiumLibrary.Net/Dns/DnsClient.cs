@@ -5041,10 +5041,16 @@ namespace TechnitiumLibrary.Net.Dns
             return response;
         }
 
-        internal static bool ShouldRetryWithoutEdns(DnsResponseCode rcode, bool requestHasEdns, bool dnssecValidation)
+        // A TSIG signature covers the OPT record and its options, so a signed request must be sent exactly as signed; stripping EDNS/ECS/padding afterwards would invalidate it.
+        internal static bool CanStripEdnsForRetry(DnsDatagram request)
+        {
+            return !request.IsSigned;
+        }
+
+        internal static bool ShouldRetryWithoutEdns(DnsResponseCode rcode, bool requestHasEdns, bool dnssecValidation, bool requestIsSigned = false)
         {
             // FORMERR and BADVERS often mean the server rejected EDNS. DNSSEC needs EDNS, so only retry plain DNS without it.
-            if (!requestHasEdns || dnssecValidation)
+            if (!requestHasEdns || dnssecValidation || requestIsSigned)
                 return false;
 
             return (rcode == DnsResponseCode.FormatError) || (rcode == DnsResponseCode.BADVERS);
@@ -5167,7 +5173,9 @@ namespace TechnitiumLibrary.Net.Dns
                             break;
 
                         default:
-                            asyncRequest = asyncRequest.CloneWithoutEDnsOption(EDnsOptionCode.PADDING);
+                            if (CanStripEdnsForRetry(asyncRequest))
+                                asyncRequest = asyncRequest.CloneWithoutEDnsOption(EDnsOptionCode.PADDING);
+
                             break;
                     }
 
@@ -5230,7 +5238,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         if (response.ParsingException is not null)
                                         {
-                                            if ((asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                            if ((asyncRequest.EDNS is not null) && !_dnssecValidation && CanStripEdnsForRetry(asyncRequest))
                                             {
                                                 //disable EDNS and retry the request
                                                 asyncRequest = asyncRequest.CloneWithoutEDns();
@@ -5287,7 +5295,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                                                 case DnsResponseCode.FormatError:
                                                 case DnsResponseCode.BADVERS:
-                                                    if (ShouldRetryWithoutEdns(response.RCODE, asyncRequest.EDNS is not null, _dnssecValidation))
+                                                    if (ShouldRetryWithoutEdns(response.RCODE, asyncRequest.EDNS is not null, _dnssecValidation, asyncRequest.IsSigned))
                                                     {
                                                         //disable EDNS and retry the request
                                                         asyncRequest = asyncRequest.CloneWithoutEDns();
@@ -5310,7 +5318,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                                                 case DnsResponseCode.Refused:
                                                     EDnsClientSubnetOptionData? asyncRequestECS = asyncRequest.GetEDnsClientSubnetOption(true);
-                                                    if (asyncRequestECS is not null)
+                                                    if ((asyncRequestECS is not null) && CanStripEdnsForRetry(asyncRequest))
                                                     {
                                                         //If a REFUSED response is received from an Authoritative Nameserver,
                                                         //an ECS-aware resolver MUST retry the query without ECS to distinguish
@@ -5386,7 +5394,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 catch (DnsClientNoResponseException ex)
                                 {
                                     //request timed out
-                                    if ((server.Protocol == DnsTransportProtocol.Udp) && (asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                    if ((server.Protocol == DnsTransportProtocol.Udp) && (asyncRequest.EDNS is not null) && !_dnssecValidation && CanStripEdnsForRetry(asyncRequest))
                                     {
                                         //EDNS udp request timed out; disable EDNS and retry the request
                                         asyncRequest = asyncRequest.CloneWithoutEDns();
