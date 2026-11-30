@@ -25,7 +25,7 @@ using ECAlgorithm = System.Security.Cryptography.ECDiffieHellman;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
-    public class ECDiffieHellman : KeyAgreement
+    public class ECDiffieHellman : KeyAgreement, IDisposable
     {
         #region variables
 
@@ -33,7 +33,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         const uint ECDH_PUBLIC_P384_MAGIC = 0x334B4345;
         const uint ECDH_PUBLIC_P521_MAGIC = 0x354B4345;
 
-        readonly ECAlgorithm _ecdh;
+        ECAlgorithm _ecdh;
+        bool _disposed;
 
         #endregion
 
@@ -58,10 +59,26 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #endregion
 
+        #region IDisposable
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _ecdh?.Dispose();
+            _ecdh = null!;
+            _disposed = true;
+            GC.SuppressFinalize(this);
+        }
+
+        #endregion
+
         #region overrides
 
         public override byte[] GetPublicKey()
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             ECParameters parameters = _ecdh.ExportParameters(false);
             int fieldSize = parameters.Q.X.Length;
             byte[] x = parameters.Q.X;
@@ -77,6 +94,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             using (ECAlgorithm other = ImportPublicKey(otherPartyPublicKey))
             {
                 return _ecdh.DeriveRawSecretAgreement(other.PublicKey);
