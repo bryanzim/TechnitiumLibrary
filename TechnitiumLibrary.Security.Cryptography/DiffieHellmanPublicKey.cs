@@ -221,16 +221,15 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (RejectedCustomModuli.Contains(p))
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
 
-            // Cheap q reject (sieve + one base-2 round) does not consume the rate-limit budget, so sieve-failing
-            // moduli cannot lock out legitimate new custom groups.
-            if (!IsProbablePrimeQuick(q))
+            // Cheap rejects (sieve + one base-2 round on q and p) do not consume the rate-limit budget, so
+            // sieve-failing or trivially composite moduli cannot lock out legitimate new custom groups.
+            if (!IsProbablePrimeQuick(q) || !IsProbablePrimeQuick(p))
             {
                 RejectedCustomModuli.Add(p);
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
             }
 
-            EnsureCustomGroupPrimalityBudget();
-            Interlocked.Increment(ref _primalityChecksInFlight);
+            BeginCustomGroupPrimalityWork();
             try
             {
                 if (!IsProbablePrime(p) || !IsProbablePrime(q))
@@ -327,14 +326,15 @@ namespace TechnitiumLibrary.Security.Cryptography
         static readonly ModulusCache ValidatedSafePrimes = new ModulusCache(ValidatedCustomGroupCacheCapacity);
         static readonly ModulusCache RejectedCustomModuli = new ModulusCache(RejectedCustomModulusCacheCapacity);
 
-        static void EnsureCustomGroupPrimalityBudget()
+        // Atomically reserves an in-flight slot and a per-second budget entry before full Miller-Rabin.
+        static void BeginCustomGroupPrimalityWork()
         {
-            if (Volatile.Read(ref _primalityChecksInFlight) >= MaxConcurrentCustomGroupPrimalityChecks)
-                throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
-
             long now = Environment.TickCount64;
             lock (RejectedCustomModuli)
             {
+                if (_primalityChecksInFlight >= MaxConcurrentCustomGroupPrimalityChecks)
+                    throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
+
                 if ((now - _primalityWindowStartTick) >= 1000)
                 {
                     _primalityWindowStartTick = now;
@@ -345,15 +345,17 @@ namespace TechnitiumLibrary.Security.Cryptography
                     throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
 
                 _primalityChecksInWindow++;
+                _primalityChecksInFlight++;
             }
         }
 
-        // Test seam for the per-second full-validation budget (charged only after the cheap q check in production).
+        // Test seam for the per-second full-validation budget (charged only after the cheap q/p checks in production).
         internal static bool TryChargePrimalityBudgetForTests()
         {
             try
             {
-                EnsureCustomGroupPrimalityBudget();
+                BeginCustomGroupPrimalityWork();
+                Interlocked.Decrement(ref _primalityChecksInFlight);
                 return true;
             }
             catch (CryptoException)
