@@ -301,11 +301,11 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
             Assert.True(again.CustomModulusValidated);
 
-            // A different generator of the same modulus is a different cache entry and is validated on its own.
+            // A different generator of the same modulus reuses the P-keyed safe-prime cache; only the cheap subgroup check runs.
             DiffieHellmanPublicKey.PrimalityTestCount = 0;
             new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, p, new BigInteger(4), new BigInteger(4)));
-            Assert.True(DiffieHellmanPublicKey.PrimalityTestCount > 0);
-            Assert.Equal(2, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+            Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
+            Assert.Equal(1, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
         }
 
         [Fact]
@@ -333,20 +333,24 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void ValidatedCustomGroupCacheIsBounded()
+        public void ValidatedSafePrimeCacheIsKeyedByModulusOnly()
         {
             BigInteger p = Ffdhe2048();
             DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
 
-            // Each distinct valid generator (squares mod p) is its own (p, g) entry.
-            int total = DiffieHellmanPublicKey.ValidatedCustomGroupCacheCapacity + 8;
-            for (int i = 0; i < total; i++)
+            // Many generators of one safe prime share one cache entry.
+            for (int i = 0; i < 16; i++)
             {
                 BigInteger g = BigInteger.ModPow(new BigInteger(i + 2), 2, p);
+                DiffieHellmanPublicKey.PrimalityTestCount = 0;
                 new DiffieHellmanPublicKey(2048, p, g, new BigInteger(4));
+                if (i == 0)
+                    Assert.True(DiffieHellmanPublicKey.PrimalityTestCount > 0);
+                else
+                    Assert.Equal(0, DiffieHellmanPublicKey.PrimalityTestCount);
             }
 
-            Assert.Equal(DiffieHellmanPublicKey.ValidatedCustomGroupCacheCapacity, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
+            Assert.Equal(1, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
         }
 
         static BigInteger UnsignedOddModulus(int bits)
