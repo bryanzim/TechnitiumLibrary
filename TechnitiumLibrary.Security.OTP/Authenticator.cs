@@ -187,16 +187,20 @@ namespace TechnitiumLibrary.Security.OTP
             int period = _keyUri.Period;
             ReadOnlySpan<byte> presented = System.Text.Encoding.ASCII.GetBytes(totp);
 
+            // Prefer the current step, then past steps, then future ones so a +fudge match cannot
+            // advance the replay floor past "now" and lock out the legitimate current code.
             if (TryMatchStep(utcNow, presented, out matchedStep))
                 return true;
 
             for (int i = 1; i <= fudge; i++)
             {
-                int seconds = i * period;
-                if (TryMatchStep(utcNow.AddSeconds(seconds), presented, out matchedStep))
+                if (TryMatchStep(utcNow.AddSeconds(-(i * period)), presented, out matchedStep))
                     return true;
+            }
 
-                if (TryMatchStep(utcNow.AddSeconds(-seconds), presented, out matchedStep))
+            for (int i = 1; i <= fudge; i++)
+            {
+                if (TryMatchStep(utcNow.AddSeconds(i * period), presented, out matchedStep))
                     return true;
             }
 
@@ -212,6 +216,11 @@ namespace TechnitiumLibrary.Security.OTP
 
         bool AcceptStep(long step)
         {
+            // Cap the floor at the current time step so a future-window match cannot invalidate the present code.
+            long nowStep = GetStep(DateTime.UtcNow, 0, _keyUri.Period);
+            if (step > nowStep)
+                step = nowStep;
+
             while (true)
             {
                 long current = Interlocked.Read(ref _lastAcceptedStep);
