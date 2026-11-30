@@ -196,6 +196,37 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
+        // Resolves the tracker host once and requires every returned address to be allowed (not only the first one), so a name that also
+        // answers with a loopback/private address is rejected instead of being filtered only when that address happens to be selected.
+        internal static async Task<IPEndPoint> ResolveTrackerEndPointAsync(string host, int port, Func<string, Task<IPAddress[]>> resolver = null)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            IPAddress[] addresses;
+
+            if (IPAddress.TryParse(host, out IPAddress literal))
+            {
+                addresses = new[] { literal };
+            }
+            else
+            {
+                resolver ??= name => System.Net.Dns.GetHostAddressesAsync(name);
+                addresses = await resolver(host);
+            }
+
+            if (!AreTrackerAddressesAllowed(addresses))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            foreach (IPAddress address in addresses)
+            {
+                if (address is not null)
+                    return new IPEndPoint(address, port);
+            }
+
+            throw new TrackerClientException("Tracker URI host is not allowed.");
+        }
+
         static bool IsTrackerDatagram(byte[] response, int received, byte[] transactionID, byte expectedAction)
         {
             if (received < 8)
@@ -317,14 +348,15 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             if (_proxy == null)
             {
-                trackerEP = await trackerEP.GetIPEndPointAsync();
-                if ((trackerEP is IPEndPoint resolved) && IsDiscardedPeerAddress(resolved.Address))
-                    throw new TrackerClientException("Tracker URI host is not allowed.");
+                trackerEP = await ResolveTrackerEndPointAsync(_trackerURI.DnsSafeHost, _trackerURI.Port);
 
                 udpSocket = CreateTrackerSocket(trackerEP.AddressFamily);
             }
             else
             {
+                //names are resolved remotely by the proxy, so the resolved-address filter cannot run: reject internal host names and private literals here
+                await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: false);
+
                 switch (_proxy.Type)
                 {
                     case NetProxyType.Socks5:
