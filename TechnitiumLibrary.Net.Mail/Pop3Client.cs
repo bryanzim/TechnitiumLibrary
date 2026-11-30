@@ -41,10 +41,12 @@ namespace TechnitiumLibrary.Net.Mail
         internal const int DefaultConnectTimeoutMilliseconds = 30000; // TCP connect
         internal const int DefaultConnectDeadlineMilliseconds = 60000; // TCP connect + TLS handshake + greeting + login
         internal const int DefaultCommandDeadlineMilliseconds = 300000; // one command and its complete response
+        internal const int DefaultQuitDeadlineMilliseconds = 5000; // best-effort QUIT and its reply when closing the session
 
         internal int ConnectTimeoutMilliseconds = DefaultConnectTimeoutMilliseconds;
         internal int ConnectDeadlineMilliseconds = DefaultConnectDeadlineMilliseconds;
         internal int CommandDeadlineMilliseconds = DefaultCommandDeadlineMilliseconds;
+        internal int QuitDeadlineMilliseconds = DefaultQuitDeadlineMilliseconds;
 
         internal const int MaxLineLength = 64 * 1024;
         internal const int MaxMessageLength = 16 * 1024 * 1024;
@@ -97,17 +99,7 @@ namespace TechnitiumLibrary.Net.Mail
 
             if (disposing)
             {
-                try
-                {
-                    if ((_sW != null) && (_sock != null) && _sock.Connected)
-                    {
-                        _sW.WriteLine("QUIT");
-                        if (_sR != null)
-                            ReadPop3Line(_sR);
-                    }
-                }
-                catch
-                { }
+                TrySendQuit();
 
                 if (_sW != null)
                     _sW.Dispose();
@@ -131,6 +123,30 @@ namespace TechnitiumLibrary.Net.Mail
         private bool RemoteCertificateValidationCallback(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors)
         {
             return true; //ignore cert errors
+        }
+
+        // Best-effort QUIT for Close and Dispose. The reply is read under a short deadline so that an unresponsive or trickling server cannot hold the caller
+        // while the session is being torn down; when the deadline passes the socket is closed, which aborts the read.
+        private void TrySendQuit()
+        {
+            TcpClient? sock = _sock;
+            StreamWriter? writer = _sW;
+            StreamReader? reader = _sR;
+
+            try
+            {
+                if ((writer != null) && (sock != null) && sock.Connected)
+                {
+                    using (new OperationDeadline(sock, QuitDeadlineMilliseconds))
+                    {
+                        writer.WriteLine("QUIT");
+                        if (reader != null)
+                            ReadPop3Line(reader);
+                    }
+                }
+            }
+            catch
+            { }
         }
 
         // Closes the socket when the deadline passes, which aborts any read or write blocked on it.
@@ -328,17 +344,7 @@ namespace TechnitiumLibrary.Net.Mail
         {
             if (_sock != null)
             {
-                try
-                {
-                    if ((_sW != null) && _sock.Connected)
-                    {
-                        _sW.WriteLine("QUIT");
-                        if (_sR != null)
-                            ReadPop3Line(_sR);
-                    }
-                }
-                catch
-                { }
+                TrySendQuit();
 
                 _sock.Close();
                 _sock = null;
