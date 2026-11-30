@@ -307,9 +307,12 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 IPEndPoint[] expectedPeers = await ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken);
 
+                using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                deadline.CancelAfter(TimeSpan.FromMinutes(2));
+
                 while (true)
                 {
-                    Socket remoteSocket = await _socket.AcceptAsync(cancellationToken);
+                    Socket remoteSocket = await _socket.AcceptAsync(deadline.Token);
                     _remoteEP = remoteSocket.RemoteEndPoint;
 
                     if (MatchesAnyExpectedBindPeer(remoteSocket.RemoteEndPoint as IPEndPoint, expectedPeers))
@@ -345,9 +348,10 @@ namespace TechnitiumLibrary.Net.Proxy
             #region variables
 
             readonly Socket _socket;
-            readonly Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint)>>(StringComparer.OrdinalIgnoreCase);
-            readonly LinkedList<(string Key, EndPoint? Endpoint)> _resolvedOrder = new LinkedList<(string Key, EndPoint? Endpoint)>();
+            readonly Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint, long ExpiresTick)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, EndPoint? Endpoint, long ExpiresTick)>>(StringComparer.OrdinalIgnoreCase);
+            readonly LinkedList<(string Key, EndPoint? Endpoint, long ExpiresTick)> _resolvedOrder = new LinkedList<(string Key, EndPoint? Endpoint, long ExpiresTick)>();
             const int MaxCachedDestinations = 256;
+            const int NegativeResolveTtlMs = 30000;
 
             #endregion
 
@@ -408,12 +412,20 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     lock (_resolvedDestinations)
                     {
-                        if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, EndPoint? Endpoint)>? node))
+                        if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, EndPoint? Endpoint, long ExpiresTick)>? node))
                         {
-                            hit = true;
-                            cached = node.Value.Endpoint;
-                            _resolvedOrder.Remove(node);
-                            _resolvedOrder.AddFirst(node);
+                            if ((node.Value.Endpoint is null) && (node.Value.ExpiresTick > 0) && (Environment.TickCount64 >= node.Value.ExpiresTick))
+                            {
+                                _resolvedOrder.Remove(node);
+                                _resolvedDestinations.Remove(key);
+                            }
+                            else
+                            {
+                                hit = true;
+                                cached = node.Value.Endpoint;
+                                _resolvedOrder.Remove(node);
+                                _resolvedOrder.AddFirst(node);
+                            }
                         }
                     }
 
@@ -429,6 +441,10 @@ namespace TechnitiumLibrary.Net.Proxy
                         try
                         {
                             remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
                         }
                         catch
                         {
@@ -452,12 +468,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     while (_resolvedDestinations.Count >= MaxCachedDestinations)
                     {
-                        LinkedListNode<(string Key, EndPoint? Endpoint)> last = _resolvedOrder.Last!;
+                        LinkedListNode<(string Key, EndPoint? Endpoint, long ExpiresTick)> last = _resolvedOrder.Last!;
                         _resolvedOrder.RemoveLast();
                         _resolvedDestinations.Remove(last.Value.Key);
                     }
 
-                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, endpoint));
+                    long expires = (endpoint is null) ? Environment.TickCount64 + NegativeResolveTtlMs : 0;
+                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, endpoint, expires));
                 }
             }
 
