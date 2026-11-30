@@ -351,6 +351,27 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 TrySendQuit();
 
+                //release the reader and writer as well as the socket so the buffered streams and their handles do not outlive the closed session
+                StreamWriter? writer = _sW;
+                StreamReader? reader = _sR;
+
+                _sW = null;
+                _sR = null;
+
+                try
+                {
+                    writer?.Dispose();
+                }
+                catch
+                { }
+
+                try
+                {
+                    reader?.Dispose();
+                }
+                catch
+                { }
+
                 _sock.Close();
                 _sock = null;
             }
