@@ -18,6 +18,23 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task TransferEncodingWithContentLengthIsRejected()
+        {
+            byte[] request = Encoding.ASCII.GetBytes("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n");
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpRequest.ReadRequestAsync(new MemoryStream(request)));
+
+            byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n");
+            await Assert.ThrowsAsync<HttpRequestException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
+        }
+
+        [Fact]
+        public async Task ResponseStatusCodeMustBeAnInteger()
+        {
+            byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 OK Broken\r\n\r\n");
+            await Assert.ThrowsAsync<InvalidDataException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
+        }
+
+        [Fact]
         public async Task ContentLengthReadsTheDigitCount()
         {
             byte[] request = Encoding.ASCII.GetBytes("POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcEXTRA");
@@ -48,6 +65,44 @@ namespace TechnitiumLibrary.Net.Tests
             HttpResponse response = await HttpResponse.ReadResponseAsync(new MemoryStream(responseBytes));
 
             Assert.Null(response.OutputStream);
+        }
+
+        [Fact]
+        public async Task NoContentWithContentLengthLeavesTheFollowingResponse()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n", 204);
+        }
+
+        [Fact]
+        public async Task NotModifiedWithContentLengthLeavesTheFollowingResponse()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", 304);
+        }
+
+        [Fact]
+        public async Task ContinueResponseHasNoBody()
+        {
+            await AssertFollowingResponseIsLeftIntactAsync("HTTP/1.1 100 Continue\r\nContent-Length: 5\r\n\r\n", 100);
+        }
+
+        static async Task AssertFollowingResponseIsLeftIntactAsync(string head, int statusCode)
+        {
+            byte[] responseBytes = Encoding.ASCII.GetBytes(head + "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nping");
+            MemoryStream stream = new MemoryStream(responseBytes);
+
+            HttpResponse response = await HttpResponse.ReadResponseAsync(stream);
+            Assert.Equal(statusCode, response.StatusCode);
+            Assert.Null(response.OutputStream);
+
+            HttpResponse next = await HttpResponse.ReadResponseAsync(stream);
+            Assert.Equal("HTTP/1.1", next.Protocol);
+            Assert.Equal(200, next.StatusCode);
+
+            using (MemoryStream body = new MemoryStream())
+            {
+                next.OutputStream.CopyTo(body);
+                Assert.Equal("ping", Encoding.ASCII.GetString(body.ToArray()));
+            }
         }
     }
 }

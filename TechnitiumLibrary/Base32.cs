@@ -276,6 +276,9 @@ namespace TechnitiumLibrary
                     a = rmap[data[l]];
                     b = rmap[data[l + 1]];
 
+                    if ((b & 0x03) != 0)
+                        throw new ArgumentException("The string is not a valid base32 string.", nameof(data));
+
                     buffer[x++] = (byte)((a << 3) | (b >> 2));
                     break;
 
@@ -294,6 +297,9 @@ namespace TechnitiumLibrary
                     c = rmap[data[l + 2]];
                     d = rmap[data[l + 3]];
 
+                    if ((d & 0x0F) != 0)
+                        throw new ArgumentException("The string is not a valid base32 string.", nameof(data));
+
                     buffer[x++] = (byte)((a << 3) | (b >> 2));
                     buffer[x++] = (byte)(((b & 0x3) << 6) | (c << 1) | (d >> 4));
                     break;
@@ -304,6 +310,9 @@ namespace TechnitiumLibrary
                     c = rmap[data[l + 2]];
                     d = rmap[data[l + 3]];
                     e = rmap[data[l + 4]];
+
+                    if ((e & 0x01) != 0)
+                        throw new ArgumentException("The string is not a valid base32 string.", nameof(data));
 
                     buffer[x++] = (byte)((a << 3) | (b >> 2));
                     buffer[x++] = (byte)(((b & 0x3) << 6) | (c << 1) | (d >> 4));
@@ -332,6 +341,9 @@ namespace TechnitiumLibrary
                     e = rmap[data[l + 4]];
                     f = rmap[data[l + 5]];
                     g = rmap[data[l + 6]];
+
+                    if ((g & 0x07) != 0)
+                        throw new ArgumentException("The string is not a valid base32 string.", nameof(data));
 
                     buffer[x++] = (byte)((a << 3) | (b >> 2));
                     buffer[x++] = (byte)(((b & 0x3) << 6) | (c << 1) | (d >> 4));

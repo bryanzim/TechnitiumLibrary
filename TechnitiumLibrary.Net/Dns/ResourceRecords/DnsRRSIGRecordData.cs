@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -40,10 +41,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         uint _signatureExpiration;
         uint _signatureInception;
         ushort _keyTag;
-        string _signersName;
-        byte[] _signature;
+        string _signersName = null!;
+        byte[] _signature = null!;
 
-        byte[] _rData;
+        byte[]? _rData;
 
         #endregion
 
@@ -78,7 +79,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             throw new InvalidOperationException();
         }
 
-        public static bool IsWildcard(DnsResourceRecord rrsigRecord, out string nextCloserName)
+        public static bool IsWildcard(DnsResourceRecord rrsigRecord, [NotNullWhen(true)] out string? nextCloserName)
         {
             if (rrsigRecord.RDATA is DnsRRSIGRecordData rrsig)
             {
@@ -116,7 +117,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return count;
         }
 
-        public static bool TryGetRRSetHash(DnsRRSIGRecordData rrsigRecord, IReadOnlyList<DnsResourceRecord> records, out byte[] hash, out EDnsExtendedDnsErrorCode extendedDnsErrorCode)
+        public static bool TryGetRRSetHash(DnsRRSIGRecordData rrsigRecord, IReadOnlyList<DnsResourceRecord> records, [NotNullWhen(true)] out byte[]? hash, out EDnsExtendedDnsErrorCode extendedDnsErrorCode)
         {
             using (MemoryStream mS = new MemoryStream(512))
             {
@@ -175,11 +176,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         break;
 
                     case DnssecAlgorithm.DSA:
-                    case DnssecAlgorithm.RSASHA1:
                     case DnssecAlgorithm.DSA_NSEC3_SHA1:
-                    case DnssecAlgorithm.RSASHA1_NSEC3_SHA1:
                         hash = SHA1.HashData(mS);
                         break;
+
+                    //RSASHA1 and RSASHA1_NSEC3_SHA1 signatures are obsolete (RFC 8624) and are reported as unsupported
 
                     case DnssecAlgorithm.RSASHA256:
                     case DnssecAlgorithm.ECDSAP256SHA256:
@@ -254,7 +255,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         private static string GetTrimmedDomain(string domain, int labelCount)
         {
             string[] labels = domain.Split('.');
-            string trimmedDomain = null;
+            string? trimmedDomain = null;
 
             for (int i = 0; i < labelCount; i++)
             {
@@ -264,7 +265,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     trimmedDomain = labels[labels.Length - 1 - i] + "." + trimmedDomain;
             }
 
-            return trimmedDomain;
+            return trimmedDomain ?? "";
         }
 
         private void Serialize()
@@ -283,6 +284,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 18)
+                throw new InvalidDataException("RRSIG RDATA must be at least 18 bytes.");
+
             long startPosition = s.Position;
 
             _typeCovered = (DnsResourceRecordType)DnsDatagram.ReadUInt16NetworkOrder(s);
@@ -294,10 +298,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _keyTag = DnsDatagram.ReadUInt16NetworkOrder(s);
             _signersName = DnsDatagram.DeserializeDomainName(s);
 
-            _signature = s.ReadExactly(_rdLength - (int)(s.Position - startPosition));
+            int signatureLength = _rdLength - (int)(s.Position - startPosition);
+            if (signatureLength < 0)
+                throw new InvalidDataException("RRSIG RDATA is shorter than its fixed fields and signer name.");
+
+            _signature = s.ReadExactly(signatureLength);
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             if (_rData is null)
                 Serialize();
@@ -311,37 +319,37 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsRRSIGRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsRRSIGRecordData(rdata);
 
-            DnsResourceRecordType typeCovered = Enum.Parse<DnsResourceRecordType>(await zoneFile.PopItemAsync(), true);
-            DnssecAlgorithm algorithm = (DnssecAlgorithm)byte.Parse(await zoneFile.PopItemAsync());
-            byte labels = byte.Parse(await zoneFile.PopItemAsync());
-            uint originalTtl = uint.Parse(await zoneFile.PopItemAsync());
+            DnsResourceRecordType typeCovered = Enum.Parse<DnsResourceRecordType>(await zoneFile.PopFieldAsync(), true);
+            DnssecAlgorithm algorithm = (DnssecAlgorithm)byte.Parse(await zoneFile.PopFieldAsync());
+            byte labels = byte.Parse(await zoneFile.PopFieldAsync());
+            uint originalTtl = uint.Parse(await zoneFile.PopFieldAsync());
 
-            string strSignatureExpiration = await zoneFile.PopItemAsync();
+            string strSignatureExpiration = await zoneFile.PopFieldAsync();
             uint signatureExpiration;
             if (strSignatureExpiration.Length == 14)
-                signatureExpiration = Convert.ToUInt32((DateTime.ParseExact(strSignatureExpiration, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
+                signatureExpiration = unchecked((uint)(long)(DateTime.ParseExact(strSignatureExpiration, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
             else
                 signatureExpiration = uint.Parse(strSignatureExpiration);
 
-            string strSignatureInception = await zoneFile.PopItemAsync();
+            string strSignatureInception = await zoneFile.PopFieldAsync();
             uint signatureInception;
             if (strSignatureInception.Length == 14)
-                signatureInception = Convert.ToUInt32((DateTime.ParseExact(strSignatureInception, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
+                signatureInception = unchecked((uint)(long)(DateTime.ParseExact(strSignatureInception, "yyyyMMddHHmmss", CultureInfo.InvariantCulture) - DateTime.UnixEpoch).TotalSeconds);
             else
                 signatureInception = uint.Parse(strSignatureInception);
 
-            ushort keyTag = ushort.Parse(await zoneFile.PopItemAsync());
+            ushort keyTag = ushort.Parse(await zoneFile.PopFieldAsync());
             string signersName = await zoneFile.PopDomainAsync();
             byte[] signature = Convert.FromBase64String(await zoneFile.PopToEndAsync());
 
             return new DnsRRSIGRecordData(typeCovered, algorithm, labels, originalTtl, signatureExpiration, signatureInception, keyTag, signersName, signature);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return (ushort)_typeCovered + " " + (byte)_algorithm + " " + _labels + " " + _originalTtl + " " + _signatureExpiration + " " + _signatureInception + " " + _keyTag + " " + DnsResourceRecord.GetRelativeDomainName(_signersName, originDomain) + " " + Convert.ToBase64String(_signature);
         }
@@ -369,7 +377,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public bool IsSignatureValid(IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, out EDnsExtendedDnsErrorCode extendedDnsErrorCode, DnsClient.ResolverContext context = null)
+        public bool IsSignatureValid(IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, out EDnsExtendedDnsErrorCode extendedDnsErrorCode, DnsClient.ResolverContext? context = null)
         {
             //inception must be less than expiration
             if (DnsSOARecordData.IsZoneUpdateAvailable(_signatureExpiration, _signatureInception))
@@ -379,7 +387,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return false;
             }
 
-            uint utc = Convert.ToUInt32((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds % uint.MaxValue);
+            // RRSIG times are uint32 and compared with serial arithmetic, so wall-clock seconds truncate modulo 2^32.
+            uint utc = unchecked((uint)(long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
 
             //The validator's notion of the current time MUST be less than or equal to the time listed in the RRSIG RR's Expiration field.
             if (DnsSOARecordData.IsZoneUpdateAvailable(_signatureExpiration, utc)) //using Serial number arithmetic
@@ -397,7 +406,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return false;
             }
 
-            if (!TryGetRRSetHash(this, records, out byte[] hash, out extendedDnsErrorCode))
+            if (!TryGetRRSetHash(this, records, out byte[]? hash, out extendedDnsErrorCode))
                 return false;
 
             HashAlgorithmName hashAlgorithm = GetHashAlgorithmName(_algorithm);
@@ -416,7 +425,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (!DnsDatagram.EqualsIgnoreCaseAscii(dnsKeyRecord.Name, _signersName))
                     continue;
 
-                DnsDNSKEYRecordData dnsKey = dnsKeyRecord.RDATA as DnsDNSKEYRecordData;
+                DnsDNSKEYRecordData dnsKey = (dnsKeyRecord.RDATA as DnsDNSKEYRecordData)!;
 
                 if (dnsKey.Protocol != 3)
                     continue;
@@ -439,8 +448,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 {
                     foundZoneKeyBitSet = true;
 
-                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke) && (_typeCovered != DnsResourceRecordType.DNSKEY))
-                        continue; //rfc5011: the resolver MUST consider this key permanently invalid for all purposes except for validating the revocation.
+                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
+                        continue; //rfc5011: a revoked key must never authenticate an RRset (including the DNSKEY RRset) as Secure; it is not usable as a trust anchor.
 
                     if ((context is not null) && context.MaxCryptoFailures < 1)
                     {
@@ -448,7 +457,19 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                         return false; //too many crypto failures
                     }
 
-                    if (dnsKey.PublicKey.IsSignatureValid(hash, _signature, hashAlgorithm))
+                    bool signatureValid;
+
+                    try
+                    {
+                        signatureValid = dnsKey.PublicKey.IsSignatureValid(hash, _signature, hashAlgorithm);
+                    }
+                    catch (CryptographicException)
+                    {
+                        //Wrong-length ECDSA/RSA signatures are Bogus, not a validator failure.
+                        signatureValid = false;
+                    }
+
+                    if (signatureValid)
                     {
                         //Rename only after this RRSIG verifies. Doing it while hashing would let a
                         //later invalid RRSIG stick a wider wildcard owner onto an already-valid NSEC.
@@ -499,7 +520,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return false;
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

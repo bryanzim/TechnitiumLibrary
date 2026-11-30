@@ -43,8 +43,8 @@ namespace TechnitiumLibrary.Net.Dns
 
         //QNAME Minimization
         const int MAX_MINIMISE_COUNT = 10;
-        string _zoneCut;
-        string _minimizedName;
+        string? _zoneCut;
+        string? _minimizedName;
 
         #endregion  
 
@@ -79,7 +79,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public DnsQuestionRecord(JsonElement jsonQuestionRecord)
         {
-            _name = jsonQuestionRecord.GetProperty("name").GetString().TrimEnd('.');
+            _name = jsonQuestionRecord.GetProperty("name").ToString().TrimEnd('.');
             _type = (DnsResourceRecordType)jsonQuestionRecord.GetProperty("type").GetUInt16();
             _class = DnsClass.IN;
         }
@@ -114,7 +114,7 @@ namespace TechnitiumLibrary.Net.Dns
             return new string(randomizedName);
         }
 
-        private static string GetMinimizedName(string name, string zoneCut)
+        private static string? GetMinimizedName(string name, string? zoneCut)
         {
             //www.example.com
             //com
@@ -177,7 +177,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -218,7 +218,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             jsonWriter.WriteString("Name", _name);
 
-            if (DnsClient.TryConvertDomainNameToUnicode(_name, out string nameIDN))
+            if (DnsClient.TryConvertDomainNameToUnicode(_name, out string? nameIDN))
                 jsonWriter.WriteString("NameIDN", nameIDN);
 
             jsonWriter.WriteString("Type", _type.ToString());
@@ -240,7 +240,7 @@ namespace TechnitiumLibrary.Net.Dns
         public DnsClass Class
         { get { return _class; } }
 
-        internal string ZoneCut
+        internal string? ZoneCut
         {
             get { return _zoneCut; }
             set
@@ -256,13 +256,17 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        internal string MinimizedName
+        internal string? MinimizedName
         { get { return _minimizedName; } }
 
         internal DnsResourceRecordType MinimizedType
         {
             get
             {
+                //RFC 9156 §3 step (3): when the minimized name equals QNAME, use the original QTYPE
+                if ((_minimizedName is not null) && DnsDatagram.EqualsIgnoreCaseAscii(_minimizedName, _name))
+                    return _type;
+
                 switch (_type)
                 {
                     case DnsResourceRecordType.DS:
@@ -276,7 +280,14 @@ namespace TechnitiumLibrary.Net.Dns
         }
 
         public ushort UncompressedLength
-        { get { return Convert.ToUInt16(_name.Length + 2 + 2 + 2); } }
+        {
+            get
+            {
+                string name = _minimizedName ?? _name;
+
+                return Convert.ToUInt16(DnsDatagram.GetSerializeDomainNameLength(name) + 2 + 2);
+            }
+        }
 
         #endregion
     }

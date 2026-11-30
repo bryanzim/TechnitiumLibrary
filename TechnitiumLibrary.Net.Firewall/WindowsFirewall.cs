@@ -21,6 +21,7 @@ using NetFwTypeLib;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 
 namespace TechnitiumLibrary.Net.Firewall
 {
@@ -69,6 +70,8 @@ namespace TechnitiumLibrary.Net.Firewall
     {
         public static void AddRuleVista(string name, string? description = null, FirewallAction action = FirewallAction.Allow, string? applicationPath = null, Protocol protocol = Protocol.ANY, string? localPorts = null, string? remotePorts = null, string? localAddresses = null, string? remoteAddresses = null, InterfaceTypeFlags interfaceType = InterfaceTypeFlags.All, bool enable = true, Direction direction = Direction.Inbound, bool edgeTraversal = false)
         {
+            FirewallRuleSelection.ValidateNewRule(name, action == FirewallAction.Allow, applicationPath, (int)protocol, localPorts, remotePorts);
+
             INetFwRule firewallRule = (INetFwRule)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule")!)!;
 
             firewallRule.Name = name;
@@ -131,6 +134,8 @@ namespace TechnitiumLibrary.Net.Firewall
                     break;
             }
 
+            firewallRule.Profiles = FirewallRuleSelection.Policy2AllProfiles;
+
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
             firewallPolicy.Rules.Add(firewallRule);
         }
@@ -156,168 +161,159 @@ namespace TechnitiumLibrary.Net.Firewall
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if (FirewallRuleMatches(rule, name, applicationPath))
+                if (FirewallRuleSelection.MatchesManagedApplicationRule(
+                        FirewallRuleMatches(rule, name, applicationPath),
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.LocalPorts,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
+                        rule.RemoteAddresses))
+                {
                     removeRules.Add(rule);
+                }
             }
 
             foreach (INetFwRule rule in removeRules)
-            {
-                firewallPolicy.Rules.Remove(rule.Name);
-            }
+                TryRemoveRenamedRule(firewallPolicy, rule);
         }
 
         public static RuleStatus RuleExistsVista(string name, string applicationPath, Protocol protocol = Protocol.Unknown)
         {
             INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
+            RuleStatus? disabled = null;
+            RuleStatus? enabled = null;
 
             foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                if (FirewallRuleMatches(rule, name, applicationPath))
-                {
-                    if ((protocol != Protocol.Unknown) && (rule.Protocol != (int)protocol))
-                        continue;
+                if (!FirewallRuleMatches(rule, name, applicationPath))
+                    continue;
 
-                    if (rule.Enabled)
-                    {
-                        if (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW)
-                            return RuleStatus.Allowed;
-                        else
-                            return RuleStatus.Blocked;
-                    }
-                    else
-                    {
-                        return RuleStatus.Disabled;
-                    }
+                // Same scope rule as RemoveRuleVista: a rule restricted to ports or addresses is unrelated policy.
+                if (!FirewallRuleSelection.IsUnscopedRule(rule.LocalPorts, rule.RemotePorts, rule.LocalAddresses, rule.RemoteAddresses))
+                    continue;
+
+                if ((protocol != Protocol.Unknown) && (rule.Protocol != (int)protocol))
+                    continue;
+
+                // Prefer reporting an enabled inbound allow/block. Ignore unrelated directions.
+                if (rule.Direction != NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN)
+                    continue;
+
+                if (rule.Enabled)
+                {
+                    // Windows applies block over allow; prefer Blocked when both exist.
+                    RuleStatus status = (rule.Action == NET_FW_ACTION_.NET_FW_ACTION_BLOCK) ? RuleStatus.Blocked : RuleStatus.Allowed;
+                    if ((enabled is null) || (status == RuleStatus.Blocked))
+                        enabled = status;
+                }
+                else if (disabled is null)
+                {
+                    disabled = RuleStatus.Disabled;
                 }
             }
+
+            if (enabled.HasValue)
+                return enabled.Value;
+
+            if (disabled.HasValue)
+                return disabled.Value;
 
             return RuleStatus.DoesNotExists;
         }
 
         public static void AddPort(string name, Protocol protocol, int port, bool enable)
         {
-            INetFwOpenPort portClass = (INetFwOpenPort)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWOpenPort")!)!;
+            FirewallRuleSelection.ValidateTransportProtocol((int)protocol, nameof(protocol));
+            FirewallRuleSelection.ValidatePort(port, nameof(port));
 
-            portClass.Name = name;
-            portClass.Port = port;
-            portClass.Scope = NET_FW_SCOPE_.NET_FW_SCOPE_ALL;
-            portClass.Enabled = enable;
-
-            switch (protocol)
-            {
-                case Protocol.UDP:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
-
-                case Protocol.TCP:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
-
-                case Protocol.ANY:
-                    portClass.Protocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
-
-                default:
-                    throw new Exception("Protocol not supported.");
-            }
-
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts.Add(portClass);
+            AddRuleVista(name, protocol: protocol, localPorts: port.ToString(CultureInfo.InvariantCulture), enable: enable);
         }
 
         public static void RemovePort(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol;
+            INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
+            List<INetFwRule> removeRules = new List<INetFwRule>(2);
 
-            switch (protocol)
+            foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                case Protocol.UDP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
-
-                case Protocol.TCP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
-
-                case Protocol.ANY:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
-
-                default:
-                    throw new Exception("Protocol not supported.");
+                if ((rule.Protocol == (int)protocol)
+                    && FirewallRuleSelection.MatchesRemovablePortRule(
+                        rule.LocalPorts,
+                        port,
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.ApplicationName,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
+                        rule.RemoteAddresses))
+                {
+                    removeRules.Add(rule);
+                }
             }
 
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts.Remove(port, fwProtocol);
+            foreach (INetFwRule rule in removeRules)
+                TryRemoveRenamedRule(firewallPolicy, rule);
         }
 
         public static bool PortExists(Protocol protocol, int port)
         {
-            NET_FW_IP_PROTOCOL_ fwProtocol;
+            INetFwPolicy2 firewallPolicy = (INetFwPolicy2)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2")!)!;
 
-            switch (protocol)
+            foreach (INetFwRule rule in firewallPolicy.Rules)
             {
-                case Protocol.UDP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_UDP;
-                    break;
-
-                case Protocol.TCP:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_TCP;
-                    break;
-
-                case Protocol.ANY:
-                    fwProtocol = NET_FW_IP_PROTOCOL_.NET_FW_IP_PROTOCOL_ANY;
-                    break;
-
-                default:
-                    throw new Exception("Protocol not supported.");
-            }
-
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-
-            foreach (INetFwOpenPort fwPort in firewallManager.LocalPolicy.CurrentProfile.GloballyOpenPorts)
-            {
-                if ((fwPort.Protocol == fwProtocol) && (fwPort.Port == port))
+                if ((rule.Protocol == (int)protocol)
+                    && FirewallRuleSelection.MatchesManagedPortRule(
+                        rule.LocalPorts,
+                        port,
+                        rule.Enabled,
+                        rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.ApplicationName,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
+                        rule.RemoteAddresses))
+                {
                     return true;
+                }
             }
 
             return false;
         }
 
-        public static void AddApplication(string name, string path)
+        // Rename then remove so a shared display name cannot delete unrelated rules. If rename fails, skip.
+        // If remove fails after rename, restore the original name so a live allow rule is not left mangled.
+        static void TryRemoveRenamedRule(INetFwPolicy2 firewallPolicy, INetFwRule rule)
         {
-            INetFwAuthorizedApplication application = (INetFwAuthorizedApplication)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwAuthorizedApplication")!)!;
-
-            application.Name = name;
-            application.ProcessImageFileName = path;
-            application.Enabled = true;
-
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications.Add(application);
+            string originalName = rule.Name;
+            string uniqueName = FirewallRuleSelection.UniqueRuleName(originalName);
+            FirewallRuleSelection.TryRemoveAfterRename(
+                name => rule.Name = name,
+                () => rule.Name,
+                originalName,
+                uniqueName,
+                () => firewallPolicy.Rules.Remove(uniqueName));
         }
 
+        public static void AddApplication(string name, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+                throw new ArgumentException("An application path is required.", nameof(path));
+
+            AddRuleVista(name, applicationPath: path);
+        }
+
+        // Removes only the enabled inbound allow rules for the program that AddApplication creates: rules for the same path that are scoped to specific ports or addresses are left in place.
         public static void RemoveApplication(string path)
         {
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-            firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications.Remove(path);
+            RemoveRuleVista(string.Empty, path);
         }
 
         public static RuleStatus ApplicationExists(string path)
         {
-            INetFwMgr firewallManager = (INetFwMgr)Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwMgr")!)!;
-
-            foreach (INetFwAuthorizedApplication app in firewallManager.LocalPolicy.CurrentProfile.AuthorizedApplications)
-            {
-                if (app.ProcessImageFileName.Equals(path, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (app.Enabled)
-                        return RuleStatus.Allowed;
-                    else
-                        return RuleStatus.Disabled;
-                }
-            }
-
-            return RuleStatus.DoesNotExists;
+            return RuleExistsVista(string.Empty, path);
         }
     }
 }

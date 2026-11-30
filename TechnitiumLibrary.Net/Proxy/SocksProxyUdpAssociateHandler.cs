@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -122,10 +123,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region public
 
-        public Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
+        public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
         {
             if ((_relayEP == null) || _acceptAnyRelayPort)
-                return Task.FromResult(0); //relay ep not known yet
+                return 0; //relay ep not known yet
+
+            EndPoint relayEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(_relayEP, _udpSocket.AddressFamily, cancellationToken);
+            if (!ReferenceEquals(relayEP, _relayEP))
+                _relayEP = relayEP;
 
             //get type, address bytes & port bytes
             SocksAddressType type;
@@ -138,7 +143,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         type = SocksAddressType.IPv4Address;
 
-                        IPEndPoint ep = remoteEP as IPEndPoint;
+                        IPEndPoint ep = (remoteEP as IPEndPoint)!;
                         address = ep.Address.GetAddressBytes();
                         port = Convert.ToUInt16(ep.Port);
                     }
@@ -148,7 +153,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         type = SocksAddressType.IPv6Address;
 
-                        IPEndPoint ep = remoteEP as IPEndPoint;
+                        IPEndPoint ep = (remoteEP as IPEndPoint)!;
                         address = ep.Address.GetAddressBytes();
                         port = Convert.ToUInt16(ep.Port);
                     }
@@ -158,7 +163,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         type = SocksAddressType.DomainName;
 
-                        DomainEndPoint ep = remoteEP as DomainEndPoint;
+                        DomainEndPoint ep = (remoteEP as DomainEndPoint)!;
                         address = ep.GetAddressBytes();
                         port = Convert.ToUInt16(ep.Port);
                     }
@@ -169,30 +174,56 @@ namespace TechnitiumLibrary.Net.Proxy
             }
 
             //create datagram
-            byte[] datagram = new byte[address.Length + 6 + buffer.Count];
+            int datagramLength = address.Length + 6 + buffer.Count;
+            byte[] datagram = ArrayPool<byte>.Shared.Rent(datagramLength);
 
-            datagram[2] = 0x00;
-            datagram[3] = (byte)type;
+            try
+            {
+                datagram[0] = 0x00;
+                datagram[1] = 0x00;
+                datagram[2] = 0x00;
+                datagram[3] = (byte)type;
 
-            Buffer.BlockCopy(address, 0, datagram, 4, address.Length);
+                Buffer.BlockCopy(address, 0, datagram, 4, address.Length);
 
-            byte[] portBytes = BitConverter.GetBytes(port);
-            Array.Reverse(portBytes);
-            Buffer.BlockCopy(portBytes, 0, datagram, 4 + address.Length, 2);
+                datagram[4 + address.Length] = (byte)(port >> 8);
+                datagram[4 + address.Length + 1] = (byte)port;
 
-            buffer.CopyTo(datagram, 4 + address.Length + 2);
+                buffer.CopyTo(datagram, 4 + address.Length + 2);
 
-            //send datagram
-            return _udpSocket.SendToAsync(datagram, SocketFlags.None, _relayEP, cancellationToken).AsTask();
+                //send datagram
+                return await _udpSocket.SendToAsync(new ArraySegment<byte>(datagram, 0, datagramLength), SocketFlags.None, relayEP, cancellationToken);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(datagram, clearArray: true);
+            }
         }
+
+        // Largest SOCKS5 UDP request header: RSV(2) + FRAG(1) + ATYP(1) + length(1) + 255 byte domain + port(2).
+        internal const int MaxUdpHeaderLength = 262;
 
         public async Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
         {
-            byte[] datagram = new byte[262 + buffer.Count];
+            // A fresh array per datagram churns the large object heap for big buffers; borrow one for the call and clear it so relayed data does not linger in the pool.
+            int datagramLength = MaxUdpHeaderLength + buffer.Count;
+            byte[] datagram = ArrayPool<byte>.Shared.Rent(datagramLength);
 
+            try
+            {
+                return await ReceiveFromAsync(datagram, datagramLength, buffer, cancellationToken);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(datagram, clearArray: true);
+            }
+        }
+
+        private async Task<SocketReceiveFromResult> ReceiveFromAsync(byte[] datagram, int datagramLength, ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
             while (true)
             {
-            SocketReceiveFromResult result = await _udpSocket.ReceiveFromAsync(datagram, SocketFlags.None, SocketExtensions.GetEndPointAnyFor(_udpSocket.AddressFamily), cancellationToken);
+            SocketReceiveFromResult result = await _udpSocket.ReceiveFromAsync(new ArraySegment<byte>(datagram, 0, datagramLength), SocketFlags.None, SocketExtensions.GetEndPointAnyFor(_udpSocket.AddressFamily), cancellationToken);
 
             if (!IsFromRelay(result.RemoteEndPoint))
             {
@@ -202,116 +233,157 @@ namespace TechnitiumLibrary.Net.Proxy
                 continue;
             }
 
-            if ((result.ReceivedBytes < 4) || (datagram[2] != 0))
+            try
             {
-                if (result.ReceivedBytes < 4)
-                    throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
+                if ((result.ReceivedBytes < 4) || (datagram[2] != 0))
+                    continue; //incomplete, or FRAG must be 0; fragmented datagrams are not reassembled
 
-                continue; //FRAG must be 0; fragmented datagrams are not reassembled
+                int headerLength;
+
+                switch ((SocksAddressType)datagram[3])
+                {
+                    case SocksAddressType.IPv4Address:
+                        headerLength = 10;
+                        break;
+
+                    case SocksAddressType.IPv6Address:
+                        headerLength = 22;
+                        break;
+
+                    case SocksAddressType.DomainName:
+                        if (result.ReceivedBytes < 5)
+                            continue;
+
+                        headerLength = 7 + datagram[4];
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                if (result.ReceivedBytes < headerLength)
+                    continue;
+
+                EndPoint remoteEP;
+
+                switch ((SocksAddressType)datagram[3])
+                {
+                    case SocksAddressType.IPv4Address:
+                        {
+                            byte[] address = new byte[4];
+                            Buffer.BlockCopy(datagram, 3 + 1, address, 0, 4);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 4, port, 0, 2);
+                            Array.Reverse(port);
+
+                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                        }
+                        break;
+
+                    case SocksAddressType.IPv6Address:
+                        {
+                            byte[] address = new byte[16];
+                            Buffer.BlockCopy(datagram, 3 + 1, address, 0, 16);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 16, port, 0, 2);
+                            Array.Reverse(port);
+
+                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                        }
+                        break;
+
+                    case SocksAddressType.DomainName:
+                        {
+                            int length = datagram[3 + 1];
+
+                            byte[] address = new byte[length];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 1, address, 0, length);
+
+                            byte[] port = new byte[2];
+                            Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
+                            Array.Reverse(port);
+
+                            string domain = Encoding.ASCII.GetString(address);
+                            ushort domainPort = BitConverter.ToUInt16(port, 0);
+                            if (IPAddress.TryParse(domain, out IPAddress ipAddress))
+                                remoteEP = new IPEndPoint(ipAddress, domainPort);
+                            else
+                                remoteEP = new DomainEndPoint(domain, domainPort);
+                        }
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                int dataOffset = headerLength;
+                int dataSize = result.ReceivedBytes - dataOffset;
+
+                if (dataSize < 0)
+                    continue;
+
+                if (dataSize > buffer.Count)
+                    dataSize = buffer.Count;
+
+                ArraySegment<byte> recvData = new ArraySegment<byte>(datagram, dataOffset, dataSize);
+                recvData.CopyTo(buffer);
+
+                if (_acceptAnyRelayPort)
+                {
+                    _relayEP = result.RemoteEndPoint;
+                    _acceptAnyRelayPort = false;
+                }
+
+                _lastRemoteEndPoint = remoteEP;
+
+                return new SocketReceiveFromResult() { ReceivedBytes = dataSize, RemoteEndPoint = remoteEP };
             }
-
-            int headerLength;
-
-            switch ((SocksAddressType)datagram[3])
+            catch (Exception ex) when (SocksProxyServer.IsMalformedUdpDatagram(ex))
             {
-                case SocksAddressType.IPv4Address:
-                    headerLength = 10;
-                    break;
-
-                case SocksAddressType.IPv6Address:
-                    headerLength = 22;
-                    break;
-
-                case SocksAddressType.DomainName:
-                    if (result.ReceivedBytes < 5)
-                        throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
-
-                    headerLength = 7 + datagram[4];
-                    break;
-
-                default:
-                    throw new NotSupportedException("SocksAddressType not supported.");
+                continue;
             }
+            }
+        }
 
-            if (result.ReceivedBytes < headerLength)
-                throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
+        internal static bool IsAcceptableUdpReplySource(EndPoint expected, EndPoint actual)
+        {
+            if ((expected is null) || (actual is null))
+                return false;
 
-            EndPoint remoteEP;
+            if (expected.Equals(actual))
+                return true;
 
-            switch ((SocksAddressType)datagram[3])
+            // Domain destinations are matched by the caller through TryPinDomainReplySource; port-only matching is unsafe.
+            return false;
+        }
+
+        // A domain destination's reply carries an IP source, so it can never equal the DomainEndPoint.
+        // Pin the first reply source (port must match) and require every later reply to come from that same IP:port.
+        internal static bool TryPinDomainReplySource(ref IPEndPoint? pinned, EndPoint expected, EndPoint actual)
+        {
+            if ((expected is null) || (actual is null))
+                return false;
+
+            if (expected is not DomainEndPoint domain)
+                return IsAcceptableUdpReplySource(expected, actual);
+
+            if (actual is not IPEndPoint actualIp)
+                return false;
+
+            if ((domain.Port != 0) && (domain.Port != actualIp.Port))
+                return false;
+
+            IPAddress actualAddress = actualIp.Address.IsIPv4MappedToIPv6 ? actualIp.Address.MapToIPv4() : actualIp.Address;
+
+            if (pinned is null)
             {
-                case SocksAddressType.IPv4Address:
-                    {
-                        byte[] address = new byte[4];
-                        Buffer.BlockCopy(datagram, 3 + 1, address, 0, 4);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 4, port, 0, 2);
-                        Array.Reverse(port);
-
-                        remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
-                    }
-                    break;
-
-                case SocksAddressType.IPv6Address:
-                    {
-                        byte[] address = new byte[16];
-                        Buffer.BlockCopy(datagram, 3 + 1, address, 0, 16);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 16, port, 0, 2);
-                        Array.Reverse(port);
-
-                        remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
-                    }
-                    break;
-
-                case SocksAddressType.DomainName:
-                    {
-                        int length = datagram[3 + 1];
-
-                        byte[] address = new byte[length];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 1, address, 0, length);
-
-                        byte[] port = new byte[2];
-                        Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
-                        Array.Reverse(port);
-
-                        string domain = Encoding.ASCII.GetString(address);
-                        ushort domainPort = BitConverter.ToUInt16(port, 0);
-                        if (IPAddress.TryParse(domain, out IPAddress ipAddress))
-                            remoteEP = new IPEndPoint(ipAddress, domainPort);
-                        else
-                            remoteEP = new DomainEndPoint(domain, domainPort);
-                    }
-                    break;
-
-                default:
-                    throw new NotSupportedException("SocksAddressType not supported.");
+                pinned = new IPEndPoint(actualAddress, actualIp.Port);
+                return true;
             }
 
-            int dataOffset = headerLength;
-            int dataSize = result.ReceivedBytes - dataOffset;
-
-            if (dataSize < 0)
-                throw new SocksProxyException("Incomplete SOCKS5 datagram was received.");
-
-            if (dataSize > buffer.Count)
-                dataSize = buffer.Count;
-
-            ArraySegment<byte> recvData = new ArraySegment<byte>(datagram, dataOffset, dataSize);
-            recvData.CopyTo(buffer);
-
-            if (_acceptAnyRelayPort)
-            {
-                _relayEP = result.RemoteEndPoint;
-                _acceptAnyRelayPort = false;
-            }
-
-            _lastRemoteEndPoint = remoteEP;
-
-            return new SocketReceiveFromResult() { ReceivedBytes = dataSize, RemoteEndPoint = remoteEP };
-            }
+            return (pinned.Port == actualIp.Port) && pinned.Address.Equals(actualAddress);
         }
 
         bool IsFromRelay(EndPoint remoteEP)
@@ -338,52 +410,65 @@ namespace TechnitiumLibrary.Net.Proxy
             return _relayEP.Equals(remoteEP);
         }
 
-        public async Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool> isResponseValid = null, CancellationToken cancellationToken = default)
+        public async Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool>? isResponseValid = null, CancellationToken cancellationToken = default)
         {
+            IPEndPoint? pinnedReplySource = null;
+
             async Task<int> ReceiveFromAsync(CancellationToken cancellationToken)
             {
                 while (true)
                 {
                     SocketReceiveFromResult result = await this.ReceiveFromAsync(response, cancellationToken);
 
-                    if (((remoteEP is DomainEndPoint) || remoteEP.Equals(result.RemoteEndPoint)) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes))) //in case remoteEP is domain end point then returned response will contain the resolved IP address so cant compare it together
+                    // Domain destinations reply from an IP: the first matching reply source is pinned for the rest of the query.
+                    // A reply is only pinned once it also passes validation, so a forged datagram cannot claim the pin.
+                    IPEndPoint? candidatePin = pinnedReplySource;
+                    if (TryPinDomainReplySource(ref candidatePin, remoteEP, result.RemoteEndPoint) && ((isResponseValid is null) || isResponseValid(result.ReceivedBytes)))
+                    {
+                        pinnedReplySource = candidatePin;
                         return result.ReceivedBytes; //got valid response
+                    }
                 }
             }
 
             using CancellationTokenSource cancellationTokenSource = new CancellationTokenSource();
             await using CancellationTokenRegistration ctr = cancellationToken.Register(cancellationTokenSource.Cancel);
 
-            Task<int> recvTask = null;
+            Task<int>? recvTask = null;
 
-            int timeoutValue = timeout;
-            int retry = 0;
-            while (retry < retries) //retry loop
+            try
             {
-                if (expBackoffTimeout)
-                    timeoutValue = timeout * (1 << retry);
-
-                retry++;
-
-                //send request
-                await SendToAsync(request, remoteEP, cancellationToken);
-
-                //receive with timeout
-                if (recvTask is null)
-                    recvTask = ReceiveFromAsync(cancellationTokenSource.Token);
-
-                if ((await Task.WhenAny(recvTask, Task.Delay(timeoutValue, cancellationTokenSource.Token)) == recvTask) || (recvTask.Status == TaskStatus.RanToCompletion))
+                int timeoutValue = timeout;
+                int retry = 0;
+                while (retry < retries) //retry loop
                 {
-                    cancellationTokenSource.Cancel(); //to stop delay task
-                    return await recvTask;
+                    if (expBackoffTimeout)
+                        timeoutValue = timeout * (1 << retry);
+
+                    retry++;
+
+                    //send request
+                    await SendToAsync(request, remoteEP, cancellationToken);
+
+                    //receive with timeout
+                    if (recvTask is null)
+                        recvTask = ReceiveFromAsync(cancellationTokenSource.Token);
+
+                    if ((await Task.WhenAny(recvTask, Task.Delay(timeoutValue, cancellationTokenSource.Token)) == recvTask) || (recvTask.Status == TaskStatus.RanToCompletion))
+                        return await recvTask;
+
+                    //recv timed out
                 }
 
-                //recv timed out
+                throw new SocketException((int)SocketError.TimedOut);
             }
+            finally
+            {
+                cancellationTokenSource.Cancel(); //to stop delay task and recv task
 
-            cancellationTokenSource.Cancel(); //to stop recv task
-
-            throw new SocketException((int)SocketError.TimedOut);
+                //the receive may still be writing into the caller's response buffer: wait for it to finish before returning
+                await SocketExtensions.WaitForReceiveToFinishAsync(recvTask);
+            }
         }
 
         #endregion
@@ -393,7 +478,7 @@ namespace TechnitiumLibrary.Net.Proxy
         public bool ProxyConnected
         { get { return _controlSocket.Connected; } }
 
-        public EndPoint ProxyUdpRelayEndPoint
+        public EndPoint? ProxyUdpRelayEndPoint
         { get { return _relayEP; } }
 
         public EndPoint LastRemoteEndPoint

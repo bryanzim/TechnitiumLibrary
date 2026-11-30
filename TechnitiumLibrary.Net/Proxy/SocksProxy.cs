@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -32,7 +32,7 @@ namespace TechnitiumLibrary.Net.Proxy
         #region variables
 
         SocksProxyNegotiationRequest _negotiationRequest;
-        SocksProxyAuthenticationRequest _authRequest;
+        SocksProxyAuthenticationRequest? _authRequest;
 
         bool _isUdpAvailableChecked;
         bool _isUdpAvailable;
@@ -41,19 +41,10 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region constructor
 
-        public SocksProxy(EndPoint proxyEP, NetworkCredential credential = null)
+        public SocksProxy(EndPoint proxyEP, NetworkCredential? credential = null)
             : base(NetProxyType.Socks5, proxyEP, credential)
         {
-            InitCredential();
-        }
-
-        #endregion
-
-        #region private
-
-        private void InitCredential()
-        {
-            if (_credential == null)
+            if (_credential is null)
             {
                 _negotiationRequest = new SocksProxyNegotiationRequest(new SocksProxyAuthenticationMethod[] { SocksProxyAuthenticationMethod.NoAuthenticationRequired });
             }
@@ -64,7 +55,22 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        #endregion
+
+        #region private
+
+        internal const int DefaultHandshakeTimeoutMilliseconds = 30000;
+
         private async Task AuthenticateAsync(Stream s, CancellationToken cancellationToken)
+        {
+            using (CancellationTokenSource handshakeTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                handshakeTimeout.CancelAfter(DefaultHandshakeTimeoutMilliseconds);
+                await AuthenticateCoreAsync(s, handshakeTimeout.Token);
+            }
+        }
+
+        private async Task AuthenticateCoreAsync(Stream s, CancellationToken cancellationToken)
         {
             await _negotiationRequest.WriteToAsync(s, cancellationToken);
             await s.FlushAsync(cancellationToken);
@@ -105,8 +111,13 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        private static async Task<EndPoint> RequestAsync(Stream s, SocksProxyRequest request, CancellationToken cancellationToken)
+        // Bounds the request/first-reply exchange (the later BIND accept reply is read elsewhere and may legitimately wait).
+        internal static async Task<EndPoint> RequestAsync(Stream s, SocksProxyRequest request, CancellationToken cancellationToken, int timeoutMilliseconds = DefaultHandshakeTimeoutMilliseconds)
         {
+            using CancellationTokenSource requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            requestTimeout.CancelAfter(timeoutMilliseconds);
+            cancellationToken = requestTimeout.Token;
+
             await request.WriteToAsync(s, cancellationToken);
             await s.FlushAsync(cancellationToken);
 
@@ -151,7 +162,7 @@ namespace TechnitiumLibrary.Net.Proxy
             if (_isUdpAvailableChecked)
                 return _isUdpAvailable;
 
-            SocksProxyUdpAssociateHandler udpHandler = null;
+            SocksProxyUdpAssociateHandler? udpHandler = null;
 
             try
             {
@@ -202,7 +213,7 @@ namespace TechnitiumLibrary.Net.Proxy
             return await UdpAssociateAsync(localEP);
         }
 
-        public override async Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool> isResponseValid = null, CancellationToken cancellationToken = default)
+        public override async Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool>? isResponseValid = null, CancellationToken cancellationToken = default)
         {
             if (IsBypassed(remoteEP))
             {
@@ -241,8 +252,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new NotSupportedException("Address Family not supported.");
             }
 
-            //connect to proxy server
-            Socket socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+            // Connect through ViaProxy when chained so BIND does not dial the second hop directly.
+            Socket socket = await GetProxyControlConnectionAsync(cancellationToken);
 
             try
             {
@@ -272,30 +283,35 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<SocksProxyUdpAssociateHandler> UdpAssociateAsync(EndPoint localEP, CancellationToken cancellationToken = default)
         {
-            //bind local ep
-            Socket udpSocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            udpSocket.Bind(localEP);
+            if (_viaProxy != null)
+                throw new NotSupportedException("Cannot chain proxies for Udp protocol.");
 
-            //connect to proxy server
-            Socket socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+            Socket? udpSocket = null;
+            Socket? socket = null;
 
             try
             {
+                udpSocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                UdpSocketHelper.TryDisableConnectionReset(udpSocket);
+                udpSocket.Bind(localEP);
+
+                socket = await GetTcpConnectionAsync(_proxyEP, cancellationToken);
+
                 Stream stream = new WriteBufferedStream(new NetworkStream(socket));
 
                 await AuthenticateAsync(stream, cancellationToken);
                 EndPoint relayEP = await RequestAsync(stream, new SocksProxyRequest(SocksProxyRequestCommand.UdpAssociate, udpSocket.LocalEndPoint), cancellationToken);
+                relayEP = SocksProxyServer.ReplaceUnreachableBindEndPoint(relayEP, socket.RemoteEndPoint);
 
-                return new SocksProxyUdpAssociateHandler(socket, udpSocket, relayEP);
+                SocksProxyUdpAssociateHandler handler = new SocksProxyUdpAssociateHandler(socket, udpSocket, relayEP);
+                udpSocket = null;
+                socket = null;
+                return handler;
             }
             catch
             {
-                if (socket != null)
-                    socket.Dispose();
-
-                if (udpSocket != null)
-                    udpSocket.Dispose();
-
+                socket?.Dispose();
+                udpSocket?.Dispose();
                 throw;
             }
         }

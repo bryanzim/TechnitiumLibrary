@@ -32,13 +32,39 @@ namespace TechnitiumLibrary.ByteTree
 
         protected override byte[] ConvertToByteKey(byte[] key, bool throwException = true)
         {
-            return key;
+            if (key is null)
+            {
+                if (throwException)
+                    throw new ArgumentNullException(nameof(key));
+
+                return null!;
+            }
+
+            // Clone so callers cannot mutate a key after it is stored in the tree.
+            byte[] copy = new byte[key.Length];
+            Buffer.BlockCopy(key, 0, copy, 0, key.Length);
+            return copy;
         }
     }
 
+    /// <summary>
+    /// Lock-free byte trie.
+    /// <para>
+    /// Memory use: every node that has at least one child owns a child array of <c>keySpace</c> references, and nodes are not path-compressed.
+    /// Two keys that share a prefix of <c>n</c> bytes therefore allocate about <c>n</c> stem nodes of <c>keySpace * IntPtr.Size</c> bytes each.
+    /// A key is at most <see cref="MaxKeyLength"/> bytes, so one colliding pair costs at most about <c>MaxKeyLength * keySpace * IntPtr.Size</c> bytes
+    /// (roughly 80KB for a DNS key space of 38 and roughly 520KB for the default 256 on 64-bit), and a caller that stores untrusted keys is responsible for
+    /// bounding the number of entries (for example the DNS cache entry limit). Use the smallest key space that covers the key alphabet.
+    /// </para>
+    /// <para>
+    /// Stem nodes left behind by <c>TryRemove</c> are not reclaimed unless the implementation calls <c>CleanThisBranch</c>.
+    /// </para>
+    /// </summary>
     public abstract class ByteTree<TKey, TValue> : IEnumerable<TValue?> where TValue : class?
     {
         #region variables
+
+        public const int MaxKeyLength = 256;
 
         protected readonly int _keySpace;
         protected readonly Node _root;
@@ -113,6 +139,11 @@ namespace TechnitiumLibrary.ByteTree
             return true;
         }
 
+        protected virtual bool IsNodeValueInstalled(byte[] bKey, NodeValue nodeValue)
+        {
+            return ReferenceEquals(_root.FindNodeValue(bKey, out _), nodeValue);
+        }
+
         #endregion
 
         #region public
@@ -128,6 +159,7 @@ namespace TechnitiumLibrary.ByteTree
                 throw new ArgumentNullException(nameof(key));
 
             byte[] bKey = ConvertToByteKey(key);
+            EnsureKeyWithinKeySpace(bKey, nameof(key));
 
             if (!_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _))
                 throw new ArgumentException("Key already exists.");
@@ -145,7 +177,30 @@ namespace TechnitiumLibrary.ByteTree
                 return false;
             }
 
+            if ((bKey.Length > MaxKeyLength) || !IsKeyWithinKeySpace(bKey, _keySpace))
+                return false;
+
             return _root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, value); }, _keySpace, out _, out _);
+        }
+
+        private void EnsureKeyWithinKeySpace(byte[] bKey, string paramName)
+        {
+            if (!IsKeyWithinKeySpace(bKey, _keySpace))
+                throw new ArgumentException("Key contains a byte outside the tree key space.", paramName);
+        }
+
+        internal static bool IsKeyWithinKeySpace(byte[] key, int keySpace)
+        {
+            if ((key is null) || (keySpace >= 256))
+                return key is not null;
+
+            for (int i = 0; i < key.Length; i++)
+            {
+                if (key[i] >= keySpace)
+                    return false;
+            }
+
+            return true;
         }
 
         public TValue? AddOrUpdate(TKey key, Func<TKey, TValue?> addValueFactory, Func<TKey, TValue?, TValue?> updateValueFactory)
@@ -153,14 +208,19 @@ namespace TechnitiumLibrary.ByteTree
             if (key is null)
                 throw new ArgumentNullException(nameof(key));
 
-            byte[] bKey = ConvertToByteKey(key);
+            while (true)
+            {
+                byte[] bKey = ConvertToByteKey(key);
+                EnsureKeyWithinKeySpace(bKey, nameof(key));
 
-            if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, addValueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
-                return addedValue!.Value;
+                if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, addValueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
+                    return addedValue!.Value;
 
-            TValue? updateValue = updateValueFactory(key, existingValue!.Value);
-            existingValue.Value = updateValue;
-            return updateValue;
+                TValue? comparisonValue = existingValue!.Value;
+                TValue? updateValue = updateValueFactory(key, comparisonValue);
+                if (TryUpdate(key, updateValue, comparisonValue))
+                    return updateValue;
+            }
         }
 
         public TValue? AddOrUpdate(TKey key, TValue? addValue, Func<TKey, TValue?, TValue?> updateValueFactory)
@@ -191,6 +251,7 @@ namespace TechnitiumLibrary.ByteTree
                 throw new ArgumentNullException(nameof(key));
 
             byte[] bKey = ConvertToByteKey(key);
+            EnsureKeyWithinKeySpace(bKey, nameof(key));
 
             if (_root.AddNodeValue(bKey, delegate () { return new NodeValue(bKey, valueFactory(key)); }, _keySpace, out NodeValue? addedValue, out NodeValue? existingValue))
                 return addedValue!.Value;
@@ -221,7 +282,12 @@ namespace TechnitiumLibrary.ByteTree
             if (nodeValue is null)
                 return false;
 
-            return nodeValue.TryUpdateValue(newValue, comparisonValue);
+            if (!nodeValue.TryUpdateValue(newValue, comparisonValue))
+                return false;
+
+            // CompareExchange updates a NodeValue even after a concurrent remove detaches it.
+            // Returning false lets AddOrUpdate retry against the node that is installed now.
+            return IsNodeValueInstalled(bKey, nodeValue);
         }
 
         public IEnumerator<TValue?> GetEnumerator()
@@ -331,6 +397,12 @@ namespace TechnitiumLibrary.ByteTree
 
             public bool AddNodeValue(byte[] key, Func<NodeValue> newValue, int keySpace, out NodeValue? addedValue, out NodeValue? existingValue)
             {
+                if (key is null)
+                    throw new ArgumentNullException(nameof(key));
+
+                if (key.Length > MaxKeyLength)
+                    throw new ArgumentOutOfRangeException(nameof(key), "ByteTree key exceeds the allowed maximum length.");
+
                 Node current = this;
 
                 do //try again loop
@@ -341,6 +413,14 @@ namespace TechnitiumLibrary.ByteTree
                             break;
 
                         byte k = key[current._depth];
+                        if (k >= current._children.Length)
+                        {
+                            // key byte outside this tree's keySpace
+                            addedValue = null;
+                            existingValue = null;
+                            return false;
+                        }
+
                         Node child = Volatile.Read(ref current._children[k]);
                         if (child is null)
                         {
@@ -465,7 +545,11 @@ namespace TechnitiumLibrary.ByteTree
                     if (currentNode._children is null)
                         break;
 
-                    Node child = Volatile.Read(ref currentNode._children[key[currentNode._depth]]);
+                    int next = key[currentNode._depth];
+                    if (next >= currentNode._children.Length)
+                        return null; // key byte outside this tree's keySpace
+
+                    Node child = Volatile.Read(ref currentNode._children[next]);
                     if (child is null)
                         return null; //value not found
 
@@ -492,7 +576,11 @@ namespace TechnitiumLibrary.ByteTree
                         if (currentNode._children is null)
                             break;
 
-                        Node child = Volatile.Read(ref currentNode._children[key[currentNode._depth]]);
+                        int next = key[currentNode._depth];
+                        if (next >= currentNode._children.Length)
+                            return null; // key byte outside this tree's keySpace
+
+                        Node child = Volatile.Read(ref currentNode._children[next]);
                         if (child is null)
                             return null; //value not found
 
@@ -765,7 +853,7 @@ namespace TechnitiumLibrary.ByteTree
             #region variables
 
             readonly byte[] _key;
-            TValue? _value;
+            volatile TValue? _value;
 
             #endregion
 

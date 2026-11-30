@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Threading;
 
 namespace TechnitiumLibrary.Security.OTP
 {
@@ -29,24 +30,44 @@ namespace TechnitiumLibrary.Security.OTP
     //TOTP: Time-Based One-Time Password Algorithm 
     //https://datatracker.ietf.org/doc/rfc6238/
 
-    public class Authenticator
+    public class Authenticator : IDisposable
     {
         #region variables
 
         readonly AuthenticatorKeyUri _keyUri;
         readonly byte[] _key;
+        long _lastAcceptedStep = -1;
+        bool _disposed;
 
         #endregion
 
         #region constructor
 
-        public Authenticator(AuthenticatorKeyUri keyUri)
+        public Authenticator(AuthenticatorKeyUri keyUri, long lastAcceptedStep = -1)
         {
             if (!keyUri.Type.Equals("totp", StringComparison.OrdinalIgnoreCase))
                 throw new NotSupportedException($"The authenticator key URI type '{keyUri.Type}' is not supported.");
 
+            if (lastAcceptedStep < -1)
+                throw new ArgumentOutOfRangeException(nameof(lastAcceptedStep));
+
             _keyUri = keyUri;
             _key = Base32.FromBase32String(_keyUri.Secret);
+            _lastAcceptedStep = lastAcceptedStep;
+        }
+
+        #endregion
+
+        #region IDisposable
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            CryptographicOperations.ZeroMemory(_key);
+            _disposed = true;
+            GC.SuppressFinalize(this);
         }
 
         #endregion
@@ -102,15 +123,18 @@ namespace TechnitiumLibrary.Security.OTP
 
         private static string TOTP(byte[] k, DateTime dateTime, int t0 = 0, int period = 30, int digits = 6, string algorithm = "SHA1")
         {
+            return HOTP(k, GetStep(dateTime, t0, period), digits, algorithm);
+        }
+
+        internal static long GetStep(DateTime dateTime, int t0 = 0, int period = 30)
+        {
             if (period <= 0)
                 throw new ArgumentOutOfRangeException(nameof(period), "TOTP period must be greater than zero.");
 
             if (dateTime.Kind == DateTimeKind.Local)
                 dateTime = dateTime.ToUniversalTime();
 
-            long t = (long)Math.Floor(((dateTime - DateTime.UnixEpoch).TotalSeconds - t0) / period);
-
-            return HOTP(k, t, digits, algorithm);
+            return (long)Math.Floor(((dateTime - DateTime.UnixEpoch).TotalSeconds - t0) / period);
         }
 
         #endregion
@@ -119,36 +143,118 @@ namespace TechnitiumLibrary.Security.OTP
 
         public string GetTOTP()
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             return GetTOTP(DateTime.UtcNow);
         }
 
         public string GetTOTP(DateTime dateTime)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             return TOTP(_key, dateTime, 0, _keyUri.Period, _keyUri.Digits, _keyUri.Algorithm);
         }
 
-        public bool IsTOTPValid(string totp, byte fudge = 10)
+        // Default fudge is one period on each side. Cap at MaxTotpFudge so callers cannot open a multi-minute window.
+        public const byte MaxTotpFudge = 2;
+
+        [Obsolete("Use TryValidateTOTP, which consumes the matched step to prevent replay.")]
+        public bool IsTOTPValid(string totp, byte fudge = 1)
         {
+            return TryValidateTOTP(totp, out _, fudge);
+        }
+
+        // RFC 6238 §5.2: a successful step must not be accepted again.
+        public bool TryValidateTOTP(string totp, out long matchedStep, byte fudge = 1)
+        {
+            if (!TryMatchTotp(totp, out matchedStep, fudge))
+                return false;
+
+            return AcceptStep(matchedStep);
+        }
+
+        bool TryMatchTotp(string totp, out long matchedStep, byte fudge)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            matchedStep = -1;
+
+            if (fudge > MaxTotpFudge)
+                fudge = MaxTotpFudge;
+
+            if (totp is null)
+                return false;
+
             DateTime utcNow = DateTime.UtcNow;
-
-            if (GetTOTP(utcNow).Equals(totp))
-                return true;
-
             int period = _keyUri.Period;
-            int seconds;
+            ReadOnlySpan<byte> presented = System.Text.Encoding.ASCII.GetBytes(totp);
+
+            // Prefer the current step, then past steps, then future ones so a +fudge match cannot
+            // advance the replay floor past "now" and lock out the legitimate current code.
+            if (TryMatchStep(utcNow, presented, out matchedStep))
+                return true;
 
             for (int i = 1; i <= fudge; i++)
             {
-                seconds = i * period;
-
-                if (GetTOTP(utcNow.AddSeconds(seconds)).Equals(totp))
+                if (TryMatchStep(utcNow.AddSeconds(-(i * period)), presented, out matchedStep))
                     return true;
+            }
 
-                if (GetTOTP(utcNow.AddSeconds(-seconds)).Equals(totp))
+            for (int i = 1; i <= fudge; i++)
+            {
+                if (TryMatchStep(utcNow.AddSeconds(i * period), presented, out matchedStep))
                     return true;
             }
 
             return false;
+        }
+
+        bool TryMatchStep(DateTime dateTime, ReadOnlySpan<byte> presented, out long step)
+        {
+            step = GetStep(dateTime, 0, _keyUri.Period);
+            string expected = HOTP(_key, step, _keyUri.Digits, _keyUri.Algorithm);
+            return FixedTimeCodeEquals(expected, presented);
+        }
+
+        bool AcceptStep(long step)
+        {
+            // Record the real matched step so a future-window code cannot be accepted again when that step becomes "now".
+            // TryMatchTotp prefers the current step first, so a legitimate present code is still chosen over a future one.
+            while (true)
+            {
+                long current = Interlocked.Read(ref _lastAcceptedStep);
+                if (step <= current)
+                    return false;
+
+                if (Interlocked.CompareExchange(ref _lastAcceptedStep, step, current) == current)
+                    return true;
+            }
+        }
+
+        public void SeedLastAcceptedStep(long step)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (step < -1)
+                throw new ArgumentOutOfRangeException(nameof(step));
+
+            // Monotonic: never lower the replay floor (would re-open used codes).
+            while (true)
+            {
+                long current = Interlocked.Read(ref _lastAcceptedStep);
+                if (step <= current)
+                    return;
+
+                if (Interlocked.CompareExchange(ref _lastAcceptedStep, step, current) == current)
+                    return;
+            }
+        }
+
+        static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
+        {
+            ReadOnlySpan<byte> expectedBytes = System.Text.Encoding.ASCII.GetBytes(expected);
+            if (expectedBytes.Length != presented.Length)
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(expectedBytes, presented);
         }
 
         #endregion
@@ -157,6 +263,9 @@ namespace TechnitiumLibrary.Security.OTP
 
         public AuthenticatorKeyUri KeyUri
         { get { return _keyUri; } }
+
+        public long LastAcceptedStep
+        { get { return _lastAcceptedStep; } }
 
         #endregion
     }

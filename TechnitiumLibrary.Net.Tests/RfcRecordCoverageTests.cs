@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using IPAddress = System.Net.IPAddress;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.EDnsOptions;
@@ -242,6 +244,68 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(map.TryGetValue(IPAddress.Parse("192.0.2.20"), out string documentation));
             Assert.Equal("doc", documentation);
             Assert.False(map.TryGetValue(IPAddress.Parse("192.0.3.1"), out _));
+        }
+
+        [Fact]
+        public void AddressMapRejectsOverlappingAndNestedRanges()
+        {
+            NetworkMap<string> map = new NetworkMap<string>(AddressFamily.InterNetwork);
+            map.Add("10.0.0.0/8", "outer");
+
+            Assert.Throws<ArgumentException>(() => map.Add("10.1.0.0/16", "nested"));
+            Assert.Throws<ArgumentException>(() => map.Add("10.0.0.0/8", "duplicate"));
+            Assert.Throws<ArgumentException>(() => map.Add("0.0.0.0/0", "container"));
+
+            Assert.True(map.TryGetValue(IPAddress.Parse("10.1.2.3"), out string value));
+            Assert.Equal("outer", value);
+
+            map.Add("192.0.2.0/24", "doc");
+            Assert.True(map.Remove("10.0.0.0/8"));
+            Assert.False(map.TryGetValue(IPAddress.Parse("10.1.2.3"), out _));
+            Assert.True(map.TryGetValue(IPAddress.Parse("192.0.2.1"), out string documentation));
+            Assert.Equal("doc", documentation);
+        }
+
+        [Fact]
+        public async Task LookupsStayValidWhileRangesAreAddedAndRemoved()
+        {
+            NetworkMap<string> map = new NetworkMap<string>(AddressFamily.InterNetwork);
+            map.Add("10.0.0.0/8", "ten");
+
+            Exception failure = null;
+            int running = 1;
+            int lookupsDone = 0;
+
+            Task lookups = Task.Run(delegate ()
+            {
+                try
+                {
+                    while (Volatile.Read(ref running) == 1)
+                    {
+                        if (!map.TryGetValue(IPAddress.Parse("10.1.2.3"), out string value) || (value != "ten"))
+                            throw new InvalidOperationException("Lookup missed 10.1.2.3.");
+
+                        Interlocked.Increment(ref lookupsDone);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                }
+            });
+
+            while (Volatile.Read(ref lookupsDone) == 0)
+                Thread.Yield();
+
+            for (int i = 0; i < 200; i++)
+            {
+                map.Add("192.0.2.0/24", "doc");
+                Assert.True(map.Remove("192.0.2.0/24"));
+            }
+
+            Volatile.Write(ref running, 0);
+            await lookups;
+            Assert.True(failure == null, failure == null ? null : failure.ToString());
         }
 
         static bool ContainsSequence(byte[] haystack, byte[] needle)

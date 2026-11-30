@@ -46,23 +46,31 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly IPEndPoint _localEP;
         readonly IProxyServerConnectionManager _connectionManager;
         readonly TransparentProxyServerMethod _method;
+        readonly bool _allowLocalDestinations;
 
-        EndPoint _remoteEP;
-        IPAddress _staticRemoteAddress;
+        EndPoint? _remoteEP;
+        IPAddress? _staticRemoteAddress;
 
         readonly Socket _listener;
-        readonly ConcurrentDictionary<ProxyServerSession, object> _sessions = new ConcurrentDictionary<ProxyServerSession, object>();
+        readonly ConcurrentDictionary<ProxyServerSession, object?> _sessions = new ConcurrentDictionary<ProxyServerSession, object?>();
+        readonly int _maxSessions;
+        readonly ProxySessionSourceLimiter _sourceLimiter = new ProxySessionSourceLimiter();
 
         #endregion
 
         #region constructors
 
-        public TransparentProxyServer(IProxyServerConnectionManager connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10)
-            : this(new IPEndPoint(IPAddress.Any, 8081), connectionManager, method, backlog)
+        public TransparentProxyServer(IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions, bool allowLocalDestinations = false)
+            : this(new IPEndPoint(IPAddress.Any, 8081), connectionManager, method, backlog, maxSessions, allowLocalDestinations)
         { }
 
-        public TransparentProxyServer(IPEndPoint localEP, IProxyServerConnectionManager connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10)
+        // allowLocalDestinations: when the connection manager forwards to another proxy (ResolvesDestinationsLocally=false), loopback/private/link-local/metadata
+        // destinations are refused unless this is true.
+        public TransparentProxyServer(IPEndPoint localEP, IProxyServerConnectionManager? connectionManager = null, TransparentProxyServerMethod method = TransparentProxyServerMethod.DNAT, int backlog = 10, int maxSessions = HttpProxyServer.DefaultMaxSessions, bool allowLocalDestinations = false)
         {
+            if (maxSessions < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxSessions));
+
             if (method != TransparentProxyServerMethod.Tunnel)
             {
                 if (Environment.OSVersion.Platform != PlatformID.Unix)
@@ -84,12 +92,11 @@ namespace TechnitiumLibrary.Net.Proxy
             _listener.Listen(backlog);
             _listener.NoDelay = true;
 
-            _localEP = (IPEndPoint)_listener.LocalEndPoint;
-            _connectionManager = connectionManager;
+            _localEP = (IPEndPoint)_listener.LocalEndPoint!;
+            _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
             _method = method;
-
-            if (_connectionManager == null)
-                _connectionManager = new DefaultProxyServerConnectionManager();
+            _maxSessions = maxSessions;
+            _allowLocalDestinations = allowLocalDestinations;
 
             //accept requests async
             int tasks = Environment.ProcessorCount;
@@ -119,7 +126,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (_listener != null)
                     _listener.Dispose();
 
-                foreach (KeyValuePair<ProxyServerSession, object> session in _sessions)
+                foreach (KeyValuePair<ProxyServerSession, object?> session in _sessions)
                     session.Key.Dispose();
 
                 _sessions.Clear();
@@ -136,19 +143,49 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             try
             {
-                while (true)
+                while (!_disposed)
                 {
-                    Socket socket = await _listener.AcceptAsync();
+                    Socket socket;
 
-                    ProxyServerSession session = new ProxyServerSession(this, socket, _connectionManager, _method);
-
-                    session.Disposed += delegate (object sender, EventArgs e)
+                    try
                     {
-                        _sessions.TryRemove(sender as ProxyServerSession, out _);
+                        socket = await _listener.AcceptAsync();
+                    }
+                    catch (Exception ex) when (SocksProxyServer.ShouldContinueAcceptLoop(ex, _disposed))
+                    {
+                        await Task.Delay(SocksProxyServer.AcceptLoopBackoffMilliseconds);
+                        continue;
+                    }
+
+                    if (_sessions.Count >= _maxSessions)
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
+                    if (!_sourceLimiter.TryAcquire(socket, out IPAddress? source))
+                    {
+                        socket.Dispose();
+                        continue;
+                    }
+
+                    ProxyServerSession session = new ProxyServerSession(this, socket, _connectionManager, _method, _allowLocalDestinations);
+
+                    session.Disposed += delegate (object? sender, EventArgs e)
+                    {
+                        if (_sessions.TryRemove((sender as ProxyServerSession)!, out _))
+                            _sourceLimiter.Release(source!);
                     };
 
                     if (_sessions.TryAdd(session, null))
+                    {
                         _ = session.StartAsync();
+                    }
+                    else
+                    {
+                        _sourceLimiter.Release(source!);
+                        session.Dispose();
+                    }
                 }
             }
             finally
@@ -164,13 +201,20 @@ namespace TechnitiumLibrary.Net.Proxy
         public IPEndPoint LocalEndPoint
         { get { return _localEP; } }
 
-        public EndPoint RemoteEndPoint
+        // Maximum concurrent sessions accepted from one remote source (IPv6 sources are grouped by /64). Applies to connections accepted after the value is set.
+        public int MaxSessionsPerSource
+        {
+            get { return _sourceLimiter.MaxSessionsPerSource; }
+            set { _sourceLimiter.MaxSessionsPerSource = value; }
+        }
+
+        public EndPoint? RemoteEndPoint
         {
             get { return _remoteEP; }
             set { _remoteEP = value; }
         }
 
-        public IPAddress StaticRemoteAddress
+        public IPAddress? StaticRemoteAddress
         {
             get { return _staticRemoteAddress; }
             set { _staticRemoteAddress = value; }
@@ -182,7 +226,7 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             #region events
 
-            public event EventHandler Disposed;
+            public event EventHandler? Disposed;
 
             #endregion
 
@@ -192,19 +236,21 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly Socket _localSocket;
             readonly IProxyServerConnectionManager _connectionManager;
             readonly TransparentProxyServerMethod _method;
+            readonly bool _blockLocalDestinations;
 
-            Socket _remoteSocket;
+            Socket? _remoteSocket;
 
             #endregion
 
             #region constructor
 
-            public ProxyServerSession(TransparentProxyServer server, Socket localSocket, IProxyServerConnectionManager connectionManager, TransparentProxyServerMethod method)
+            public ProxyServerSession(TransparentProxyServer server, Socket localSocket, IProxyServerConnectionManager connectionManager, TransparentProxyServerMethod method, bool allowLocalDestinations = false)
             {
                 _server = server;
                 _localSocket = localSocket;
                 _connectionManager = connectionManager;
                 _method = method;
+                _blockLocalDestinations = HttpProxyServer.ShouldBlockLocalDestinations(connectionManager, allowLocalDestinations);
             }
 
             #endregion
@@ -212,7 +258,7 @@ namespace TechnitiumLibrary.Net.Proxy
             #region IDisposable
 
             bool _disposed;
-            readonly object _disposeLock = new object();
+            readonly Lock _disposeLock = new Lock();
 
             public void Dispose()
             {
@@ -228,11 +274,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     if (disposing)
                     {
-                        if (_localSocket != null)
-                            _localSocket.Dispose();
-
-                        if (_remoteSocket != null)
-                            _remoteSocket.Dispose();
+                        _localSocket?.Dispose();
+                        _remoteSocket?.Dispose();
                     }
 
                     _disposed = true;
@@ -244,7 +287,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region private
 
-            private EndPoint GetOriginalDestination()
+            private EndPoint? GetOriginalDestination()
             {
                 try
                 {
@@ -302,7 +345,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             if (_server._staticRemoteAddress is null)
                                 return _localSocket.LocalEndPoint as IPEndPoint;
                             else
-                                return new IPEndPoint(_server._staticRemoteAddress, (_localSocket.LocalEndPoint as IPEndPoint).Port);
+                                return new IPEndPoint(_server._staticRemoteAddress, (_localSocket.LocalEndPoint as IPEndPoint)!.Port);
                     }
                 }
                 catch
@@ -321,14 +364,22 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 try
                 {
-                    EndPoint originalDestinationEP = GetOriginalDestination();
+                    EndPoint? originalDestinationEP = GetOriginalDestination();
                     if (originalDestinationEP is null)
                         return;
 
-                    _remoteSocket = await _connectionManager.ConnectAsync(originalDestinationEP);
+                    if (HttpProxyServer.IsSelfDestination(originalDestinationEP, _server._localEP))
+                        return;
 
-                    //pipe sockets
-                    _ = _localSocket.PipeToAsync(_remoteSocket).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                    if (_blockLocalDestinations && HttpProxyServer.IsLocalDestination(originalDestinationEP))
+                        return;
+
+                    // Dispose can run while connect is still in flight; assign under the same lock Dispose uses.
+                    Socket remote = await _connectionManager.ConnectAsync(originalDestinationEP);
+                    if (!HttpProxyServer.TryAssignSocket(_disposeLock, ref _disposed, ref _remoteSocket, remote))
+                        return;
+
+                    _ = _localSocket.PipeToAsync(_remoteSocket, 64 * 1024, HttpProxyServer.ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
                     dontDispose = true;
                 }
                 finally

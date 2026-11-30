@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2025  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -22,6 +22,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -34,7 +35,7 @@ namespace TechnitiumLibrary.Net.Proxy
         Socks5 = 2
     }
 
-    public abstract class NetProxy : IWebProxy, IProxyServerConnectionManager
+    public abstract class NetProxy : IWebProxy, IProxyServerConnectionManager, IDisposable
     {
         #region variables
 
@@ -43,19 +44,21 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly NetProxyType _type;
 
         protected readonly EndPoint _proxyEP;
-        protected readonly NetworkCredential _credential;
+        protected readonly NetworkCredential? _credential;
 
-        protected NetProxy _viaProxy;
+        protected NetProxy? _viaProxy;
         IReadOnlyCollection<NetProxyBypassItem> _bypassList = new List<NetProxyBypassItem> { new NetProxyBypassItem("127.0.0.0/8"), new NetProxyBypassItem("169.254.0.0/16"), new NetProxyBypassItem("fe80::/10"), new NetProxyBypassItem("::1"), new NetProxyBypassItem("localhost") };
 
         HttpProxyServer _httpProxyServer;
+        NetworkCredential? _ephemeralProxyCredential;
         readonly object _httpProxyServerLock = new object();
+        bool _disposed;
 
         #endregion
 
         #region constructor
 
-        protected NetProxy(NetProxyType type, EndPoint proxyEP, NetworkCredential credential = null)
+        protected NetProxy(NetProxyType type, EndPoint proxyEP, NetworkCredential? credential = null)
         {
             _type = type;
             _proxyEP = proxyEP;
@@ -66,19 +69,19 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region static
 
-        public static NetProxy CreateHttpProxy(string address, int port = 8080, NetworkCredential credential = null)
+        public static NetProxy CreateHttpProxy(string address, int port = 8080, NetworkCredential? credential = null)
         {
             return new HttpProxy(EndPointExtensions.GetEndPoint(address, port), credential);
         }
 
-        public static NetProxy CreateHttpProxy(EndPoint proxyEP, NetworkCredential credential = null)
+        public static NetProxy CreateHttpProxy(EndPoint proxyEP, NetworkCredential? credential = null)
         {
             return new HttpProxy(proxyEP, credential);
         }
 
-        public static NetProxy CreateSystemHttpProxy()
+        public static NetProxy? CreateSystemHttpProxy()
         {
-            IWebProxy proxy = WebRequest.DefaultWebProxy;
+            IWebProxy? proxy = WebRequest.DefaultWebProxy;
             if (proxy == null)
                 return null; //no proxy configured
 
@@ -87,30 +90,30 @@ namespace TechnitiumLibrary.Net.Proxy
             if (proxy.IsBypassed(testUri))
                 return null; //no proxy configured
 
-            Uri proxyAddress = proxy.GetProxy(testUri);
-            if (proxyAddress.Equals(testUri))
+            Uri? proxyAddress = proxy.GetProxy(testUri);
+            if ((proxyAddress is null) || proxyAddress.Equals(testUri))
                 return null; //no proxy configured
 
             NetworkCredential credential = proxy.Credentials?.GetCredential(proxyAddress, "BASIC");
             return new HttpProxy(EndPointExtensions.GetEndPoint(proxyAddress.Host, proxyAddress.Port), credential);
         }
 
-        public static NetProxy CreateSocksProxy(string address, int port = 1080, NetworkCredential credential = null)
+        public static NetProxy CreateSocksProxy(string address, int port = 1080, NetworkCredential? credential = null)
         {
             return new SocksProxy(EndPointExtensions.GetEndPoint(address, port), credential);
         }
 
-        public static NetProxy CreateSocksProxy(EndPoint proxyEP, NetworkCredential credential = null)
+        public static NetProxy CreateSocksProxy(EndPoint proxyEP, NetworkCredential? credential = null)
         {
             return new SocksProxy(proxyEP, credential);
         }
 
-        public static NetProxy CreateProxy(NetProxyType type, string address, int port, string username, string password)
+        public static NetProxy CreateProxy(NetProxyType type, string address, int port, string? username, string? password)
         {
             return CreateProxy(type, address, port, string.IsNullOrEmpty(username) ? null : new NetworkCredential(username, password));
         }
 
-        public static NetProxy CreateProxy(NetProxyType type, string address, int port, NetworkCredential credential = null)
+        public static NetProxy CreateProxy(NetProxyType type, string address, int port, NetworkCredential? credential = null)
         {
             switch (type)
             {
@@ -125,7 +128,7 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        public static NetProxy CreateProxy(NetProxyType type, EndPoint proxyEP, NetworkCredential credential = null)
+        public static NetProxy CreateProxy(NetProxyType type, EndPoint proxyEP, NetworkCredential? credential = null)
         {
             switch (type)
             {
@@ -144,18 +147,50 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region protected
 
-        protected static async Task<Socket> GetTcpConnectionAsync(EndPoint ep, CancellationToken cancellationToken)
+        internal const int DefaultConnectTimeoutMilliseconds = 30000;
+
+        protected static Task<Socket> GetTcpConnectionAsync(EndPoint ep, CancellationToken cancellationToken)
         {
+            return GetTcpConnectionAsync(ep, DefaultConnectTimeoutMilliseconds, cancellationToken);
+        }
+
+        // A black-holed proxy address must not leave ConnectAsync pending until the OS gives up.
+        internal static async Task<Socket> GetTcpConnectionAsync(EndPoint ep, int connectTimeoutMilliseconds, CancellationToken cancellationToken)
+        {
+            using CancellationTokenSource connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectTimeout.CancelAfter(connectTimeoutMilliseconds);
+
             if (ep.AddressFamily == AddressFamily.Unspecified)
-                ep = await ep.GetIPEndPointAsync(cancellationToken: cancellationToken);
+                ep = await ep.GetIPEndPointAsync(cancellationToken: connectTimeout.Token);
 
             Socket socket = new Socket(ep.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            await socket.ConnectAsync(ep, cancellationToken);
+            try
+            {
+                await socket.ConnectAsync(ep, connectTimeout.Token);
+                socket.NoDelay = true;
+                return socket;
+            }
+            catch
+            {
+                try
+                {
+                    socket.Dispose();
+                }
+                catch
+                { }
 
-            socket.NoDelay = true;
+                throw;
+            }
+        }
 
-            return socket;
+        // Control-plane connection to this proxy, routed through ViaProxy when chained.
+        protected Task<Socket> GetProxyControlConnectionAsync(CancellationToken cancellationToken = default)
+        {
+            if (_viaProxy is null)
+                return GetTcpConnectionAsync(_proxyEP, cancellationToken);
+
+            return _viaProxy.ConnectAsync(_proxyEP, cancellationToken);
         }
 
         protected abstract Task<Socket> ConnectAsync(EndPoint remoteEP, Socket viaSocket, CancellationToken cancellationToken);
@@ -166,6 +201,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public virtual Uri GetProxy(Uri destination)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             if (IsBypassed(destination))
                 return destination;
 
@@ -173,12 +210,41 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 lock (_httpProxyServerLock)
                 {
+                    // re-check under lock so a concurrent Dispose cannot leave an orphan relay behind
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+
                     if (_httpProxyServer == null)
-                        _httpProxyServer = new HttpProxyServer(this);
+                    {
+                        // Random Basic credential so other local processes cannot use this relay / Tor circuit.
+                        string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+                        _ephemeralProxyCredential = new NetworkCredential("netproxy", password);
+                        // This relay only adapts the local application's own requests to this proxy (IWebProxy), so local destinations stay the application's choice.
+                        _httpProxyServer = new HttpProxyServer(this, new FixedCredentialAuthenticationManager(_ephemeralProxyCredential), allowLocalDestinations: true);
+
+                        // Every request comes from the local application over loopback, so the per-source cap would only throttle it.
+                        _httpProxyServer.MaxSessionsPerSource = HttpProxyServer.DefaultMaxSessions;
+                    }
                 }
             }
 
             return new Uri("http://" + _httpProxyServer.LocalEndPoint.ToString());
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            lock (_httpProxyServerLock)
+            {
+                _disposed = true;
+
+                _httpProxyServer?.Dispose();
+                _httpProxyServer = null;
+                _ephemeralProxyCredential = null;
+            }
+
+            GC.SuppressFinalize(this);
         }
 
         public bool IsBypassed(Uri host)
@@ -203,7 +269,7 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 using Socket socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
                 {
-                    return GetTcpConnectionAsync(_proxyEP, cancellationToken1);
+                    return GetProxyControlConnectionAsync(cancellationToken1);
                 }, timeout, cancellationToken);
 
                 return true;
@@ -215,6 +281,21 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 return false;
             }
+        }
+
+        // Detect ViaProxy cycles that would stack-overflow in ConnectAsync before any await.
+        internal static bool WouldCreateViaProxyCycle(NetProxy proxy, NetProxy? via)
+        {
+            NetProxy? current = via;
+            while (current is not null)
+            {
+                if (ReferenceEquals(current, proxy))
+                    return true;
+
+                current = current._viaProxy;
+            }
+
+            return false;
         }
 
         public virtual Task<bool> IsUdpAvailableAsync(CancellationToken cancellationToken = default)
@@ -229,8 +310,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public async Task<Socket> ConnectAsync(IReadOnlyCollection<IPAddress> addresses, int port, CancellationToken cancellationToken = default)
         {
-            IPEndPoint endPoint = null;
-            Exception lastException = null;
+            IPEndPoint? endPoint = null;
+            Exception? lastException = null;
 
             foreach (IPAddress address in addresses)
             {
@@ -249,7 +330,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
             }
 
-            ExceptionDispatchInfo.Throw(lastException);
+            ExceptionDispatchInfo.Throw(lastException!);
             throw new InvalidOperationException();
         }
 
@@ -263,6 +344,10 @@ namespace TechnitiumLibrary.Net.Proxy
             else
                 return await ConnectAsync(remoteEP, await _viaProxy.ConnectAsync(_proxyEP, cancellationToken), cancellationToken);
         }
+
+        // Upstream proxies (SOCKS/HTTP/Tor) must receive hostnames unresolved so they can route .onion and avoid local DNS leaks.
+        public bool ResolvesDestinationsLocally
+        { get { return false; } }
 
         public virtual Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
         {
@@ -284,12 +369,27 @@ namespace TechnitiumLibrary.Net.Proxy
             return CreateTunnelProxyAsync(EndPointExtensions.GetEndPoint(address, port), enableSsl, ignoreCertificateErrors, cancellationToken);
         }
 
-        public async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl = false, bool ignoreCertificateErrors = false, CancellationToken cancellationToken = default)
+        public Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl = false, bool ignoreCertificateErrors = false, CancellationToken cancellationToken = default)
         {
-            return new TunnelProxy(await ConnectAsync(remoteEP, cancellationToken), remoteEP, enableSsl, ignoreCertificateErrors);
+            return CreateTunnelProxyAsync(remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost: null, cancellationToken);
         }
 
-        public virtual Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool> isResponseValid = null, CancellationToken cancellationToken = default)
+        public async Task<TunnelProxy> CreateTunnelProxyAsync(EndPoint remoteEP, bool enableSsl, bool ignoreCertificateErrors, string? sslTargetHost, CancellationToken cancellationToken = default)
+        {
+            Socket socket = await ConnectAsync(remoteEP, cancellationToken);
+
+            try
+            {
+                return new TunnelProxy(socket, remoteEP, enableSsl, ignoreCertificateErrors, sslTargetHost);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        public virtual Task<int> UdpQueryAsync(ArraySegment<byte> request, ArraySegment<byte> response, EndPoint remoteEP, int timeout = 10000, int retries = 1, bool expBackoffTimeout = false, Func<int, bool>? isResponseValid = null, CancellationToken cancellationToken = default)
         {
             throw new NotSupportedException("UDP transport is not supported by the proxy protocol.");
         }
@@ -310,19 +410,29 @@ namespace TechnitiumLibrary.Net.Proxy
         public int Port
         { get { return _proxyEP.GetPort(); } }
 
-        public NetworkCredential Credential
+        public NetworkCredential? Credential
         { get { return _credential; } }
 
-        ICredentials IWebProxy.Credentials
+        ICredentials? IWebProxy.Credentials
         {
-            get { return _credential; }
+            // Prefer the ephemeral loopback proxy credential created by GetProxy(); fall back to upstream creds.
+            get { return (ICredentials?)_ephemeralProxyCredential ?? _credential; }
             set { throw new NotImplementedException(); }
         }
 
-        public NetProxy ViaProxy
+        internal NetworkCredential? EphemeralProxyCredential
+        { get { return _ephemeralProxyCredential; } }
+
+        public NetProxy? ViaProxy
         {
             get { return _viaProxy; }
-            set { _viaProxy = value; }
+            set
+            {
+                if ((value is not null) && WouldCreateViaProxyCycle(this, value))
+                    throw new ArgumentException("ViaProxy must not form a cycle.", nameof(value));
+
+                _viaProxy = value;
+            }
         }
 
         public IReadOnlyCollection<NetProxyBypassItem> BypassList
@@ -342,12 +452,40 @@ namespace TechnitiumLibrary.Net.Proxy
         class NoProxy : NetProxy
         {
             public NoProxy()
-                : base(NetProxyType.None, null, null)
+                : base(NetProxyType.None, null!, null)
             { }
 
             protected override Task<Socket> ConnectAsync(EndPoint remoteEP, Socket viaSocket, CancellationToken cancellationToken)
             {
                 throw new NotImplementedException();
+            }
+        }
+
+        sealed class FixedCredentialAuthenticationManager : IProxyServerAuthenticationManager
+        {
+            readonly NetworkCredential _credential;
+
+            public FixedCredentialAuthenticationManager(NetworkCredential credential)
+            {
+                _credential = credential ?? throw new ArgumentNullException(nameof(credential));
+            }
+
+            public bool Authenticate(string username, string password)
+            {
+                byte[] user = System.Text.Encoding.UTF8.GetBytes(username ?? string.Empty);
+                byte[] expectedUser = System.Text.Encoding.UTF8.GetBytes(_credential.UserName ?? string.Empty);
+                byte[] pass = System.Text.Encoding.UTF8.GetBytes(password ?? string.Empty);
+                byte[] expectedPass = System.Text.Encoding.UTF8.GetBytes(_credential.Password ?? string.Empty);
+
+                bool userOk = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Security.Cryptography.SHA256.HashData(user),
+                    System.Security.Cryptography.SHA256.HashData(expectedUser));
+                bool passOk = System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Security.Cryptography.SHA256.HashData(pass),
+                    System.Security.Cryptography.SHA256.HashData(expectedPass));
+
+                // Hash first so unequal lengths still compare in fixed time via FixedTimeEquals on digests.
+                return userOk && passOk;
             }
         }
     }

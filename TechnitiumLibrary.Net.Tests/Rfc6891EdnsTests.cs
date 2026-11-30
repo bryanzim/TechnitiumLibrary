@@ -61,7 +61,7 @@ namespace TechnitiumLibrary.Net.Tests
             DnsDatagram message = QueryWithoutEdns();
 
             Assert.Null(message.EDNS);
-            Assert.Throws<InvalidOperationException>(() => message.CloneWithEDnsOptions(Array.Empty<EDnsOption>()));
+            Assert.Throws<InvalidOperationException>(() => message.CloneWithEDns(Array.Empty<EDnsOption>()));
         }
 
         [Fact]
@@ -72,7 +72,7 @@ namespace TechnitiumLibrary.Net.Tests
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)],
                 additional: [glue]);
 
-            DnsDatagram cloned = message.CloneWithEDnsOptions(1232, DnsResponseCode.NoError, 0, EDnsHeaderFlags.DNSSEC_OK, [new EDnsOption(EDnsOptionCode.EDNS_EXPIRE, new EDnsExpireOptionData(60))]);
+            DnsDatagram cloned = message.CloneWithEDns(1232, DnsResponseCode.NoError, 0, EDnsHeaderFlags.DNSSEC_OK, [new EDnsOption(EDnsOptionCode.EDNS_EXPIRE, new EDnsExpireOptionData(60))]);
             DnsDatagram read = DnsWire.RoundTrip(cloned);
 
             Assert.True(read.DnssecOk);

@@ -39,7 +39,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
         EDnsClientSubnetAddressFamily _family;
         byte _sourcePrefixLength;
         byte _scopePrefixLength;
-        IPAddress _address;
+        IPAddress _address = null!;
 
         #endregion
 
@@ -50,10 +50,22 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
             switch (address.AddressFamily)
             {
                 case AddressFamily.InterNetwork:
+                    if (sourcePrefixLength > 32)
+                        throw new ArgumentOutOfRangeException(nameof(sourcePrefixLength));
+
+                    if (scopePrefixLength > 32)
+                        throw new ArgumentOutOfRangeException(nameof(scopePrefixLength));
+
                     _family = EDnsClientSubnetAddressFamily.IPv4;
                     break;
 
                 case AddressFamily.InterNetworkV6:
+                    if (sourcePrefixLength > 128)
+                        throw new ArgumentOutOfRangeException(nameof(sourcePrefixLength));
+
+                    if (scopePrefixLength > 128)
+                        throw new ArgumentOutOfRangeException(nameof(scopePrefixLength));
+
                     _family = EDnsClientSubnetAddressFamily.IPv6;
                     break;
 
@@ -74,17 +86,14 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         #region static
 
-        public static EDnsOption[] GetEDnsClientSubnetOption(byte sourcePrefixLength, byte scopePrefixLength, IPAddress address)
+        public static EDnsOption GetEDnsClientSubnetOption(byte sourcePrefixLength, byte scopePrefixLength, IPAddress address)
         {
-            return new EDnsOption[] { new EDnsOption(EDnsOptionCode.EDNS_CLIENT_SUBNET, new EDnsClientSubnetOptionData(sourcePrefixLength, scopePrefixLength, address)) };
+            return new EDnsOption(EDnsOptionCode.EDNS_CLIENT_SUBNET, new EDnsClientSubnetOptionData(sourcePrefixLength, scopePrefixLength, address));
         }
 
-        public static EDnsOption[] GetEDnsClientSubnetOption(NetworkAddress eDnsClientSubnet)
+        public static EDnsOption GetEDnsClientSubnetOption(NetworkAddress eDnsClientSubnet)
         {
-            if (eDnsClientSubnet is null)
-                return null;
-
-            return new EDnsOption[] { new EDnsOption(EDnsOptionCode.EDNS_CLIENT_SUBNET, new EDnsClientSubnetOptionData(eDnsClientSubnet.PrefixLength, 0, eDnsClientSubnet.Address)) };
+            return new EDnsOption(EDnsOptionCode.EDNS_CLIENT_SUBNET, new EDnsClientSubnetOptionData(eDnsClientSubnet.PrefixLength, 0, eDnsClientSubnet.Address));
         }
 
         static void MaskAddressToPrefix(Span<byte> buffer, int count, int prefixLength)
@@ -94,12 +103,27 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
                 buffer[count - 1] &= (byte)(0xFF << unusedBits);
         }
 
+        static void EnsureAddressBitsBeyondPrefixAreZero(ReadOnlySpan<byte> buffer, int count, int prefixLength)
+        {
+            //RFC 7871 section 6: ADDRESS bits beyond SOURCE PREFIX-LENGTH MUST be zero.
+            int unusedBits = (count * 8) - prefixLength;
+            if ((unusedBits > 0) && (count > 0))
+            {
+                byte mask = (byte)((1 << unusedBits) - 1);
+                if ((buffer[count - 1] & mask) != 0)
+                    throw new DnsClientException("EDNS Client Subnet ADDRESS has non-zero bits beyond SOURCE PREFIX-LENGTH.");
+            }
+        }
+
         #endregion
 
         #region protected
 
         protected override void ReadOptionData(Stream s)
         {
+            if (_length < 4)
+                throw new DnsClientException("EDNS Client Subnet option must be at least 4 octets.");
+
             _family = (EDnsClientSubnetAddressFamily)DnsDatagram.ReadUInt16NetworkOrder(s);
             _sourcePrefixLength = s.ReadByteValue();
             _scopePrefixLength = s.ReadByteValue();
@@ -108,24 +132,39 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
             if ((count * 8) < _sourcePrefixLength)
                 count++;
 
+            if (_length != 4 + count)
+                throw new DnsClientException("EDNS Client Subnet ADDRESS length does not match SOURCE PREFIX-LENGTH.");
+
             switch (_family)
             {
                 case EDnsClientSubnetAddressFamily.IPv4:
                     {
+                        if (_sourcePrefixLength > 32)
+                            throw new DnsClientException("EDNS Client Subnet IPv4 source prefix length cannot exceed 32.");
+
+                        if (_scopePrefixLength > 32)
+                            throw new DnsClientException("EDNS Client Subnet IPv4 scope prefix length cannot exceed 32.");
+
                         Span<byte> buffer = stackalloc byte[4];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
-                        MaskAddressToPrefix(buffer, count, _sourcePrefixLength);
+                        EnsureAddressBitsBeyondPrefixAreZero(buffer, count, _sourcePrefixLength);
                         _address = new IPAddress(buffer);
                     }
                     break;
 
                 case EDnsClientSubnetAddressFamily.IPv6:
                     {
+                        if (_sourcePrefixLength > 128)
+                            throw new DnsClientException("EDNS Client Subnet IPv6 source prefix length cannot exceed 128.");
+
+                        if (_scopePrefixLength > 128)
+                            throw new DnsClientException("EDNS Client Subnet IPv6 scope prefix length cannot exceed 128.");
+
                         Span<byte> buffer = stackalloc byte[16];
                         buffer.Clear();
                         s.ReadExactly(buffer.Slice(0, count));
-                        MaskAddressToPrefix(buffer, count, _sourcePrefixLength);
+                        EnsureAddressBitsBeyondPrefixAreZero(buffer, count, _sourcePrefixLength);
                         _address = new IPAddress(buffer);
                     }
                     break;
@@ -180,7 +219,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -247,7 +286,16 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
         { get { return _address; } }
 
         public override int UncompressedLength
-        { get { return 2 + 1 + 1 + (_family == EDnsClientSubnetAddressFamily.IPv4 ? 4 : 16); } }
+        {
+            get
+            {
+                int count = _sourcePrefixLength / 8;
+                if ((count * 8) < _sourcePrefixLength)
+                    count++;
+
+                return 2 + 1 + 1 + count;
+            }
+        }
 
         public bool AdvancedForwardingClientSubnet { get; set; }
 

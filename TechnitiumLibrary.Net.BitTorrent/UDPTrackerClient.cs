@@ -37,6 +37,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
         DateTime _connectionIdExpires = DateTime.UtcNow;
 
         const int TIMEOUT = 15000;
+        internal const int MaxPeers = HttpTrackerClient.MaxPeers;
 
         #endregion
 
@@ -115,19 +116,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 request[83] = Convert.ToByte(@event);
 
                 //ip address 32bit
-                if (clientEP.Address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    switch (clientEP.Address.ToString())
-                    {
-                        case "0.0.0.0":
-                        case "127.0.0.1":
-                            break;
-
-                        default:
-                            Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
-                            break;
-                    }
-                }
+                WriteClientAddress(request, clientEP, _proxy is not null);
 
                 //key 32bit
                 Buffer.BlockCopy(_clientID.ClientKey, 0, request, 88, 4);
@@ -143,7 +132,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(portBuffer, 2, request, 96, 2);
             }
 
-            byte[] buffer = new byte[1024];
+            byte[] buffer = new byte[GetAnnounceResponseBufferSize(_clientID.NumWant)];
             int bytesReceived;
 
             if (_proxy == null)
@@ -171,6 +160,67 @@ namespace TechnitiumLibrary.Net.BitTorrent
             return response;
         }
 
+        // The ip address field of the announce request stays zero (the tracker uses the source address it sees) when the request goes through a proxy,
+        // so the host's own address is not disclosed. It is also zero for unspecified, loopback and private LAN addresses and for IPv6.
+        internal static void WriteClientAddress(byte[] request, IPEndPoint clientEP, bool useProxy)
+        {
+            if (useProxy || (clientEP is null) || (clientEP.Address.AddressFamily != AddressFamily.InterNetwork))
+                return;
+
+            if (IsPrivateClientAddress(clientEP.Address))
+                return;
+
+            Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
+        }
+
+        // Windows reports an ICMP port-unreachable as a ConnectionReset on a later receive of an unconnected UDP socket, which would abort the announce.
+        internal static Socket CreateTrackerSocket(AddressFamily addressFamily)
+        {
+            Socket socket = new Socket(addressFamily, SocketType.Dgram, ProtocolType.Udp);
+
+            try
+            {
+                UdpSocketHelper.TryDisableConnectionReset(socket);
+                return socket;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        // Resolves the tracker host once and requires every returned address to be allowed (not only the first one), so a name that also
+        // answers with a loopback/private address is rejected instead of being filtered only when that address happens to be selected.
+        internal static async Task<IPEndPoint> ResolveTrackerEndPointAsync(string host, int port, Func<string, Task<IPAddress[]>> resolver = null)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            IPAddress[] addresses;
+
+            if (IPAddress.TryParse(host, out IPAddress literal))
+            {
+                addresses = new[] { literal };
+            }
+            else
+            {
+                resolver ??= name => System.Net.Dns.GetHostAddressesAsync(name);
+                addresses = await resolver(host);
+            }
+
+            if (!AreTrackerAddressesAllowed(addresses))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            foreach (IPAddress address in addresses)
+            {
+                if (address is not null)
+                    return new IPEndPoint(address, port);
+            }
+
+            throw new TrackerClientException("Tracker URI host is not allowed.");
+        }
+
         static bool IsTrackerDatagram(byte[] response, int received, byte[] transactionID, byte expectedAction)
         {
             if (received < 8)
@@ -190,23 +240,49 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if ((length < 8) || (buffer[0] != 0) || (buffer[1] != 0) || (buffer[2] != 0) || (buffer[3] != 3))
                 return;
 
-            string message = Encoding.UTF8.GetString(buffer, 8, length - 8);
-            if (message.Length == 0)
+            //the message is attacker-controlled: truncate and strip control characters the same way as the HTTP tracker failure reason
+            string message = length > 8
+                ? TrackerClient.FormatTrackerFailureReason(new Bencoding(BencodingType.String, buffer.AsSpan(8, Math.Min(length - 8, 256)).ToArray()))
+                : "";
+
+            if (message.Trim().Length == 0)
                 message = "Tracker returned an error.";
 
             throw new TrackerClientException(message);
         }
 
-        static bool AnnouncePeersAreIPv6(Socket udpSocket, SocksProxyUdpAssociateHandler proxyHandler)
-        {
-            if (proxyHandler != null)
-                return (proxyHandler.LastRemoteEndPoint is IPEndPoint trackerEndPoint) && (trackerEndPoint.AddressFamily == AddressFamily.InterNetworkV6);
+        internal const int MaxAnnounceResponseBytes = 64 * 1024;
 
-            return (udpSocket != null) && (udpSocket.AddressFamily == AddressFamily.InterNetworkV6);
+        internal static int GetAnnounceResponseBufferSize(int numWant)
+        {
+            const int headerBytes = 20;
+            const int peerBytes = 6;
+            const int minimumBytes = 1024;
+
+            if (numWant < 0)
+                numWant = 0;
+
+            long size = headerBytes + ((long)peerBytes * numWant);
+            if (size < minimumBytes)
+                size = minimumBytes;
+
+            if (size > MaxAnnounceResponseBytes)
+                return MaxAnnounceResponseBytes;
+
+            return (int)size;
         }
 
-        private static void ParsePeersIPv4(byte[] response, int responseLength, List<IPEndPoint> peers)
+        internal static void ParseAnnouncePeers(byte[] response, int responseLength, List<IPEndPoint> peers)
         {
+            // BEP 15 action 1 peers are 6-byte IPv4 even when the tracker was reached over IPv6.
+            ParsePeersIPv4(response, responseLength, peers);
+        }
+
+        internal static void ParsePeersIPv4(byte[] response, int responseLength, List<IPEndPoint> peers)
+        {
+            if ((response == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[4];
             byte[] portBuffer = new byte[2];
             int n = 0;
@@ -217,24 +293,16 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(response, 24 + 6 * n, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "0.0.0.0":
-                    case "127.0.0.1":
-                        break;
-
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
-                }
-
+                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
                 n++;
             }
         }
 
-        private static void ParsePeersIPv6(byte[] response, int responseLength, List<IPEndPoint> peers)
+        internal static void ParsePeersIPv6(byte[] response, int responseLength, List<IPEndPoint> peers)
         {
+            if ((response == null) || (peers == null))
+                return;
+
             byte[] ipBuffer = new byte[16];
             byte[] portBuffer = new byte[2];
             int n = 0;
@@ -245,20 +313,17 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 Buffer.BlockCopy(response, 36 + 18 * n, portBuffer, 0, 2);
                 Array.Reverse(portBuffer);
 
-                IPAddress peerIP = new IPAddress(ipBuffer);
-                switch (peerIP.ToString())
-                {
-                    case "::":
-                    case "::1":
-                        break;
-
-                    default:
-                        peers.Add(new IPEndPoint(peerIP, BitConverter.ToUInt16(portBuffer, 0)));
-                        break;
-                }
-
+                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
                 n++;
             }
+        }
+
+        static void AddPeer(IPAddress address, int port, List<IPEndPoint> peers)
+        {
+            if ((peers.Count >= MaxPeers) || IsDiscardedPeer(address, port))
+                return;
+
+            peers.Add(new IPEndPoint(address, port));
         }
 
         #endregion
@@ -277,11 +342,15 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             if (_proxy == null)
             {
-                trackerEP = await trackerEP.GetIPEndPointAsync();
-                udpSocket = new Socket(trackerEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                trackerEP = await ResolveTrackerEndPointAsync(_trackerURI.DnsSafeHost, _trackerURI.Port);
+
+                udpSocket = CreateTrackerSocket(trackerEP.AddressFamily);
             }
             else
             {
+                //names are resolved remotely by the proxy, so the resolved-address filter cannot run: reject internal host names and private literals here
+                await EnsureTrackerHostAllowedAsync(_trackerURI.DnsSafeHost, resolveHostnames: false);
+
                 switch (_proxy.Type)
                 {
                     case NetProxyType.Socks5:
@@ -314,22 +383,19 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
                         Buffer.BlockCopy(announceResponse, 8, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _interval = BitConverter.ToInt32(buffer, 0);
+                        _interval = ClampInterval(BitConverter.ToInt32(buffer, 0));
 
                         Buffer.BlockCopy(announceResponse, 12, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _leachers = BitConverter.ToInt32(buffer, 0);
+                        _leachers = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
 
                         Buffer.BlockCopy(announceResponse, 16, buffer, 0, 4);
                         Array.Reverse(buffer);
-                        _seeders = BitConverter.ToInt32(buffer, 0);
+                        _seeders = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
 
                         _peers.Clear();
 
-                        if (AnnouncePeersAreIPv6(udpSocket, proxyHandler))
-                            ParsePeersIPv6(announceResponse, announceResponse.Length, _peers);
-                        else
-                            ParsePeersIPv4(announceResponse, announceResponse.Length, _peers);
+                        ParseAnnouncePeers(announceResponse, announceResponse.Length, _peers);
 
                         return;
                     }

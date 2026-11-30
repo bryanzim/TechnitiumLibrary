@@ -26,30 +26,12 @@ namespace TechnitiumLibrary.Security.Cryptography
 {
     public static class PEMFormat
     {
+        const int MaxPemLineLength = 16 * 1024 * 1024;
+        const int MaxPemBodyLength = 16 * 1024 * 1024;
+
         public static RSAParameters ReadRSAPrivateKey(Stream s)
         {
-            using (StreamReader sR = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true))
-            {
-                if (sR.ReadLine() != "-----BEGIN RSA PRIVATE KEY-----")
-                    throw new IOException("The data should begin with header: -----BEGIN RSA PRIVATE KEY-----");
-
-                StringBuilder base64Data = new StringBuilder(2048);
-
-                do
-                {
-                    string line = sR.ReadLine();
-                    if (line is null)
-                        throw new EndOfStreamException();
-
-                    if (line == "-----END RSA PRIVATE KEY-----")
-                        break;
-
-                    base64Data.Append(line);
-                }
-                while (true);
-
-                return DEREncoding.DecodeRSAPrivateKey(Convert.FromBase64String(base64Data.ToString()));
-            }
+            return DEREncoding.DecodeRSAPrivateKey(ReadPem(s, "RSA PRIVATE KEY"));
         }
 
         public static void WriteRSAPrivateKey(RSAParameters parameters, Stream s)
@@ -85,29 +67,151 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static RSAParameters ReadRSAPublicKey(Stream s)
         {
-            using (StreamReader sR = new StreamReader(s, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 1024, leaveOpen: true))
+            return DEREncoding.DecodeRSAPublicKey(ReadPem(s, "RSA PUBLIC KEY"));
+        }
+
+        #region private
+
+        static byte[] ReadPem(Stream s, string label)
+        {
+            string begin = "-----BEGIN " + label + "-----";
+            string end = "-----END " + label + "-----";
+            PemScanner scanner = new PemScanner(s);
+
+            if (scanner.ReadLine() != begin)
+                throw new IOException("The data should begin with header: " + begin);
+
+            StringBuilder base64Data = new StringBuilder(2048);
+
+            do
             {
-                if (sR.ReadLine() != "-----BEGIN RSA PUBLIC KEY-----")
-                    throw new IOException("The data should begin with header: -----BEGIN RSA PUBLIC KEY-----");
+                string line = scanner.ReadLine();
+                if (line == null)
+                    throw new EndOfStreamException();
 
-                StringBuilder base64Data = new StringBuilder(2048);
+                if (line == end)
+                    break;
 
-                do
+                if ((base64Data.Length >= MaxPemBodyLength) || (line.Length > (MaxPemBodyLength - base64Data.Length)))
+                    throw new FormatException("PEM body exceeds the allowed maximum.");
+
+                base64Data.Append(line);
+            }
+            while (true);
+
+            return Convert.FromBase64String(base64Data.ToString());
+        }
+
+        sealed class PemScanner
+        {
+            readonly Stream _stream;
+            readonly byte[] _pushed = new byte[3];
+            int _pushedCount;
+            int _bodyLength;
+
+            public PemScanner(Stream stream)
+            {
+                _stream = stream;
+                SkipUtf8Bom();
+            }
+
+            public string ReadLine()
+            {
+                byte[] buffer = new byte[128];
+                int length = 0;
+
+                while (true)
                 {
-                    string line = sR.ReadLine();
-                    if (line is null)
-                        throw new EndOfStreamException();
+                    int value = ReadByte();
+                    if (value < 0)
+                    {
+                        if (length == 0)
+                            return null;
 
-                    if (line == "-----END RSA PUBLIC KEY-----")
+                        break;
+                    }
+
+                    if (value == '\n')
                         break;
 
-                    base64Data.Append(line);
-                }
-                while (true);
+                    if (value == '\r')
+                    {
+                        int next = ReadByte();
+                        if ((next >= 0) && (next != '\n'))
+                            Push((byte)next);
 
-                return DEREncoding.DecodeRSAPublicKey(Convert.FromBase64String(base64Data.ToString()));
+                        break;
+                    }
+
+                    if (length >= MaxPemLineLength)
+                        throw new FormatException("PEM line exceeds the allowed maximum.");
+
+                    if (_bodyLength >= MaxPemBodyLength)
+                        throw new FormatException("PEM body exceeds the allowed maximum.");
+
+                    if (length == buffer.Length)
+                    {
+                        int grown = buffer.Length * 2;
+                        if ((grown < buffer.Length) || (grown > MaxPemLineLength))
+                            grown = MaxPemLineLength;
+
+                        if (grown <= buffer.Length)
+                            throw new FormatException("PEM line exceeds the allowed maximum.");
+
+                        Array.Resize(ref buffer, grown);
+                    }
+
+                    buffer[length++] = (byte)value;
+                    _bodyLength++;
+                }
+
+                return Encoding.UTF8.GetString(buffer, 0, length);
+            }
+
+            void SkipUtf8Bom()
+            {
+                int first = ReadByte();
+                if (first < 0)
+                    return;
+
+                if (first != 0xEF)
+                {
+                    Push((byte)first);
+                    return;
+                }
+
+                int second = ReadByte();
+                int third = ReadByte();
+                if ((second == 0xBB) && (third == 0xBF))
+                    return;
+
+                if (third >= 0)
+                    Push((byte)third);
+
+                if (second >= 0)
+                    Push((byte)second);
+
+                Push((byte)first);
+            }
+
+            int ReadByte()
+            {
+                if (_pushedCount > 0)
+                {
+                    _pushedCount--;
+                    return _pushed[_pushedCount];
+                }
+
+                return _stream.ReadByte();
+            }
+
+            void Push(byte value)
+            {
+                _pushed[_pushedCount++] = value;
             }
         }
+
+        #endregion
 
         public static void WriteRSAPublicKey(RSAParameters parameters, Stream s)
         {

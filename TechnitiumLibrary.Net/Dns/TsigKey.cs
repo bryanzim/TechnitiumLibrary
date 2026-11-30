@@ -51,8 +51,11 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region constructor
 
-        public TsigKey(string keyName, string sharedSecret, TsigAlgorithm algorithm)
+        public TsigKey(string keyName, string sharedSecret, TsigAlgorithm algorithm, bool allowLegacyAlgorithms = false)
         {
+            ValidateSharedSecret(sharedSecret);
+            RejectWeakAlgorithmUnlessAllowed(algorithm, allowLegacyAlgorithms);
+
             _keyName = keyName;
             _sharedSecret = sharedSecret;
             _algorithm = algorithm;
@@ -60,8 +63,10 @@ namespace TechnitiumLibrary.Net.Dns
             _algorithmName = GetTsigAlgorithmName(_algorithm);
         }
 
-        public TsigKey(string keyName, string sharedSecret, string algorithmName)
+        public TsigKey(string keyName, string sharedSecret, string algorithmName, bool allowLegacyAlgorithms = false)
         {
+            ValidateSharedSecret(sharedSecret);
+
             _keyName = keyName;
             _sharedSecret = sharedSecret;
             _algorithmName = algorithmName;
@@ -70,14 +75,17 @@ namespace TechnitiumLibrary.Net.Dns
                 _algorithmName = DnsTSIGRecordData.ALGORITHM_NAME_HMAC_MD5;
 
             _algorithm = GetTsigAlgorithm(_algorithmName);
+            RejectWeakAlgorithmUnlessAllowed(_algorithm, allowLegacyAlgorithms);
         }
 
-        public TsigKey(string keyName, string algorithmName)
-            : this(keyName, GetTsigAlgorithm(algorithmName))
+        public TsigKey(string keyName, string algorithmName, bool allowLegacyAlgorithms = false)
+            : this(keyName, GetTsigAlgorithm(algorithmName), allowLegacyAlgorithms)
         { }
 
-        public TsigKey(string keyName, TsigAlgorithm algorithm)
+        public TsigKey(string keyName, TsigAlgorithm algorithm, bool allowLegacyAlgorithms = false)
         {
+            RejectWeakAlgorithmUnlessAllowed(algorithm, allowLegacyAlgorithms);
+
             _keyName = keyName;
             _algorithmName = GetTsigAlgorithmName(algorithm);
 
@@ -114,6 +122,45 @@ namespace TechnitiumLibrary.Net.Dns
         #endregion
 
         #region private
+
+        /// <summary>
+        /// Minimum length, in bytes, of the decoded shared secret.
+        /// </summary>
+        public const int MinimumSharedSecretLength = 16;
+
+        /// <summary>
+        /// Decodes a shared secret the same way it is used for computing the MAC: as base64 when it is valid base64,
+        /// otherwise (legacy fallback) as its UTF-8 bytes.
+        /// </summary>
+        internal static byte[] DecodeSharedSecret(string sharedSecret)
+        {
+            try
+            {
+                return Convert.FromBase64String(sharedSecret);
+            }
+            catch (FormatException)
+            {
+                return System.Text.Encoding.UTF8.GetBytes(sharedSecret);
+            }
+        }
+
+        private static void ValidateSharedSecret(string sharedSecret)
+        {
+            if (string.IsNullOrWhiteSpace(sharedSecret))
+                throw new ArgumentException("TSIG shared secret must not be null, empty, or whitespace.", nameof(sharedSecret));
+
+            if (DecodeSharedSecret(sharedSecret).Length < MinimumSharedSecretLength)
+                throw new ArgumentException("TSIG shared secret must decode to at least " + MinimumSharedSecretLength + " bytes.", nameof(sharedSecret));
+        }
+
+        static void RejectWeakAlgorithmUnlessAllowed(TsigAlgorithm algorithm, bool allowLegacyAlgorithms)
+        {
+            if (allowLegacyAlgorithms)
+                return;
+
+            if ((algorithm == TsigAlgorithm.HMAC_MD5) || (algorithm == TsigAlgorithm.HMAC_SHA1))
+                throw new ArgumentException("TSIG algorithm " + algorithm + " is legacy; pass allowLegacyAlgorithms: true to opt in.", nameof(algorithm));
+        }
 
         private static string GetTsigAlgorithmName(TsigAlgorithm algorithm)
         {

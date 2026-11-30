@@ -56,6 +56,9 @@ namespace TechnitiumLibrary.IO
 
         public static byte[] ReadExactly(this Stream s, int count)
         {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
             byte[] buffer = new byte[count];
             s.ReadExactly(buffer, 0, count);
 
@@ -64,6 +67,9 @@ namespace TechnitiumLibrary.IO
 
         public static async Task<byte[]> ReadExactlyAsync(this Stream s, int count, CancellationToken cancellationToken = default)
         {
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
             byte[] buffer = new byte[count];
             await s.ReadExactlyAsync(buffer, 0, count, cancellationToken);
 
@@ -82,7 +88,7 @@ namespace TechnitiumLibrary.IO
 
             s.ReadExactly(buffer);
 
-            return encoding.GetString(buffer);
+            return WithExceptionFallback(encoding).GetString(buffer);
         }
 
         public static Task<string> ReadShortStringAsync(this Stream s, CancellationToken cancellationToken = default)
@@ -92,7 +98,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task<string> ReadShortStringAsync(this Stream s, Encoding encoding, CancellationToken cancellationToken = default)
         {
-            return encoding.GetString(await s.ReadExactlyAsync(await s.ReadByteValueAsync(cancellationToken), cancellationToken));
+            return WithExceptionFallback(encoding).GetString(await s.ReadExactlyAsync(await s.ReadByteValueAsync(cancellationToken), cancellationToken));
         }
 
         public static void WriteShortString(this Stream s, string value)
@@ -104,7 +110,7 @@ namespace TechnitiumLibrary.IO
         {
             Span<byte> buffer = stackalloc byte[255];
 
-            if (!encoding.TryGetBytes(value, buffer, out int bytesWritten))
+            if (!WithExceptionFallback(encoding).TryGetBytes(value, buffer, out int bytesWritten))
                 throw new ArgumentOutOfRangeException(nameof(value), "Parameter 'value' exceeded max length of 255 bytes.");
 
             s.WriteByte((byte)bytesWritten);
@@ -118,7 +124,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task WriteShortStringAsync(this Stream s, string value, Encoding encoding, CancellationToken cancellationToken = default)
         {
-            byte[] buffer = encoding.GetBytes(value);
+            byte[] buffer = WithExceptionFallback(encoding).GetBytes(value);
             if (buffer.Length > 255)
                 throw new ArgumentOutOfRangeException(nameof(value), "Parameter 'value' exceeded max length of 255 bytes.");
 
@@ -131,8 +137,7 @@ namespace TechnitiumLibrary.IO
             Span<byte> buffer = stackalloc byte[8];
             s.ReadExactly(buffer);
 
-            long value = BinaryPrimitives.ReadInt64LittleEndian(buffer);
-            return DateTime.UnixEpoch.AddMilliseconds(value);
+            return UnixMillisecondsToDateTime(BinaryPrimitives.ReadInt64LittleEndian(buffer));
         }
 
         public static async Task<DateTime> ReadDateTimeAsync(this Stream s)
@@ -140,13 +145,32 @@ namespace TechnitiumLibrary.IO
             byte[] buffer = new byte[8];
             await s.ReadExactlyAsync(buffer);
 
-            long value = BinaryPrimitives.ReadInt64LittleEndian(buffer);
+            return UnixMillisecondsToDateTime(BinaryPrimitives.ReadInt64LittleEndian(buffer));
+        }
+
+        const long MinUnixMilliseconds = -62135596800000L; // 0001-01-01T00:00:00Z
+        const long MaxUnixMilliseconds = 253402300799999L; // 9999-12-31T23:59:59.999Z
+
+        static DateTime UnixMillisecondsToDateTime(long value)
+        {
+            // untrusted stream data: report a malformed value as invalid data, not as a caller argument error
+            if ((value < MinUnixMilliseconds) || (value > MaxUnixMilliseconds))
+                throw new InvalidDataException("Date/time value is out of the supported range.");
+
             return DateTime.UnixEpoch.AddMilliseconds(value);
+        }
+
+        // DateTime.MaxValue rounds up to one millisecond past MaxUnixMilliseconds, which ReadDateTime rejects; clamp so every DateTime round-trips.
+        static long DateTimeToUnixMilliseconds(DateTime date)
+        {
+            long value = Convert.ToInt64((date.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds);
+
+            return Math.Clamp(value, MinUnixMilliseconds, MaxUnixMilliseconds);
         }
 
         public static void WriteDateTime(this Stream s, DateTime date)
         {
-            long value = Convert.ToInt64((date.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds);
+            long value = DateTimeToUnixMilliseconds(date);
 
             Span<byte> buffer = stackalloc byte[8];
             BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
@@ -156,7 +180,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task WriteDateTimeAsync(this Stream s, DateTime date)
         {
-            long value = Convert.ToInt64((date.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds);
+            long value = DateTimeToUnixMilliseconds(date);
 
             byte[] buffer = new byte[8];
             BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
@@ -238,10 +262,28 @@ namespace TechnitiumLibrary.IO
 
                 while (true)
                 {
-                    bytesRead = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                    // Held so a timeout or caller cancellation can finish this read before the buffer is returned.
+                    Task<int>? readTask = null;
+
+                    try
                     {
-                        return s.ReadAsync(buffer, 0, BUFFER_SIZE, cancellationToken1);
-                    }, Convert.ToInt32(idleTimeout.TotalMilliseconds), cancellationToken);
+                        bytesRead = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                        {
+                            Task<int> started = s.ReadAsync(buffer, 0, BUFFER_SIZE, cancellationToken1);
+                            readTask = started;
+                            return started;
+                        }, TaskExtensions.ToTimeoutMilliseconds(idleTimeout), cancellationToken);
+                    }
+                    catch (TimeoutException)
+                    {
+                        await AwaitAbandonedReadAsync(readTask);
+                        throw;
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        await AwaitAbandonedReadAsync(readTask);
+                        throw;
+                    }
 
                     if (bytesRead < 1)
                         break; //end of stream
@@ -251,8 +293,32 @@ namespace TechnitiumLibrary.IO
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
             }
+        }
+
+        static async Task AwaitAbandonedReadAsync(Task<int>? readTask)
+        {
+            if (readTask is null)
+                return;
+
+            try
+            {
+                await readTask;
+            }
+            catch (OperationCanceledException)
+            { }
+        }
+
+        static Encoding WithExceptionFallback(Encoding encoding)
+        {
+            if ((encoding.EncoderFallback is EncoderExceptionFallback) && (encoding.DecoderFallback is DecoderExceptionFallback))
+                return encoding;
+
+            Encoding strict = (Encoding)encoding.Clone();
+            strict.EncoderFallback = EncoderFallback.ExceptionFallback;
+            strict.DecoderFallback = DecoderFallback.ExceptionFallback;
+            return strict;
         }
     }
 }

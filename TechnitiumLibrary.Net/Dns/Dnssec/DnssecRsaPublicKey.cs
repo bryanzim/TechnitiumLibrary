@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2022  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using TechnitiumLibrary.Net.Dns;
 
 namespace TechnitiumLibrary.Net.Dns.Dnssec
 {
@@ -36,6 +37,9 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
         public DnssecRsaPublicKey(RSAParameters rsaPublicKey)
         {
             _rsaPublicKey = rsaPublicKey;
+
+            if ((_rsaPublicKey.Exponent is null) || (_rsaPublicKey.Modulus is null))
+                throw new InvalidOperationException();
 
             if (_rsaPublicKey.Exponent.Length < 256)
             {
@@ -59,33 +63,54 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
         public DnssecRsaPublicKey(byte[] rawPublicKey)
             : base(rawPublicKey)
         {
+            if ((_rawPublicKey is null) || (_rawPublicKey.Length < 1))
+                throw new DnsClientException("DNSSEC RSA public key is too short.");
+
+            int exponentLength;
+            int headerLength;
+
             if (_rawPublicKey[0] == 0)
             {
+                if (_rawPublicKey.Length < 3)
+                    throw new DnsClientException("DNSSEC RSA public key is too short for an extended exponent length.");
+
                 byte[] bufferExponentLength = new byte[2];
                 Buffer.BlockCopy(_rawPublicKey, 1, bufferExponentLength, 0, 2);
                 Array.Reverse(bufferExponentLength);
 
-                int exponentLength = BitConverter.ToUInt16(bufferExponentLength, 0);
-                int modulusLength = _rawPublicKey.Length - exponentLength - 3;
-
-                _rsaPublicKey.Exponent = new byte[exponentLength];
-                _rsaPublicKey.Modulus = new byte[modulusLength];
-
-                Buffer.BlockCopy(_rawPublicKey, 3, _rsaPublicKey.Exponent, 0, exponentLength);
-                Buffer.BlockCopy(_rawPublicKey, 3 + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
+                exponentLength = BitConverter.ToUInt16(bufferExponentLength, 0);
+                headerLength = 3;
             }
             else
             {
-                int exponentLength = _rawPublicKey[0];
-                int modulusLength = _rawPublicKey.Length - exponentLength - 1;
-
-                _rsaPublicKey.Exponent = new byte[exponentLength];
-                _rsaPublicKey.Modulus = new byte[modulusLength];
-
-                Buffer.BlockCopy(_rawPublicKey, 1, _rsaPublicKey.Exponent, 0, exponentLength);
-                Buffer.BlockCopy(_rawPublicKey, 1 + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
+                exponentLength = _rawPublicKey[0];
+                headerLength = 1;
             }
+
+            if (exponentLength < 1)
+                throw new DnsClientException("DNSSEC RSA public key exponent length must be at least 1.");
+
+            // RFC 3110 §2: exponent length is at most 4096 bits (512 bytes). Keep a tighter practical cap.
+            if (exponentLength > MaxExponentBytes)
+                throw new DnsClientException("DNSSEC RSA public key exponent length exceeds the allowed maximum.");
+
+            int modulusLength = _rawPublicKey.Length - exponentLength - headerLength;
+            if (modulusLength < MinModulusBytes)
+                throw new DnsClientException("DNSSEC RSA public key modulus is too small.");
+
+            if (modulusLength > MaxModulusBytes)
+                throw new DnsClientException("DNSSEC RSA public key modulus exceeds the allowed maximum.");
+
+            _rsaPublicKey.Exponent = new byte[exponentLength];
+            _rsaPublicKey.Modulus = new byte[modulusLength];
+
+            Buffer.BlockCopy(_rawPublicKey, headerLength, _rsaPublicKey.Exponent, 0, exponentLength);
+            Buffer.BlockCopy(_rawPublicKey, headerLength + exponentLength, _rsaPublicKey.Modulus, 0, modulusLength);
         }
+
+        internal const int MaxExponentBytes = 8;   // real-world keys use a 3 byte exponent (65537); a huge exponent only burns verification CPU
+        internal const int MinModulusBytes = 128;  // 1024-bit floor for parsing (RFC vectors / legacy zones); prefer 2048+ in practice
+        internal const int MaxModulusBytes = 512;  // 4096-bit
 
         #endregion
 
@@ -93,9 +118,17 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
         public override bool IsSignatureValid(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm)
         {
-            using (RSA rsa = RSA.Create(_rsaPublicKey))
+            try
             {
-                return rsa.VerifyHash(hash, signature, hashAlgorithm, RSASignaturePadding.Pkcs1);
+                using (RSA rsa = RSA.Create(_rsaPublicKey))
+                {
+                    return rsa.VerifyHash(hash, signature, hashAlgorithm, RSASignaturePadding.Pkcs1);
+                }
+            }
+            catch (CryptographicException)
+            {
+                //A wrong-length signature is invalid. Callers treat false as Bogus.
+                return false;
             }
         }
 

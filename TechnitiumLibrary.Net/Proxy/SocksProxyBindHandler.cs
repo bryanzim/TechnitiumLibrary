@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -29,12 +29,13 @@ namespace TechnitiumLibrary.Net.Proxy
     {
         #region variables
 
-        Socket _socket;
+        Socket? _socket;
 
         readonly SocksProxyReplyCode _replyCode;
         readonly EndPoint _bindEP;
 
-        EndPoint _remoteEP;
+        EndPoint? _remoteEP;
+        EndPoint? _expectedRemoteEP;
 
         #endregion
 
@@ -94,8 +95,16 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region public
 
+        public void SetExpectedRemoteEndPoint(EndPoint expectedRemoteEndPoint)
+        {
+            _expectedRemoteEP = expectedRemoteEndPoint;
+        }
+
         public async Task<Socket> AcceptAsync(CancellationToken cancellationToken = default)
         {
+            if (_socket is null)
+                throw new InvalidOperationException();
+
             SocksProxyReply reply = await SocksProxyReply.ReadReplyAsync(new NetworkStream(_socket), cancellationToken);
             if (!reply.IsVersionSupported)
                 throw new SocksProxyException("Socks version 5 is not supported by the proxy server.");
@@ -105,10 +114,47 @@ namespace TechnitiumLibrary.Net.Proxy
 
             _remoteEP = reply.BindEndPoint;
 
+            if (!await IsExpectedBindPeerAsync(reply.BindEndPoint, cancellationToken))
+            {
+                try
+                {
+                    _socket.Dispose();
+                }
+                catch
+                { }
+
+                _socket = null;
+                throw new SocksProxyException("SOCKS BIND peer did not match the expected remote endpoint.");
+            }
+
             Socket socket = _socket;
             _socket = null; //prevent socket from getting disposed
 
             return socket;
+        }
+
+        async Task<bool> IsExpectedBindPeerAsync(EndPoint reported, CancellationToken cancellationToken)
+        {
+            if (_expectedRemoteEP is null)
+                return true;
+
+            IPEndPoint[] expectedPeers = await DefaultProxyServerConnectionManager.ResolveExpectedBindPeersAsync(_expectedRemoteEP, cancellationToken, resolveDomains: false);
+            if (reported is not IPEndPoint reportedIp)
+                return false;
+
+            if ((expectedPeers is null) || (expectedPeers.Length == 0))
+            {
+                // Chained managers do not resolve locally; still require the reported peer's port to match the expected domain/IP port.
+                if (_expectedRemoteEP is DomainEndPoint domain)
+                    return reportedIp.Port == domain.Port;
+
+                if (_expectedRemoteEP is IPEndPoint expectedIp)
+                    return reportedIp.Port == expectedIp.Port;
+
+                return true;
+            }
+
+            return DefaultProxyServerConnectionManager.MatchesAnyExpectedBindPeer(reportedIp, expectedPeers);
         }
 
         #endregion
@@ -118,7 +164,7 @@ namespace TechnitiumLibrary.Net.Proxy
         public SocksProxyReplyCode ReplyCode
         { get { return _replyCode; } }
 
-        public EndPoint ProxyRemoteEndPoint
+        public EndPoint? ProxyRemoteEndPoint
         { get { return _remoteEP; } }
 
         public EndPoint ProxyLocalEndPoint

@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -33,7 +33,9 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
         readonly Stream _baseStream;
 
-        readonly byte[] _buffer = new byte[256];
+        // v2 length field allows TLVs after the address block; keep a firm upper bound.
+        internal const int MaxHeaderBufferLength = 2048;
+        readonly byte[] _buffer = new byte[MaxHeaderBufferLength];
         int _offset;
         int _dataOffset;
         int _length;
@@ -42,8 +44,8 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
         bool _isLocal;
         AddressFamily _addressFamily;
         SocketType _socketType;
-        IPAddress _sourceAddress;
-        IPAddress _destinationAddress;
+        IPAddress? _sourceAddress;
+        IPAddress? _destinationAddress;
         ushort _sourcePort;
         ushort _destinationPort;
 
@@ -79,7 +81,34 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
         #region static
 
-        public async static Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, CancellationToken cancellationToken = default)
+        public static Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, CancellationToken cancellationToken = default)
+        {
+            return ReadHeaderAsync(baseStream, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads the PROXY header with an overall deadline so a peer that sends the header one byte at a time (or never completes it) cannot hold the connection.
+        /// </summary>
+        /// <exception cref="TimeoutException">The complete header was not received within <paramref name="headerTimeout"/>.</exception>
+        public static async Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, TimeSpan headerTimeout, CancellationToken cancellationToken = default)
+        {
+            if (headerTimeout <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(headerTimeout));
+
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(headerTimeout);
+
+            try
+            {
+                return await ReadHeaderAsync(baseStream, deadline.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException("Timed out reading the PROXY protocol header.");
+            }
+        }
+
+        private static async Task<ProxyProtocolStream> ReadHeaderAsync(Stream baseStream, CancellationToken cancellationToken)
         {
             ProxyProtocolStream proxy = new ProxyProtocolStream(baseStream);
 
@@ -97,12 +126,14 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 if (proxy._length < 8)
                     continue;
 
+                // Require the full "PROXY " signature (6 bytes) so "PROXYFOO…" is rejected.
                 if (
                     (proxy._buffer[0] == 0x50) &&
                     (proxy._buffer[1] == 0x52) &&
                     (proxy._buffer[2] == 0x4F) &&
                     (proxy._buffer[3] == 0x58) &&
-                    (proxy._buffer[4] == 0x59)
+                    (proxy._buffer[4] == 0x59) &&
+                    (proxy._buffer[5] == 0x20)
                    )
                 {
                     proxy._protocolVersion = 1;
@@ -144,24 +175,38 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 switch (proxy._protocolVersion)
                 {
                     case 1:
-                        for (int i = 0; i < proxy._length - 1; i++)
                         {
-                            if (
-                                (proxy._buffer[i] == '\r') &&
-                                (proxy._buffer[i + 1] == '\n')
-                               )
+                            bool foundCrlf = false;
+                            for (int i = 0; i < proxy._length - 1; i++)
                             {
-                                proxy.ParseVersion1(Encoding.ASCII.GetString(proxy._buffer, 0, i));
-                                proxy._offset = i + 2;
-                                proxy._dataOffset = proxy._offset;
+                                if (
+                                    (proxy._buffer[i] == '\r') &&
+                                    (proxy._buffer[i + 1] == '\n')
+                                   )
+                                {
+                                    // PROXY v1 line is capped at 107 bytes including CRLF (RFC 7239-era HAProxy limit).
+                                    if (i + 2 > 107)
+                                        throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
 
-                                return proxy;
+                                    proxy.ParseVersion1(Encoding.ASCII.GetString(proxy._buffer, 0, i));
+                                    proxy._offset = i + 2;
+                                    proxy._dataOffset = proxy._offset;
+
+                                    return proxy;
+                                }
                             }
+
+                            // Fail before buffering past the 107-byte v1 ceiling when CRLF never arrives.
+                            if (!foundCrlf && (proxy._length >= 107))
+                                throw new InvalidDataException("PROXY protocol v1 header exceeds 107 bytes.");
                         }
                         break;
 
                     case 2:
                         int addressLength = proxy._buffer[14] << 8 | proxy._buffer[15];
+                        if (addressLength > MaxHeaderBufferLength - 16)
+                            throw new InvalidDataException("PROXY protocol v2 address length exceeds the allowed maximum.");
+
                         if (proxy._length < 16 + addressLength)
                             break;
 
@@ -175,6 +220,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                         throw new InvalidOperationException();
                 }
 
+                // The parse above ran on everything buffered so far, including the final read that filled the buffer.
+                if (proxy._length >= proxy._buffer.Length)
+                    break;
+
                 bytesRead = await baseStream.ReadAsync(proxy._buffer.AsMemory(proxy._length, proxy._buffer.Length - proxy._length), cancellationToken);
                 if (bytesRead < 1)
                     throw new EndOfStreamException();
@@ -182,7 +231,7 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 proxy._length += bytesRead;
                 proxy._offset = proxy._length - bytesRead;
             }
-            while (proxy._length < proxy._buffer.Length);
+            while (true);
 
             throw new InvalidDataException("Failed to parse PROXY protocol from the stream.");
         }
@@ -216,6 +265,7 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
         private void ParseVersion1(string value)
         {
             //PROXY TCP4 192.168.0.1 192.168.0.11 56324 443
+            string[] tokens = value.Split(' ');
             _ = PopWord(ref value);
             string addressFamily = PopWord(ref value);
             string sourceAddress = PopWord(ref value);
@@ -243,10 +293,73 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
             }
 
             _socketType = SocketType.Stream;
-            _sourceAddress = IPAddress.Parse(sourceAddress);
-            _destinationAddress = IPAddress.Parse(destinationAddress);
-            _sourcePort = ushort.Parse(sourcePort);
-            _destinationPort = ushort.Parse(destinationPort);
+
+            // exactly "PROXY <family> <src> <dst> <sport> <dport>": no missing, empty or trailing tokens (UNKNOWN may carry anything and returned above)
+            if (tokens.Length != 6)
+                throw new InvalidDataException("PROXY protocol v1 header has an unexpected number of tokens.");
+
+            foreach (string token in tokens)
+            {
+                if (token.Length == 0)
+                    throw new InvalidDataException("PROXY protocol v1 header has an empty token.");
+            }
+
+            if (!TryParseProxyV1Address(sourceAddress, _addressFamily, out IPAddress? parsedSource)
+                || !TryParseProxyV1Address(destinationAddress, _addressFamily, out IPAddress? parsedDestination))
+                throw new InvalidDataException("Invalid PROXY protocol v1 address.");
+
+            // digits only: no sign, whitespace or culture-specific forms
+            if (!ushort.TryParse(sourcePort, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ushort parsedSourcePort)
+                || !ushort.TryParse(destinationPort, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out ushort parsedDestinationPort))
+                throw new InvalidDataException("Invalid PROXY protocol v1 port.");
+
+            _sourceAddress = parsedSource;
+            _destinationAddress = parsedDestination;
+            _sourcePort = parsedSourcePort;
+            _destinationPort = parsedDestinationPort;
+        }
+
+        internal static bool TryParseProxyV1Address(string value, AddressFamily expectedFamily, out IPAddress? address)
+        {
+            address = null;
+            if (string.IsNullOrEmpty(value))
+                return false;
+
+            if (expectedFamily == AddressFamily.InterNetwork)
+            {
+                // Strict dotted-quad only; reject 127.1, 0x7f.1, octal, and IPv6 forms.
+                string[] parts = value.Split('.');
+                if (parts.Length != 4)
+                    return false;
+
+                Span<byte> bytes = stackalloc byte[4];
+                for (int i = 0; i < 4; i++)
+                {
+                    // digits only (no sign, whitespace, hex), invariant culture, and no leading zeros that inet_aton-style parsers read as octal
+                    if ((parts[i].Length > 1) && (parts[i][0] == '0'))
+                        return false;
+
+                    if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out bytes[i]))
+                        return false;
+                }
+
+                address = new IPAddress(bytes);
+                return true;
+            }
+
+            if (expectedFamily == AddressFamily.InterNetworkV6)
+            {
+                if (value.IndexOf('%') >= 0)
+                    return false;
+
+                if (!IPAddress.TryParse(value, out IPAddress? parsed) || (parsed.AddressFamily != AddressFamily.InterNetworkV6) || parsed.IsIPv4MappedToIPv6)
+                    return false;
+
+                address = parsed;
+                return true;
+            }
+
+            return false;
         }
 
         private void ParseVersion2()
@@ -279,7 +392,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 case 1:
                     _addressFamily = AddressFamily.InterNetwork;
 
-                    if (addressLength >= 12)
+                    if (addressLength < 12)
+                        throw new InvalidDataException("PROXY protocol v2 IPv4 address block is too short.");
+
+                    if (!_isLocal)
                     {
                         _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 4));
                         _destinationAddress = new IPAddress(new Span<byte>(_buffer, 20, 4));
@@ -291,12 +407,19 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 case 2:
                     _addressFamily = AddressFamily.InterNetworkV6;
 
-                    if (addressLength >= 36)
+                    if (addressLength < 36)
+                        throw new InvalidDataException("PROXY protocol v2 IPv6 address block is too short.");
+
+                    if (!_isLocal)
                     {
                         _sourceAddress = new IPAddress(new Span<byte>(_buffer, 16, 16));
                         _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
                         _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
                         _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
+
+                        // same policy as v1 TCP6: an IPv4-mapped address in an IPv6 block would let a peer present an IPv4 identity (for example 127.0.0.1) through the IPv6 form
+                        if (_sourceAddress.IsIPv4MappedToIPv6 || _destinationAddress.IsIPv4MappedToIPv6)
+                            throw new InvalidDataException("PROXY protocol v2 IPv6 address block contains an IPv4-mapped address.");
                     }
                     break;
 
@@ -467,10 +590,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
         public SocketType SocketType
         { get { return _socketType; } }
 
-        public IPAddress SourceAddress
+        public IPAddress? SourceAddress
         { get { return _sourceAddress; } }
 
-        public IPAddress DestinationAddress
+        public IPAddress? DestinationAddress
         { get { return _destinationAddress; } }
 
         public ushort SourcePort

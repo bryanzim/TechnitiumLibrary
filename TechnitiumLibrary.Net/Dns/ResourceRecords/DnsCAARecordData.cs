@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -32,8 +32,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         #region variables
 
         byte _flags;
-        string _tag;
-        string _value;
+        string _tag = null!;
+        string _value = null!;
 
         #endregion
 
@@ -41,8 +41,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsCAARecordData(byte flags, string tag, string value)
         {
-            if (tag.Length < 1)
-                throw new InvalidDataException("CAA tag length must be at least 1.");
+            ArgumentNullException.ThrowIfNull(value);
+            ValidateTag(tag);
 
             _flags = flags;
             _tag = tag.ToLowerInvariant();
@@ -72,6 +72,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (tagLength < 1)
                 throw new InvalidDataException("CAA tag length must be at least 1.");
 
+            if (tagLength > _rdLength - 2)
+                throw new InvalidDataException("CAA tag length exceeds RDATA.");
+
             byte[] tag = s.ReadExactly(tagLength);
 
             for (int i = 0; i < tag.Length; i++)
@@ -80,16 +83,60 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     throw new DnsClientException("CAA tag must be US-ASCII.");
             }
 
-            _tag = Encoding.ASCII.GetString(tag).ToLowerInvariant();
+            string tagText = Encoding.ASCII.GetString(tag);
+            ValidateTag(tagText);
+
+            //Preserve wire case so RRSIG canonicalization matches the signed RDATA (RFC 4034).
+            //Tags are compared case-insensitively per RFC 8659.
+            _tag = tagText;
             _value = Encoding.Latin1.GetString(s.ReadExactly(_rdLength - tagLength - 2));
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             s.WriteByte(_flags);
             s.WriteByte(Convert.ToByte(_tag.Length));
             s.Write(Encoding.ASCII.GetBytes(_tag));
             s.Write(GetCharacterStringOctets(_value));
+        }
+
+        static void ValidateTag(string tag)
+        {
+            if ((tag is null) || (tag.Length < 1))
+                throw new InvalidDataException("CAA tag length must be at least 1.");
+
+            if (tag.Length > 255)
+                throw new InvalidDataException("CAA tag length cannot exceed 255.");
+
+            bool hasLetter = false;
+
+            for (int i = 0; i < tag.Length; i++)
+            {
+                char c = tag[i];
+
+                if ((c >= 'a') && (c <= 'z'))
+                {
+                    hasLetter = true;
+                    continue;
+                }
+
+                if ((c >= 'A') && (c <= 'Z'))
+                {
+                    hasLetter = true;
+                    continue;
+                }
+
+                if ((c >= '0') && (c <= '9'))
+                    continue;
+
+                if (c == '-')
+                    continue;
+
+                throw new DnsClientException("CAA tag must contain only ASCII letters, digits, and hyphens.");
+            }
+
+            if (!hasLetter)
+                throw new DnsClientException("CAA tag must contain at least one ASCII letter.");
         }
 
         static byte[] GetCharacterStringOctets(string value)
@@ -114,18 +161,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsCAARecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsCAARecordData(rdata);
 
-            byte flags = byte.Parse(await zoneFile.PopItemAsync());
-            string tag = await zoneFile.PopItemAsync();
+            byte flags = byte.Parse(await zoneFile.PopFieldAsync());
+            string tag = await zoneFile.PopFieldAsync();
             string value = await zoneFile.PopCharacterStringAsync();
 
             return new DnsCAARecordData(flags, tag, value);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return _flags + " " + _tag + " " + DnsDatagram.EncodeCharacterString(_value);
         }
@@ -134,7 +181,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -147,7 +194,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (_flags != other._flags)
                     return false;
 
-                if (_tag != other._tag)
+                if (!string.Equals(_tag, other._tag, StringComparison.OrdinalIgnoreCase))
                     return false;
 
                 if (_value != other._value)
@@ -161,7 +208,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(_flags, _tag, _value);
+            return HashCode.Combine(_flags, _tag.ToLowerInvariant(), _value);
         }
 
         public override void SerializeTo(Utf8JsonWriter jsonWriter)

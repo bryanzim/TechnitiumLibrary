@@ -20,8 +20,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using TechnitiumLibrary.Net;
 using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Net.BitTorrent
@@ -68,6 +70,19 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         protected TrackerClient(Uri trackerURI, byte[] infoHash, TrackerClientID clientID, int customUpdateInterval)
         {
+            ArgumentNullException.ThrowIfNull(trackerURI);
+            ArgumentNullException.ThrowIfNull(infoHash);
+            ArgumentNullException.ThrowIfNull(clientID);
+
+            if (infoHash.Length != InfoHashLength)
+                throw new ArgumentException("Info hash must be " + InfoHashLength + " bytes.", nameof(infoHash));
+
+            if ((clientID.PeerID is null) || (clientID.PeerID.Length != TrackerClientID.PeerIDLength))
+                throw new ArgumentException("Client ID peer ID must be " + TrackerClientID.PeerIDLength + " bytes.", nameof(clientID));
+
+            if ((clientID.ClientKey is null) || (clientID.ClientKey.Length != TrackerClientID.ClientKeyLength))
+                throw new ArgumentException("Client ID client key must be " + TrackerClientID.ClientKeyLength + " bytes.", nameof(clientID));
+
             _trackerURI = trackerURI;
 
             _infoHash = infoHash;
@@ -94,7 +109,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (disposing)
             {
                 if (_lastClientEP != null)
-                    _ = UpdateAsync(TrackerClientEvent.Stopped, _lastClientEP);
+                {
+                    // Observe failures so an unobserved Stopped announce cannot crash the process; do not await Dispose.
+                    _ = UpdateAsync(TrackerClientEvent.Stopped, _lastClientEP).ContinueWith(
+                        static t => { _ = t.Exception; },
+                        System.Threading.CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
             }
 
             _disposed = true;
@@ -111,6 +133,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         public static TrackerClient Create(Uri trackerURI, byte[] infoHash, TrackerClientID clientID, int customUpdateInterval = 0)
         {
+            if (!IsAllowedTrackerUri(trackerURI))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
             switch (trackerURI.Scheme)
             {
                 case "udp":
@@ -125,6 +150,184 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
+        internal const int InfoHashLength = 20;
+
+        internal const int MinAnnounceIntervalSeconds = 30;
+        internal const int MaxAnnounceIntervalSeconds = 3600;
+
+        // Hostile trackers must not force sub-second announces or multi-year silence.
+        internal static int ClampInterval(long interval)
+        {
+            if (interval < MinAnnounceIntervalSeconds)
+                return MinAnnounceIntervalSeconds;
+
+            if (interval > MaxAnnounceIntervalSeconds)
+                return MaxAnnounceIntervalSeconds;
+
+            return (int)interval;
+        }
+
+        internal static bool IsAllowedTrackerUri(Uri trackerUri)
+        {
+            if (trackerUri is null)
+                return false;
+
+            switch (trackerUri.Scheme)
+            {
+                case "udp":
+                case "http":
+                case "https":
+                    break;
+
+                default:
+                    return false;
+            }
+
+            string host = trackerUri.DnsSafeHost;
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (IPAddress.TryParse(host, out IPAddress address))
+                return !IsDiscardedPeerAddress(address);
+
+            return true; // hostname; resolve-time filter applies before connect
+        }
+
+        internal static bool AreTrackerAddressesAllowed(IEnumerable<IPAddress> addresses)
+        {
+            if (addresses is null)
+                return false;
+
+            bool sawAddress = false;
+            foreach (IPAddress address in addresses)
+            {
+                if (address is null)
+                    continue;
+
+                sawAddress = true;
+                if (IsDiscardedPeerAddress(address))
+                    return false;
+            }
+
+            return sawAddress;
+        }
+
+        internal static Task EnsureTrackerHostAllowedAsync(string host, CancellationToken cancellationToken = default)
+        {
+            return EnsureTrackerHostAllowedAsync(host, resolveHostnames: true, cancellationToken);
+        }
+
+        // When a proxy is configured, skip local DNS for hostnames so names do not leak past SOCKS/Tor.
+        internal static async Task EnsureTrackerHostAllowedAsync(string host, bool resolveHostnames, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            host = host.Trim().TrimEnd('.');
+            if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+
+            if (IPAddress.TryParse(host, out IPAddress literal))
+            {
+                if (IsDiscardedPeerAddress(literal))
+                    throw new TrackerClientException("Tracker URI host is not allowed.");
+
+                return;
+            }
+
+            if (!resolveHostnames)
+            {
+                //names are resolved remotely by the proxy, so the resolved-address filter cannot run: reject names that denote the local machine/network or a metadata service
+                if (HttpProxyServer.IsLoopbackHostName(host) || HttpProxyServer.IsInternalHostName(host))
+                    throw new TrackerClientException("Tracker URI host is not allowed.");
+
+                return;
+            }
+
+            IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(host, cancellationToken).ConfigureAwait(false);
+            if (!AreTrackerAddressesAllowed(addresses))
+                throw new TrackerClientException("Tracker URI host is not allowed.");
+        }
+
+        internal static string FormatTrackerFailureReason(Bencoding failure)
+        {
+            if ((failure is null) || (failure.Type != BencodingType.String) || (failure.ValueString is null))
+                return "unknown failure";
+
+            string text = failure.ValueString;
+            if (text.Length > 256)
+                text = text.Substring(0, 256);
+
+            Span<char> buffer = text.ToCharArray();
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                if ((buffer[i] < 0x20) || (buffer[i] == 0x7F))
+                    buffer[i] = ' ';
+            }
+
+            return new string(buffer);
+        }
+
+        // Shared HTTP/UDP peer policy: reject port 0, loopback, unspecified, multicast, broadcast, and other special-use.
+        internal static bool IsDiscardedPeer(IPAddress address, int port)
+        {
+            if ((port < 1) || (port > 65535))
+                return true;
+
+            return IsDiscardedPeerAddress(address);
+        }
+
+        internal static bool IsDiscardedPeerAddress(IPAddress address)
+        {
+            if (address is null)
+                return true;
+
+            if (address.IsIPv4MappedToIPv6)
+                return IsDiscardedPeerAddress(address.MapToIPv4());
+
+            if (IPAddress.IsLoopback(address) || address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || address.Equals(IPAddress.Broadcast))
+                return true;
+
+            if (NetUtilities.IsPrivateIP(address))
+                return true;
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                byte[] bytes = address.GetAddressBytes();
+                if ((bytes[0] & 0xFF) == 0xFF) // multicast ff00::/8
+                    return true;
+            }
+
+            return false;
+        }
+
+        // True for an address that must not be announced to a tracker: unspecified, loopback, broadcast and every private/special-use range.
+        internal static bool IsPrivateClientAddress(IPAddress address)
+        {
+            if (address is null)
+                return true;
+
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || IPAddress.IsLoopback(address))
+                return true;
+
+            return NetUtilities.IsPrivateIP(address);
+        }
+
+        internal static int ClampTrackerCount(long value)
+        {
+            if (value < 0)
+                return 0;
+
+            if (value > int.MaxValue)
+                return int.MaxValue;
+
+            return (int)value;
+        }
+
         #endregion
 
         #region private
@@ -133,6 +336,10 @@ namespace TechnitiumLibrary.Net.BitTorrent
         {
             if (_customUpdateInterval > 0)
                 return _customUpdateInterval;
+
+            // A successful announce that omits interval must not hot-loop at 0 seconds.
+            if (_interval < MinAnnounceIntervalSeconds)
+                return MinAnnounceIntervalSeconds;
 
             return _interval;
         }

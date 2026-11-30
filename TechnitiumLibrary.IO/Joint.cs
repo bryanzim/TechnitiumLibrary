@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -37,14 +38,24 @@ namespace TechnitiumLibrary.IO
         readonly Stream _stream1;
         readonly Stream _stream2;
 
+        // A joint with an idle timeout is closed once no data moved in either direction for that long. Without one (the default) the joint lives until a stream ends or fails.
+        readonly TimeSpan? _idleTimeout;
+        CancellationTokenSource? _idleCts;
+
+        int _started;
+
         #endregion
 
         #region constructor
 
-        public Joint(Stream stream1, Stream stream2)
+        public Joint(Stream stream1, Stream stream2, TimeSpan? idleTimeout = null)
         {
+            if (idleTimeout.HasValue && (idleTimeout.Value <= TimeSpan.Zero))
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+
             _stream1 = stream1;
             _stream2 = stream2;
+            _idleTimeout = idleTimeout;
         }
 
         #endregion
@@ -72,9 +83,29 @@ namespace TechnitiumLibrary.IO
 
                 if (disposing)
                 {
-                    Disposing?.Invoke(this, EventArgs.Empty);
-                    _stream1?.Dispose();
-                    _stream2?.Dispose();
+                    // A throwing Disposing handler must not leave the streams (and their sockets) open.
+                    try
+                    {
+                        Disposing?.Invoke(this, EventArgs.Empty);
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            _stream1?.Dispose();
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                _stream2?.Dispose();
+                            }
+                            finally
+                            {
+                                _idleCts?.Dispose();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -83,11 +114,63 @@ namespace TechnitiumLibrary.IO
 
         #region private
 
+        static void ShutdownSend(Stream destination)
+        {
+            Socket? socket = null;
+
+            if (destination is NetworkStream networkStream)
+                socket = networkStream.Socket;
+
+            if (socket is null)
+                return;
+
+            try
+            {
+                if (socket.Connected)
+                    socket.Shutdown(SocketShutdown.Send);
+            }
+            catch
+            { }
+        }
+
+        private void TouchIdle()
+        {
+            try
+            {
+                _idleCts?.CancelAfter(_idleTimeout!.Value);
+            }
+            catch (ObjectDisposedException)
+            { }
+        }
+
+        private async Task CopyWithIdleTimeoutAsync(Stream src, Stream dst, CancellationToken cancellationToken)
+        {
+            byte[] buffer = new byte[16 * 1024];
+
+            while (true)
+            {
+                int bytesRead = await src.ReadAsync(buffer.AsMemory(), cancellationToken);
+                if (bytesRead < 1)
+                    return;
+
+                TouchIdle();
+
+                await dst.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                TouchIdle();
+            }
+        }
+
         private async Task CopyToAsync(Stream src, Stream dst)
         {
             try
             {
-                await src.CopyToAsync(dst);
+                if (_idleCts is null)
+                    await src.CopyToAsync(dst);
+                else
+                    await CopyWithIdleTimeoutAsync(src, dst, _idleCts.Token);
+
+                await dst.FlushAsync();
+                ShutdownSend(dst);
             }
             catch
             {
@@ -105,8 +188,32 @@ namespace TechnitiumLibrary.IO
 
         #region public
 
+        /// <summary>
+        /// Starts copying in both directions.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The joint was already started. A second start would run duplicate copy loops on the same streams and corrupt the data and the remaining-copies count that disposes the joint.</exception>
         public void Start()
         {
+            if (Interlocked.Exchange(ref _started, 1) != 0)
+                throw new InvalidOperationException("The joint was already started.");
+
+            if (_idleTimeout.HasValue && (_idleCts is null))
+            {
+                CancellationToken idleToken;
+
+                lock (_disposeLock)
+                {
+                    if (_disposed)
+                        return;
+
+                    _idleCts = new CancellationTokenSource(_idleTimeout.Value);
+                    idleToken = _idleCts.Token;
+                }
+
+                //dispose the joint itself on idle so streams that do not honor the cancellation token (blocked reads) are released too
+                idleToken.Register(static state => ((Joint)state!).Dispose(), this);
+            }
+
             _ = CopyToAsync(_stream1, _stream2);
             _ = CopyToAsync(_stream2, _stream1);
         }

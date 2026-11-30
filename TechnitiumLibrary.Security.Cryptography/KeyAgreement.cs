@@ -17,6 +17,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 */
 
+using System;
 using System.Security.Cryptography;
 
 namespace TechnitiumLibrary.Security.Cryptography
@@ -88,6 +89,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                     }
 
                 case KeyAgreementKeyDerivationFunction.Hmac:
+                    if (_hmacKey == null)
+                        throw new ArgumentNullException(nameof(HmacKey));
+
                     switch (_kdHashAlgo)
                     {
                         case KeyAgreementKeyDerivationHashAlgorithm.SHA256:

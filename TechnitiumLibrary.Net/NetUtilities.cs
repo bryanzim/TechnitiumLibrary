@@ -49,12 +49,7 @@ namespace TechnitiumLibrary.Net
 
         public static bool IsPrivateIPv4(IPAddress address)
         {
-            //127.0.0.0 - 127.255.255.255
-            //10.0.0.0 - 10.255.255.255
-            //100.64.0.0 - 100.127.255.255  --> 100.64.0.0/10 - Carrier-grade NAT
-            //169.254.0.0 - 169.254.255.255
-            //172.16.0.0 - 172.31.255.255 --> 172.16.0.0/12
-            //192.168.0.0 - 192.168.255.255
+            // Includes RFC 6890 special-use ranges that must not be treated as public for SSRF filters.
 
             if (address.AddressFamily != AddressFamily.InterNetwork)
                 throw new ArgumentException("IPv4 address expected.");
@@ -63,44 +58,99 @@ namespace TechnitiumLibrary.Net
             if (!address.TryWriteBytes(ip, out _))
                 throw new InvalidOperationException();
 
-            switch (ip[0])
+            // 0.0.0.0/8 (this network / "this host on this network")
+            if (ip[0] == 0)
+                return true;
+
+            // 10/8, 127/8
+            if ((ip[0] == 10) || (ip[0] == 127))
+                return true;
+
+            // 100.64.0.0/10 CGNAT
+            if ((ip[0] == 100) && ((ip[1] & 192) == 64))
+                return true;
+
+            // 169.254.0.0/16 link-local
+            if ((ip[0] == 169) && (ip[1] == 254))
+                return true;
+
+            // 172.16.0.0/12
+            if ((ip[0] == 172) && ((ip[1] & 240) == 16))
+                return true;
+
+            // 192.0.0.0/24, 192.0.2.0/24 (TEST-NET-1), 192.31.196.0/24 (AS112), 192.88.99.0/24 (6to4 relay anycast), 192.168.0.0/16
+            if (ip[0] == 192)
             {
-                case 127:
-                case 10:
+                if (ip[1] == 168)
                     return true;
-
-                case 100:
-                    return (ip[1] & 192) == 64;
-
-                case 169:
-                    return ip[1] == 254;
-
-                case 172:
-                    return (ip[1] & 240) == 16;
-
-                case 192:
-                    return ip[1] == 168;
-
-                default:
-                    return false;
+                if ((ip[1] == 0) && ((ip[2] == 0) || (ip[2] == 2)))
+                    return true;
+                if ((ip[1] == 31) && (ip[2] == 196))
+                    return true;
+                if ((ip[1] == 88) && (ip[2] == 99))
+                    return true;
             }
+
+            // 198.18.0.0/15 benchmarking, 198.51.100.0/24 TEST-NET-2
+            if (ip[0] == 198)
+            {
+                if ((ip[1] == 18) || (ip[1] == 19))
+                    return true;
+                if ((ip[1] == 51) && (ip[2] == 100))
+                    return true;
+            }
+
+            // 203.0.113.0/24 TEST-NET-3
+            if ((ip[0] == 203) && (ip[1] == 0) && (ip[2] == 113))
+                return true;
+
+            // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved, 255.255.255.255
+            if (ip[0] >= 224)
+                return true;
+
+            return false;
         }
 
         public static bool IsPublicIPv6(IPAddress address)
         {
-            //2000::/3 --> Global Unicast
+            // Global Unicast 2000::/3, excluding documentation and transition embeddings.
 
             if (address.AddressFamily != AddressFamily.InterNetworkV6)
                 throw new ArgumentException("IPv6 address expected.");
+
+            if (address.IsIPv4MappedToIPv6)
+                return !IsPrivateIPv4(address.MapToIPv4());
 
             Span<byte> ip = stackalloc byte[16];
             if (!address.TryWriteBytes(ip, out _))
                 throw new InvalidOperationException();
 
-            return (ip[0] & 0xE0) == 0x20;
+            if ((ip[0] & 0xE0) != 0x20)
+                return false;
+
+            // 3fff::/20 documentation (RFC 9637)
+            if ((ip[0] == 0x3f) && ((ip[1] & 0xf0) == 0xf0))
+                return false;
+
+            // 2001:db8::/32 documentation
+            if ((ip[0] == 0x20) && (ip[1] == 0x01) && (ip[2] == 0x0d) && (ip[3] == 0xb8))
+                return false;
+
+            // 2001::/23 IETF protocol assignments (includes Teredo 2001::/32, ORCHID, benchmarking)
+            if ((ip[0] == 0x20) && (ip[1] == 0x01) && ((ip[2] & 0xfe) == 0x00))
+                return false;
+
+            // 2002::/16 6to4 — unwrap embedded IPv4
+            if ((ip[0] == 0x20) && (ip[1] == 0x02))
+            {
+                IPAddress embedded = new IPAddress(ip.Slice(2, 4));
+                return !IsPrivateIPv4(embedded);
+            }
+
+            return true;
         }
 
-        public static NetworkInfo GetDefaultIPv4NetworkInfo()
+        public static NetworkInfo? GetDefaultIPv4NetworkInfo()
         {
             foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
             {
@@ -143,7 +193,7 @@ namespace TechnitiumLibrary.Net
             return null;
         }
 
-        public static NetworkInfo GetDefaultIPv6NetworkInfo(bool skipTeredo = false)
+        public static NetworkInfo? GetDefaultIPv6NetworkInfo(bool skipTeredo = false)
         {
             foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
             {
@@ -156,7 +206,7 @@ namespace TechnitiumLibrary.Net
                 {
                     if (gateway.Address.AddressFamily == AddressFamily.InterNetworkV6)
                     {
-                        IPAddress ipv6 = null;
+                        IPAddress? ipv6 = null;
 
                         foreach (UnicastIPAddressInformation ip in ipInterface.UnicastAddresses)
                         {
@@ -198,7 +248,7 @@ namespace TechnitiumLibrary.Net
 
                 IPInterfaceProperties ipInterface = nic.GetIPProperties();
 
-                IPAddress ipv6 = null;
+                IPAddress? ipv6 = null;
 
                 foreach (UnicastIPAddressInformation ip in ipInterface.UnicastAddresses)
                 {
@@ -267,7 +317,7 @@ namespace TechnitiumLibrary.Net
             return networkInfoList;
         }
 
-        public static NetworkInfo GetNetworkInfo(IPAddress destinationIP)
+        public static NetworkInfo? GetNetworkInfo(IPAddress destinationIP)
         {
             if (destinationIP.IsIPv4MappedToIPv6)
                 destinationIP = destinationIP.MapToIPv4();
@@ -373,8 +423,8 @@ namespace TechnitiumLibrary.Net
 
         readonly NetworkInterface _nic;
         readonly IPAddress _localIP;
-        readonly IPAddress _subnetMask;
-        readonly IPAddress _broadcastIP;
+        readonly IPAddress? _subnetMask;
+        readonly IPAddress? _broadcastIP;
 
         #endregion
 
@@ -412,12 +462,12 @@ namespace TechnitiumLibrary.Net
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             return Equals(obj as NetworkInfo);
         }
 
-        public bool Equals(NetworkInfo obj)
+        public bool Equals(NetworkInfo? obj)
         {
             if (obj is null)
                 return false;
@@ -455,10 +505,10 @@ namespace TechnitiumLibrary.Net
         public IPAddress LocalIP
         { get { return _localIP; } }
 
-        public IPAddress SubnetMask
+        public IPAddress? SubnetMask
         { get { return _subnetMask; } }
 
-        public IPAddress BroadcastIP
+        public IPAddress? BroadcastIP
         { get { return _broadcastIP; } }
 
         #endregion

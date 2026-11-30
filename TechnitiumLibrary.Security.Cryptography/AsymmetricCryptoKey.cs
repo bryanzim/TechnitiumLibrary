@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -50,6 +51,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    if (keySize > MaxRsaKeySizeBits)
+                        throw new ArgumentOutOfRangeException(nameof(keySize), "RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
                     RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(keySize);
                     rsa.PersistKeyInCsp = false;
                     _asymAlgo = rsa;
@@ -72,21 +76,21 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "AK")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "AK")
                 throw new CryptoException("Invalid AsymmetricCryptoKey format.");
 
             switch (bR.ReadByte()) //version
             {
                 case 1:
                     AsymmetricEncryptionAlgorithm cryptoAlgo = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
-                    string privateKey = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadUInt16()));
+                    string privateKey = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadUInt16()));
 
                     switch (cryptoAlgo)
                     {
                         case AsymmetricEncryptionAlgorithm.RSA:
                             RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
                             rsa.PersistKeyInCsp = false;
-                            rsa.FromXmlString(privateKey);
+                            ImportRsaXml(rsa, privateKey);
                             _asymAlgo = rsa;
                             break;
 
@@ -140,6 +144,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static AsymmetricCryptoKey CreateUsing(RSAParameters parameters)
         {
+            EnsureRsaPublicExponentBound(parameters.Exponent);
+
             RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
             rsa.PersistKeyInCsp = false;
             rsa.ImportParameters(parameters);
@@ -152,6 +158,205 @@ namespace TechnitiumLibrary.Security.Cryptography
             return obj;
         }
 
+        static string CanonicalHashAlgorithmName(string hashAlgo)
+        {
+            if (hashAlgo == null)
+                throw new ArgumentNullException(nameof(hashAlgo));
+
+            switch (hashAlgo.ToUpperInvariant())
+            {
+                case "MD5":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.MD5":
+                    return "MD5";
+
+                case "SHA":
+                case "SHA1":
+                case "SHA-1":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA1":
+                    return "SHA1";
+
+                case "SHA256":
+                case "SHA-256":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA256":
+                    return "SHA256";
+
+                case "SHA384":
+                case "SHA-384":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA384":
+                    return "SHA384";
+
+                case "SHA512":
+                case "SHA-512":
+                case "SYSTEM.SECURITY.CRYPTOGRAPHY.SHA512":
+                    return "SHA512";
+
+                default:
+                    return hashAlgo;
+            }
+        }
+
+        static string HashAlgorithmOid(string hashAlgo)
+        {
+            string oid = CryptoConfig.MapNameToOID(CanonicalHashAlgorithmName(hashAlgo));
+            if (oid == null)
+                throw new CryptoException("Hash algorithm not supported.");
+
+            return oid;
+        }
+
+        static void EnsureDsaSupportsHashAlgorithm(string hashAlgo)
+        {
+            if (CanonicalHashAlgorithmName(hashAlgo) != "SHA1")
+                throw new CryptoException("DSA signatures only support the SHA1 hash algorithm.");
+        }
+
+        static void EnsureMinimumRsaKeySize(RSACryptoServiceProvider rsa)
+        {
+            if (rsa.KeySize < MinRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at least " + MinRsaKeySizeBits + " bits.");
+        }
+
+        static void EnsureStrongRsaHashAlgorithm(string hashAlgo)
+        {
+            string name = CanonicalHashAlgorithmName(hashAlgo);
+            if ((name == "MD5") || (name == "SHA1"))
+                throw new CryptoException("RSA signatures must not use the " + name + " hash algorithm.");
+        }
+
+        internal const int MinRsaKeySizeBits = 2048;
+
+        // Upper bound on the RSA modulus accepted from untrusted key data; an enormous modulus makes every verify/encrypt a CPU sink.
+        internal const int MaxRsaKeySizeBits = 16384;
+
+        // Public exponents beyond 8 bytes (64 bits) are never used in practice and make every VerifyHash a modular-exponentiation CPU amp.
+        // Aligned with DnssecRsaPublicKey.MaxExponentBytes.
+        internal const int MaxRsaPublicExponentBytes = 8;
+
+        internal static int GetRsaXmlModulusBits(string xml)
+        {
+            const string open = "<Modulus>";
+            const string close = "</Modulus>";
+
+            int start = xml.IndexOf(open, StringComparison.Ordinal);
+            if (start < 0)
+                return 0;
+
+            start += open.Length;
+
+            int end = xml.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0)
+                return 0;
+
+            byte[] modulus;
+
+            try
+            {
+                modulus = Convert.FromBase64String(xml.Substring(start, end - start).Trim());
+            }
+            catch (FormatException)
+            {
+                return 0; //left for the XML importer to reject
+            }
+
+            int i = 0;
+            while ((i < modulus.Length) && (modulus[i] == 0))
+                i++;
+
+            if (i == modulus.Length)
+                return 0;
+
+            return ((modulus.Length - i) * 8) - System.Numerics.BitOperations.LeadingZeroCount((uint)modulus[i]) + 24;
+        }
+
+        internal static byte[] GetRsaXmlExponentBytes(string xml)
+        {
+            const string open = "<Exponent>";
+            const string close = "</Exponent>";
+
+            int start = xml.IndexOf(open, StringComparison.Ordinal);
+            if (start < 0)
+                return null;
+
+            start += open.Length;
+
+            int end = xml.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0)
+                return null;
+
+            try
+            {
+                return Convert.FromBase64String(xml.Substring(start, end - start).Trim());
+            }
+            catch (FormatException)
+            {
+                return null; //left for the XML importer to reject
+            }
+        }
+
+        internal static void EnsureRsaPublicExponentBound(byte[] exponent)
+        {
+            if (exponent is null)
+                throw new CryptoException("RSA public exponent is missing.");
+
+            int i = 0;
+            while ((i < exponent.Length) && (exponent[i] == 0))
+                i++;
+
+            if ((exponent.Length - i) > MaxRsaPublicExponentBytes)
+                throw new CryptoException("RSA public exponent must be at most " + MaxRsaPublicExponentBytes + " bytes.");
+        }
+
+        internal static void ImportRsaXml(RSACryptoServiceProvider rsa, string xml)
+        {
+            if (xml is null)
+                throw new CryptoException("RSA key is missing.");
+
+            //check the declared modulus before handing it to the provider so an oversized key is rejected cheaply
+            if (GetRsaXmlModulusBits(xml) > MaxRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
+            EnsureRsaPublicExponentBound(GetRsaXmlExponentBytes(xml) ?? Array.Empty<byte>());
+
+            rsa.FromXmlString(xml);
+
+            if (rsa.KeySize > MaxRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
+            EnsureRsaPublicExponentBound(rsa.ExportParameters(false).Exponent);
+        }
+
+        internal static void EnsurePublicKeyStrength(AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKeyXml)
+        {
+            if (string.IsNullOrEmpty(publicKeyXml))
+                throw new CryptoException("Public key is missing.");
+
+            switch (cryptoAlgo)
+            {
+                case AsymmetricEncryptionAlgorithm.RSA:
+                    try
+                    {
+                        using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
+                        {
+                            ImportRsaXml(rsa, publicKeyXml);
+                            if (rsa.KeySize < MinRsaKeySizeBits)
+                                throw new CryptoException("RSA public key size must be at least " + MinRsaKeySizeBits + " bits.");
+                        }
+                    }
+                    catch (CryptographicException ex)
+                    {
+                        throw new CryptoException("RSA public key is invalid or too weak.", ex);
+                    }
+                    break;
+
+                case AsymmetricEncryptionAlgorithm.DSA:
+                    // DSA remains available for legacy verification; RSA size is the primary floor.
+                    break;
+
+                default:
+                    throw new CryptoException("Asymmetric algorithm is not supported for verification.");
+            }
+        }
+
         public static byte[] Encrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKey)
         {
             switch (cryptoAlgo)
@@ -160,7 +365,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                     using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
                     {
                         rsa.PersistKeyInCsp = false;
-                        rsa.FromXmlString(publicKey);
+                        ImportRsaXml(rsa, publicKey);
+                        EnsureMinimumRsaKeySize(rsa);
                         return rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -177,7 +383,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                     using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
                     {
                         rsa.PersistKeyInCsp = false;
-                        rsa.FromXmlString(privateKey);
+                        ImportRsaXml(rsa, privateKey);
+                        EnsureMinimumRsaKeySize(rsa);
                         return rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -212,20 +419,24 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    EnsureStrongRsaHashAlgorithm(hashAlgo);
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
-                        RSA.FromXmlString(publicKey);
+                        ImportRsaXml(RSA, publicKey);
+                        EnsureMinimumRsaKeySize(RSA);
 
-                        return RSA.VerifyHash(hash, CryptoConfig.MapNameToOID(hashAlgo), signedHash);
+                        return RSA.VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
                     }
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
+
                     using (DSACryptoServiceProvider DSA = new DSACryptoServiceProvider())
                     {
                         DSA.FromXmlString(publicKey);
 
                         DSASignatureDeformatter DSADeformatter = new DSASignatureDeformatter(DSA);
-                        DSADeformatter.SetHashAlgorithm(hashAlgo);
+                        DSADeformatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
 
                         return DSADeformatter.VerifySignature(hash, signedHash);
                     }
@@ -248,20 +459,24 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    EnsureStrongRsaHashAlgorithm(hashAlgo);
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
-                        RSA.FromXmlString(privateKey);
+                        ImportRsaXml(RSA, privateKey);
+                        EnsureMinimumRsaKeySize(RSA);
 
-                        return RSA.SignHash(hash, CryptoConfig.MapNameToOID(hashAlgo));
+                        return RSA.SignHash(hash, HashAlgorithmOid(hashAlgo));
                     }
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
+
                     using (DSACryptoServiceProvider DSA = new DSACryptoServiceProvider())
                     {
                         DSA.FromXmlString(privateKey);
 
                         DSASignatureFormatter DSAFormatter = new DSASignatureFormatter(DSA);
-                        DSAFormatter.SetHashAlgorithm(hashAlgo);
+                        DSAFormatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
 
                         return DSAFormatter.CreateSignature(hash);
                     }
@@ -343,11 +558,12 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
-                    return (_asymAlgo as RSACryptoServiceProvider).VerifyHash(hash, CryptoConfig.MapNameToOID(hashAlgo), signedHash);
+                    return (_asymAlgo as RSACryptoServiceProvider).VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
 
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
                     DSASignatureDeformatter DSADeformatter = new DSASignatureDeformatter(_asymAlgo);
-                    DSADeformatter.SetHashAlgorithm(hashAlgo);
+                    DSADeformatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
                     return DSADeformatter.VerifySignature(hash, signedHash);
 
                 default:
@@ -368,12 +584,13 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.DSA:
+                    EnsureDsaSupportsHashAlgorithm(hashAlgo);
                     DSASignatureFormatter DSAFormatter = new DSASignatureFormatter(_asymAlgo);
-                    DSAFormatter.SetHashAlgorithm(hashAlgo);
+                    DSAFormatter.SetHashAlgorithm(CanonicalHashAlgorithmName(hashAlgo));
                     return DSAFormatter.CreateSignature(hash);
 
                 case AsymmetricEncryptionAlgorithm.RSA:
-                    return (_asymAlgo as RSACryptoServiceProvider).SignHash(hash, CryptoConfig.MapNameToOID(hashAlgo));
+                    return (_asymAlgo as RSACryptoServiceProvider).SignHash(hash, HashAlgorithmOid(hashAlgo));
 
                 default:
                     throw new NotImplementedException("Feature not implemented for specified algorithm.");

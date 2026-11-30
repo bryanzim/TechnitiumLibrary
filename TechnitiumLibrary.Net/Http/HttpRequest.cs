@@ -52,14 +52,16 @@ namespace TechnitiumLibrary.Net.Http
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private HttpRequest()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         #endregion
 
         #region static
 
-        public static async Task<HttpRequest> ReadRequestAsync(Stream stream, int maxContentLength = -1, CancellationToken cancellationToken = default)
+        public static async Task<HttpRequest?> ReadRequestAsync(Stream stream, int maxContentLength = -1, CancellationToken cancellationToken = default)
         {
             HttpRequest httpRequest = new HttpRequest();
             HttpBufferedStream readStream = HttpBufferedStream.Get(stream);
@@ -71,10 +73,10 @@ namespace TechnitiumLibrary.Net.Http
                 byte[] buffer = new byte[BUFFER_SIZE];
                 int offset = 0;
                 int length = 0;
-                int crlfCount = 0;
+                int headerState = 0;
                 bool firstRead = true;
 
-                while (crlfCount != 4)
+                while (true)
                 {
                     length = await readStream.ReadAsync(buffer, cancellationToken);
                     if (length < 1)
@@ -86,36 +88,34 @@ namespace TechnitiumLibrary.Net.Http
                     }
 
                     firstRead = false;
+                    bool completed = false;
 
                     for (offset = 0; offset < length; offset++)
                     {
-                        switch (buffer[offset])
-                        {
-                            case 13: //CR
-                            case 10: //LF
-                                crlfCount++;
-                                break;
-
-                            default:
-                                crlfCount = 0;
-                                continue;
-                        }
-
-                        if (crlfCount == 4)
+                        if (HttpHeaderBlock.Advance(ref headerState, buffer[offset]))
                         {
                             offset++;
+                            completed = true;
                             break; //http request completed
                         }
                     }
 
                     headerBuffer.Write(buffer, 0, offset);
+                    HttpHeaderBlock.EnsureFits((int)headerBuffer.Length);
+
+                    if (completed)
+                        break;
                 }
 
                 //parse http header data from memory stream
-                headerBuffer.Position = 0;
-                StreamReader sR = new StreamReader(headerBuffer);
+                byte[] headerBytes = headerBuffer.GetBuffer();
+                int headerCount = (int)headerBuffer.Length;
+                int lineOffset = 0;
 
-                string[] requestParts = sR.ReadLine().Split(spaceSeparator, 3);
+                if (!HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string requestLine))
+                    throw new InvalidDataException("Invalid HTTP request.");
+
+                string[] requestParts = requestLine.Split(spaceSeparator, 3);
 
                 if (requestParts.Length != 3)
                     throw new InvalidDataException("Invalid HTTP request.");
@@ -128,7 +128,7 @@ namespace TechnitiumLibrary.Net.Http
 
                 httpRequest._requestPath = requestPathAndQueryParts[0];
 
-                string queryString = null;
+                string? queryString = null;
                 if (requestPathAndQueryParts.Length > 1)
                     queryString = requestPathAndQueryParts[1];
 
@@ -139,7 +139,7 @@ namespace TechnitiumLibrary.Net.Http
                         string[] itemParts = item.Split(equalToSeparator, 2);
 
                         string name = itemParts[0];
-                        string value = null;
+                        string? value = null;
 
                         if (itemParts.Length > 1)
                             value = itemParts[1];
@@ -148,20 +148,39 @@ namespace TechnitiumLibrary.Net.Http
                     }
                 }
 
-                while (true)
+                bool sawBlankLine = false;
+
+                while (HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string line))
                 {
-                    string line = sR.ReadLine();
-                    if (string.IsNullOrEmpty(line))
+                    if (line.Length == 0)
+                    {
+                        sawBlankLine = true;
                         break;
+                    }
 
                     string[] parts = line.Split(colonSeparator, 2);
                     if (parts.Length != 2)
                         throw new InvalidDataException("Invalid HTTP request.");
 
-                    httpRequest._headers.Add(parts[0], parts[1]);
+                    try
+                    {
+                        httpRequest._headers.Add(parts[0], parts[1]);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        throw new InvalidDataException("Invalid HTTP request header.", ex);
+                    }
                 }
 
-                string strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
+                if (!sawBlankLine)
+                    throw new InvalidDataException("Invalid HTTP request.");
+
+                string? strTransferEncoding = httpRequest._headers[HttpRequestHeader.TransferEncoding];
+                string strContentLength = httpRequest._headers[HttpRequestHeader.ContentLength];
+                // RFC 9112 §6.3: a message with both Transfer-Encoding and Content-Length must be rejected.
+                if (!string.IsNullOrEmpty(strTransferEncoding) && !string.IsNullOrEmpty(strContentLength))
+                    throw new HttpRequestException("Messages must not include both Transfer-Encoding and Content-Length.");
+
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))
@@ -171,7 +190,6 @@ namespace TechnitiumLibrary.Net.Http
                     return httpRequest;
                 }
 
-                string strContentLength = httpRequest._headers[HttpRequestHeader.ContentLength];
                 if (!string.IsNullOrEmpty(strContentLength))
                 {
                     if (!TryParseContentLength(strContentLength, out int contentLength))

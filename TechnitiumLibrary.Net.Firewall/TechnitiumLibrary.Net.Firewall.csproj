@@ -22,6 +22,10 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<ProjectReference Include="..\TechnitiumLibrary.Net\TechnitiumLibrary.Net.csproj" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<COMReference Include="NetFwTypeLib">
 			<VersionMinor>0</VersionMinor>
 			<VersionMajor>1</VersionMajor>

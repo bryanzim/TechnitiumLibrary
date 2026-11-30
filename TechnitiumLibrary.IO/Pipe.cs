@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace TechnitiumLibrary.IO
@@ -56,6 +57,9 @@ namespace TechnitiumLibrary.IO
 
             const int MAX_BUFFER_SIZE = 64 * 1024;
 
+            static long _nextCloseOrder;
+
+            readonly long _closeOrder;
             readonly object _bufferLock = new object();
             readonly byte[] _buffer = new byte[MAX_BUFFER_SIZE];
             int _position;
@@ -71,7 +75,9 @@ namespace TechnitiumLibrary.IO
             #region constructor
 
             private PipeStream()
-            { }
+            {
+                _closeOrder = Interlocked.Increment(ref _nextCloseOrder);
+            }
 
             #endregion
 
@@ -83,34 +89,69 @@ namespace TechnitiumLibrary.IO
             {
                 try
                 {
-                    PipeStream? other = null;
-
-                    lock (_bufferLock)
-                    {
-                        if (_disposed)
-                            return;
-
-                        _disposed = true;
-                        Monitor.PulseAll(_bufferLock);
-                        other = _otherPipe;
-                    }
-
-                    if (other != null)
-                    {
-                        lock (other._bufferLock)
-                        {
-                            if (!other._disposed)
-                            {
-                                other._disposed = true;
-                                Monitor.PulseAll(other._bufferLock);
-                            }
-                        }
-                    }
+                    CloseCoupledStreams();
                 }
                 finally
                 {
                     base.Dispose(disposing);
                 }
+            }
+
+            void CloseCoupledStreams()
+            {
+                PipeStream? other = _otherPipe;
+                if (other is null)
+                {
+                    lock (_bufferLock)
+                    {
+                        MarkClosed();
+                    }
+
+                    return;
+                }
+
+                PipeStream first;
+                PipeStream second;
+
+                if (LocksBefore(this, other))
+                {
+                    first = this;
+                    second = other;
+                }
+                else
+                {
+                    first = other;
+                    second = this;
+                }
+
+                lock (first._bufferLock)
+                {
+                    lock (second._bufferLock)
+                    {
+                        first.MarkClosed();
+                        second.MarkClosed();
+                    }
+                }
+            }
+
+            void MarkClosed()
+            {
+                if (_disposed)
+                    return;
+
+                _disposed = true;
+                Monitor.PulseAll(_bufferLock);
+            }
+
+            static bool LocksBefore(PipeStream left, PipeStream right)
+            {
+                int leftIdentity = RuntimeHelpers.GetHashCode(left);
+                int rightIdentity = RuntimeHelpers.GetHashCode(right);
+
+                if (leftIdentity != rightIdentity)
+                    return leftIdentity < rightIdentity;
+
+                return left._closeOrder < right._closeOrder;
             }
 
             #endregion
@@ -266,7 +307,8 @@ namespace TechnitiumLibrary.IO
                 lock (_bufferLock)
                 {
                     int bytesAvailable = _length - _position;
-                    if (bytesAvailable < 1)
+
+                    while (bytesAvailable < 1)
                     {
                         if (_disposed)
                             return 0;
@@ -275,8 +317,6 @@ namespace TechnitiumLibrary.IO
                             throw new IOException("Read timed out.");
 
                         bytesAvailable = _length - _position;
-                        if (bytesAvailable < 1)
-                            return 0;
                     }
 
                     if (count > bytesAvailable)

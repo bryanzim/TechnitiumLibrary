@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -18,6 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -64,6 +66,17 @@ namespace TechnitiumLibrary.Net
                 }
             }
 
+            // Store mapped IPv6 as IPv4 so ACL peers mapped in IsAddressAllowed can match.
+            if (address.IsIPv4MappedToIPv6)
+            {
+                // A prefix shorter than 96 spans more than the mapped IPv4 space, so it cannot be narrowed to IPv4 without widening the match to 0.0.0.0/0.
+                if (prefixLength < 96)
+                    throw new ArgumentOutOfRangeException(nameof(prefixLength), "A mapped IPv6 address requires a prefix length of at least 96.");
+
+                address = address.MapToIPv4();
+                prefixLength = (byte)(prefixLength - 96);
+            }
+
             _address = address.GetNetworkAddress(prefixLength);
             _prefixLength = prefixLength;
         }
@@ -78,17 +91,24 @@ namespace TechnitiumLibrary.Net
 
         public static NetworkAddress Parse(string network)
         {
-            if (TryParse(network, out NetworkAddress networkAddress))
+            if (TryParse(network, out NetworkAddress? networkAddress))
                 return networkAddress;
 
             throw new FormatException("Invalid network address was specified: " + network);
         }
 
-        public static bool TryParse(string network, out NetworkAddress networkAddress)
+        public static bool TryParse(string network, [NotNullWhen(true)] out NetworkAddress? networkAddress)
         {
             string[] parts = network.Split(_slashSeparator, 2);
 
-            if (!IPAddress.TryParse(parts[0], out IPAddress address))
+            // An ACL entry is a bare address: IPAddress.TryParse also accepts "[::1]" and a "%scope" suffix, neither of which belongs in a network.
+            if (parts[0].AsSpan().IndexOfAny('[', ']', '%') >= 0)
+            {
+                networkAddress = null;
+                return false;
+            }
+
+            if (!IPAddress.TryParse(parts[0], out IPAddress? address))
             {
                 networkAddress = null;
                 return false;
@@ -97,7 +117,7 @@ namespace TechnitiumLibrary.Net
             bool prefixSpecified = parts.Length > 1;
             byte prefixLength = 0;
 
-            if (prefixSpecified && !byte.TryParse(parts[1], out prefixLength))
+            if (prefixSpecified && !byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out prefixLength))
             {
                 networkAddress = null;
                 return false;
@@ -106,6 +126,13 @@ namespace TechnitiumLibrary.Net
             switch (address.AddressFamily)
             {
                 case AddressFamily.InterNetwork:
+                    // IPAddress.TryParse accepts shorthand such as "10", "127.1" or "0x7f.1"; an ACL entry must spell all four decimal octets.
+                    if (!IsDottedQuadIPv4(parts[0]))
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
+
                     if (!prefixSpecified)
                         prefixLength = 32;
                     else if (prefixLength > 32)
@@ -117,9 +144,21 @@ namespace TechnitiumLibrary.Net
                     break;
 
                 case AddressFamily.InterNetworkV6:
+                    // A dotted tail (e.g. "::ffff:10.0.0.1") must follow the same strict dotted-quad rule as plain IPv4 (no leading zeros).
+                    if (parts[0].Contains('.') && !IsDottedQuadIPv4(parts[0].Substring(parts[0].LastIndexOf(':') + 1)))
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
+
                     if (!prefixSpecified)
                         prefixLength = 128;
                     else if (prefixLength > 128)
+                    {
+                        networkAddress = null;
+                        return false;
+                    }
+                    else if (address.IsIPv4MappedToIPv6 && (prefixLength < 96))
                     {
                         networkAddress = null;
                         return false;
@@ -136,6 +175,44 @@ namespace TechnitiumLibrary.Net
             return true;
         }
 
+        static bool IsDottedQuadIPv4(string value)
+        {
+            int octets = 0;
+            int digits = 0;
+            int octetValue = 0;
+
+            foreach (char c in value)
+            {
+                if (c == '.')
+                {
+                    if (digits == 0)
+                        return false;
+
+                    octets++;
+                    digits = 0;
+                    octetValue = 0;
+                }
+                else if ((c >= '0') && (c <= '9'))
+                {
+                    // A leading zero (e.g. "010") is read as octal by some parsers and decimal by others, so an ACL entry must not use one.
+                    if ((digits == 1) && (octetValue == 0))
+                        return false;
+
+                    digits++;
+                    octetValue = (octetValue * 10) + (c - '0');
+
+                    if ((digits > 3) || (octetValue > 255))
+                        return false;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+
+            return (octets == 3) && (digits > 0);
+        }
+
         public static NetworkAddress ReadFrom(BinaryReader bR)
         {
             return ReadFrom(bR.BaseStream);
@@ -146,7 +223,14 @@ namespace TechnitiumLibrary.Net
             IPAddress address = IPAddressExtensions.ReadFrom(s);
             byte prefixLength = s.ReadByteValue();
 
-            return new NetworkAddress(address, prefixLength, false);
+            try
+            {
+                return new NetworkAddress(address, prefixLength, true);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw new InvalidDataException("Invalid NetworkAddress prefix length.", ex);
+            }
         }
 
         #endregion
@@ -200,10 +284,26 @@ namespace TechnitiumLibrary.Net
 
         public bool Contains(IPAddress address)
         {
+            if (address is null)
+                return false;
+
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
             if (_address.AddressFamily != address.AddressFamily)
                 return false;
 
-            return _address.Equals(address.GetNetworkAddress(_prefixLength));
+            // Compare address bytes so IPv6 ScopeId cannot bypass a /128 deny rule.
+            IPAddress network = address.GetNetworkAddress(_prefixLength);
+            Span<byte> stored = stackalloc byte[16];
+            Span<byte> candidate = stackalloc byte[16];
+            if (!_address.TryWriteBytes(stored, out int storedLength) || !network.TryWriteBytes(candidate, out int candidateLength))
+                return false;
+
+            if (storedLength != candidateLength)
+                return false;
+
+            return stored.Slice(0, storedLength).SequenceEqual(candidate.Slice(0, candidateLength));
         }
 
         public void WriteTo(BinaryWriter bW)
@@ -217,7 +317,7 @@ namespace TechnitiumLibrary.Net
             s.WriteByte(_prefixLength);
         }
 
-        public bool Equals(NetworkAddress other)
+        public bool Equals(NetworkAddress? other)
         {
             if (other is null)
                 return false;
@@ -234,7 +334,7 @@ namespace TechnitiumLibrary.Net
             return true;
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is NetworkAddress other)
                 return Equals(other);

@@ -42,9 +42,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         ushort _keyTag;
         DnssecAlgorithm _algorithm;
         DnssecDigestType _digestType;
-        byte[] _digest;
+        byte[] _digest = null!;
 
-        byte[] _rData;
+        byte[]? _rData;
 
         #endregion
 
@@ -100,7 +100,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (record.Type != DnsResourceRecordType.DS)
                     throw new InvalidOperationException();
 
-                if (IsDnssecAlgorithmSupported((record.RDATA as DnsDSRecordData)._algorithm))
+                if (IsDnssecAlgorithmSupported((record.RDATA as DnsDSRecordData)!._algorithm))
                     return true;
             }
 
@@ -114,7 +114,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (record.Type != DnsResourceRecordType.DS)
                     throw new InvalidOperationException();
 
-                if (IsDigestTypeSupported((record.RDATA as DnsDSRecordData)._digestType))
+                if (IsDigestTypeSupported((record.RDATA as DnsDSRecordData)!._digestType))
                     return true;
             }
 
@@ -126,10 +126,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             switch (algorithm)
             {
                 //case DnssecAlgorithm.RSAMD5: depricated
-                case DnssecAlgorithm.RSASHA1:
+                //case DnssecAlgorithm.RSASHA1: SHA-1 signatures are obsolete (RFC 8624); records still parse but are not trusted
+                //case DnssecAlgorithm.RSASHA1_NSEC3_SHA1: SHA-1 signatures are obsolete (RFC 8624); records still parse but are not trusted
                 case DnssecAlgorithm.RSASHA256:
                 case DnssecAlgorithm.RSASHA512:
-                case DnssecAlgorithm.RSASHA1_NSEC3_SHA1:
                 case DnssecAlgorithm.ECDSAP256SHA256:
                 case DnssecAlgorithm.ECDSAP384SHA384:
                 case DnssecAlgorithm.ED25519:
@@ -145,7 +145,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             switch (digestType)
             {
-                case DnssecDigestType.SHA1:
+                // SHA-1 DS digests are obsolete (RFC 8624); keep parsing SHA-1 records but do not trust them.
                 case DnssecDigestType.SHA256:
                 case DnssecDigestType.SHA384:
                     return true;
@@ -178,6 +178,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            if (_rdLength < 4)
+                throw new InvalidDataException("DS RDATA must be at least 4 bytes.");
+
             _rData = s.ReadExactly(_rdLength);
 
             using (MemoryStream mS = new MemoryStream(_rData))
@@ -189,7 +192,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             }
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             s.Write(_rData);
         }
@@ -200,19 +203,19 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsDSRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsDSRecordData(rdata);
 
-            ushort keyTag = ushort.Parse(await zoneFile.PopItemAsync());
-            DnssecAlgorithm algorithm = (DnssecAlgorithm)byte.Parse(await zoneFile.PopItemAsync());
-            DnssecDigestType digestType = (DnssecDigestType)byte.Parse(await zoneFile.PopItemAsync());
-            byte[] digest = Convert.FromHexString(await zoneFile.PopItemAsync());
+            ushort keyTag = ushort.Parse(await zoneFile.PopFieldAsync());
+            DnssecAlgorithm algorithm = (DnssecAlgorithm)byte.Parse(await zoneFile.PopFieldAsync());
+            DnssecDigestType digestType = (DnssecDigestType)byte.Parse(await zoneFile.PopFieldAsync());
+            byte[] digest = Convert.FromHexString(await zoneFile.PopFieldAsync());
 
             return new DnsDSRecordData(keyTag, algorithm, digestType, digest);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return _keyTag + " " + (byte)_algorithm + " " + (byte)_digestType + " " + Convert.ToHexString(_digest);
         }
@@ -221,7 +224,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

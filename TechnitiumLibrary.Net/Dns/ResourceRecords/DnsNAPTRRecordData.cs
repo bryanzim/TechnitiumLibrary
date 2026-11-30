@@ -33,12 +33,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         ushort _order;
         ushort _preference;
-        string _flags;
-        string _services;
-        string _regexp;
-        string _replacement;
+        string _flags = null!;
+        string _services = null!;
+        string _regexp = null!;
+        string _replacement = null!;
 
-        byte[] _rData;
+        byte[]? _rData;
 
         #endregion
 
@@ -46,19 +46,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsNAPTRRecordData(ushort order, ushort preference, string flags, string services, string regexp, string replacement)
         {
-            foreach (char c in flags)
-            {
-                if ((c >= 97) && (c <= 122)) //[a-z]
-                    continue;
-
-                if ((c >= 65) && (c <= 90)) //[A-Z]
-                    continue;
-
-                if ((c >= 48) && (c <= 57)) //[0-9]
-                    continue;
-
-                throw new ArgumentException("Invalid NAPTR record: invalid flag was found [" + c + "]", nameof(flags));
-            }
+            ValidateFlags(flags);
 
             if (DnsClient.IsDomainNameUnicode(replacement))
                 replacement = DnsClient.ConvertDomainNameToAscii(replacement);
@@ -120,6 +108,25 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             }
         }
 
+        static void ValidateFlags(string flags)
+        {
+            ArgumentNullException.ThrowIfNull(flags);
+
+            foreach (char c in flags)
+            {
+                if ((c >= 97) && (c <= 122)) //[a-z]
+                    continue;
+
+                if ((c >= 65) && (c <= 90)) //[A-Z]
+                    continue;
+
+                if ((c >= 48) && (c <= 57)) //[0-9]
+                    continue;
+
+                throw new ArgumentException("Invalid NAPTR record: invalid flag was found [" + c + "]", nameof(flags));
+            }
+        }
+
         #endregion
 
         #region protected
@@ -128,7 +135,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             _order = DnsDatagram.ReadUInt16NetworkOrder(s);
             _preference = DnsDatagram.ReadUInt16NetworkOrder(s);
-            _flags = s.ReadShortString(Encoding.ASCII);
+            //Use Latin1 so non-ASCII octets are preserved for fail-closed flag validation.
+            _flags = s.ReadShortString(Encoding.Latin1);
+            ValidateFlags(_flags);
             _services = s.ReadShortString(Encoding.Latin1);
             _regexp = s.ReadShortString(Encoding.Latin1);
             _replacement = DnsDatagram.DeserializeDomainName(s);
@@ -136,7 +145,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             Serialize();
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             if (!canonicalForm)
             {
@@ -158,7 +167,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsNAPTRRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsNAPTRRecordData(rdata);
 
@@ -172,7 +181,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return new DnsNAPTRRecordData(order, preference, flags, services, regexp, replacement);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             return _order + " " + _preference + " " + DnsDatagram.EncodeCharacterString(_flags) + " " + DnsDatagram.EncodeCharacterString(_services) + " " + DnsDatagram.EncodeCharacterString(_regexp) + " " + DnsResourceRecord.GetRelativeDomainName(_replacement, originDomain);
         }
@@ -181,7 +190,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

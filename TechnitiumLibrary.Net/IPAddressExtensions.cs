@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2025  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -159,6 +160,7 @@ namespace TechnitiumLibrary.Net
                             throw new InvalidOperationException();
 
                         Span<byte> networkAddress = stackalloc byte[4];
+                        networkAddress.Clear();
                         int copyBytes = prefixLength / 8;
                         int balanceBits = prefixLength - (copyBytes * 8);
 
@@ -172,17 +174,19 @@ namespace TechnitiumLibrary.Net
 
                 case AddressFamily.InterNetworkV6:
                     {
-                        if (prefixLength == 128)
-                            return address;
-
                         if ((prefixLength < 0) || (prefixLength > 128))
                             throw new ArgumentOutOfRangeException(nameof(prefixLength), "Invalid network prefix.");
 
+                        // Always rebuild so ScopeId is dropped (Equals would otherwise require matching scope).
                         Span<byte> addressBytes = stackalloc byte[16];
                         if (!address.TryWriteBytes(addressBytes, out _))
                             throw new InvalidOperationException();
 
+                        if (prefixLength == 128)
+                            return new IPAddress(addressBytes);
+
                         Span<byte> networkAddress = stackalloc byte[16];
+                        networkAddress.Clear();
                         int copyBytes = prefixLength / 8;
                         int balanceBits = prefixLength - (copyBytes * 8);
 
@@ -430,13 +434,13 @@ namespace TechnitiumLibrary.Net
 
         public static IPAddress ParseReverseDomain(string ptrDomain)
         {
-            if (TryParseReverseDomain(ptrDomain, out IPAddress address))
+            if (TryParseReverseDomain(ptrDomain, out IPAddress? address))
                 return address;
 
             throw new NotSupportedException("Invalid reverse domain: " + ptrDomain);
         }
 
-        public static bool TryParseReverseDomain(string ptrDomain, out IPAddress address)
+        public static bool TryParseReverseDomain(string ptrDomain, [NotNullWhen(true)] out IPAddress? address)
         {
             if (ptrDomain.EndsWith(".in-addr.arpa", StringComparison.OrdinalIgnoreCase))
             {
@@ -454,7 +458,9 @@ namespace TechnitiumLibrary.Net
 
                 for (int i = 0, j = parts.Length - 3; i < 4; i++, j--)
                 {
-                    if (!byte.TryParse(parts[j], out buffer[i]))
+                    string label = parts[j];
+                    //canonical dotted-decimal only: 1–3 digits, no leading zeros except "0"
+                    if ((label.Length == 0) || (label.Length > 3) || ((label.Length > 1) && (label[0] == '0')) || !byte.TryParse(label, NumberStyles.None, CultureInfo.InvariantCulture, out buffer[i]))
                     {
                         address = null;
                         return false;

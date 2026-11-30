@@ -91,10 +91,19 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static DEREncoding Decode(Stream s)
         {
-            DEREncodingASN1Type type = (DEREncodingASN1Type)s.ReadByte();
+            const int MaxBufferLength = 16 * 1024 * 1024;
+
+            int typeByte = s.ReadByte();
+            if (typeByte < 0)
+                throw new EndOfStreamException();
+
+            DEREncodingASN1Type type = (DEREncodingASN1Type)typeByte;
+
+            int length1 = s.ReadByte();
+            if (length1 < 0)
+                throw new EndOfStreamException();
 
             int valueLength;
-            int length1 = s.ReadByte();
 
             if (length1 > 127)
             {
@@ -118,10 +127,42 @@ namespace TechnitiumLibrary.Security.Cryptography
                 valueLength = length1;
             }
 
-            byte[] value = new byte[valueLength];
-            s.ReadExactly(value, 0, valueLength);
+            if (valueLength > MaxBufferLength)
+                throw new IOException("DER encoding length exceeds the allowed maximum.");
+
+            if (s.CanSeek && (valueLength > (s.Length - s.Position)))
+                throw new EndOfStreamException();
+
+            // Read in chunks so a large length with a stalled peer does not allocate the full buffer first.
+            byte[] value = ReadExact(s, valueLength);
 
             return new DEREncoding(type, value);
+        }
+
+        static byte[] ReadExact(Stream s, int length)
+        {
+            if (length == 0)
+                return Array.Empty<byte>();
+
+            // Grow only as bytes arrive so a large declared length cannot pin MaxBufferLength on a stall.
+            using (MemoryStream copy = new MemoryStream(Math.Min(length, 8192)))
+            {
+                byte[] chunk = new byte[Math.Min(8192, length)];
+                int remaining = length;
+
+                while (remaining > 0)
+                {
+                    int toRead = Math.Min(chunk.Length, remaining);
+                    int read = s.Read(chunk, 0, toRead);
+                    if (read < 1)
+                        throw new EndOfStreamException();
+
+                    copy.Write(chunk, 0, read);
+                    remaining -= read;
+                }
+
+                return copy.ToArray();
+            }
         }
 
         public static void Encode(DEREncodingASN1Type type, byte[] value, Stream s)
@@ -201,6 +242,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             using (Stream seqStream = seq.GetValueStream())
             {
                 DEREncoding objVer = Decode(seqStream);
+
+                if ((objVer.Value is null) || (objVer.Value.Length < 1))
+                    throw new IOException("Invalid version number for RSA private key data.");
 
                 if (objVer.Value[0] != 0)
                     throw new IOException("Unknown version number for RSA private key data.");

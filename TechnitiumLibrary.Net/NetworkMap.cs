@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 
@@ -53,7 +54,7 @@ namespace TechnitiumLibrary.Net
 
         #region private
 
-        private IpEntry GetFloorEntry(IpEntry entry)
+        private IpEntry? GetFloorEntry(IpEntry entry)
         {
             int i = _ipLookupList.BinarySearch(entry);
             if (i >= 0)
@@ -75,7 +76,7 @@ namespace TechnitiumLibrary.Net
             }
         }
 
-        private IpEntry GetCeilingEntry(IpEntry entry)
+        private IpEntry? GetCeilingEntry(IpEntry entry)
         {
             int i = _ipLookupList.BinarySearch(entry);
             if (i >= 0)
@@ -113,6 +114,32 @@ namespace TechnitiumLibrary.Net
 
             lock (_ipLookupList)
             {
+                byte[] newStart = networkAddress.Address.GetAddressBytes();
+                byte[] newEnd = networkAddress.GetLastAddress().GetAddressBytes();
+
+                // Flat map only: overlapping or nested ranges are rejected.
+                // Index ends by RangeId once so overlap checks stay O(n) instead of O(n²).
+                Dictionary<int, IpEntry> endsByRangeId = new Dictionary<int, IpEntry>();
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry entry = _ipLookupList[i];
+                    if (!entry.IsStart)
+                        endsByRangeId[entry.RangeId] = entry;
+                }
+
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry start = _ipLookupList[i];
+                    if (!start.IsStart)
+                        continue;
+
+                    if (!endsByRangeId.TryGetValue(start.RangeId, out IpEntry? end) || (end is null))
+                        continue;
+
+                    if (!IpEntry.LessThan(newEnd, start.IpAddress) && !IpEntry.LessThan(end.IpAddress, newStart))
+                        throw new ArgumentException("The network address overlaps an existing range. Nested or overlapping ranges are not supported.", nameof(networkAddress));
+                }
+
                 int rangeId = _nextRangeId++;
                 _ipLookupList.Add(new IpEntry(networkAddress.Address, value, rangeId, true));
                 _ipLookupList.Add(new IpEntry(networkAddress.GetLastAddress(), value, rangeId, false));
@@ -133,60 +160,85 @@ namespace TechnitiumLibrary.Net
 
             lock (_ipLookupList)
             {
-                bool v1 = _ipLookupList.Remove(new IpEntry(networkAddress.Address));
-                bool v2 = _ipLookupList.Remove(new IpEntry(networkAddress.GetLastAddress()));
+                byte[] startBytes = networkAddress.Address.GetAddressBytes();
+                byte[] endBytes = networkAddress.GetLastAddress().GetAddressBytes();
+                int rangeId = -1;
 
+                for (int i = 0; i < _ipLookupList.Count; i++)
+                {
+                    IpEntry start = _ipLookupList[i];
+                    if (!start.IsStart || !start.IpAddress.AsSpan().SequenceEqual(startBytes))
+                        continue;
+
+                    for (int j = 0; j < _ipLookupList.Count; j++)
+                    {
+                        IpEntry end = _ipLookupList[j];
+                        if (!end.IsStart && (end.RangeId == start.RangeId) && end.IpAddress.AsSpan().SequenceEqual(endBytes))
+                        {
+                            rangeId = start.RangeId;
+                            break;
+                        }
+                    }
+
+                    if (rangeId >= 0)
+                        break;
+                }
+
+                if (rangeId < 0)
+                    return false;
+
+                _ipLookupList.RemoveAll(entry => entry.RangeId == rangeId);
                 _sorted = false;
-                return v1 & v2;
+                return true;
             }
         }
 
-        public bool TryGetValue(string address, out T value)
+        public bool TryGetValue(string address, out T? value)
         {
             return TryGetValue(IPAddress.Parse(address), out value);
         }
 
-        public bool TryGetValue(IPAddress address, out T value)
+        public bool TryGetValue(IPAddress address, [NotNullWhen(true)] out T? value)
         {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
             if (address.AddressFamily != _addressFamily)
                 throw new ArgumentException("The address family must be '" + _addressFamily.ToString() + "'.", nameof(address));
 
-            if (!_sorted)
+            lock (_ipLookupList)
             {
-                lock (_ipLookupList)
+                if (!_sorted)
                 {
-                    if (!_sorted)
-                    {
-                        _ipLookupList.Sort();
-                        _sorted = true;
-                    }
+                    _ipLookupList.Sort();
+                    _sorted = true;
                 }
+
+                IpEntry findEntry = new IpEntry(address);
+
+                IpEntry floorEntry = GetFloorEntry(findEntry);
+                IpEntry ceilingEntry = GetCeilingEntry(findEntry);
+
+                if ((floorEntry == null) || (ceilingEntry == null))
+                {
+                    value = default;
+                    return false;
+                }
+
+                if (floorEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
+                    value = floorEntry.Value;
+                else if (ceilingEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
+                    value = ceilingEntry.Value;
+                else if (floorEntry.IsRangeStartFor(ceilingEntry))
+                    value = floorEntry.Value;
+                else
+                {
+                    value = default;
+                    return false;
+                }
+
+                return true;
             }
-
-            IpEntry findEntry = new IpEntry(address);
-
-            IpEntry floorEntry = GetFloorEntry(findEntry);
-            IpEntry ceilingEntry = GetCeilingEntry(findEntry);
-
-            if ((floorEntry == null) || (ceilingEntry == null))
-            {
-                value = default;
-                return false;
-            }
-
-            if (floorEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
-                value = floorEntry.Value;
-            else if (ceilingEntry.IpAddress.SequenceEqual(findEntry.IpAddress))
-                value = ceilingEntry.Value;
-            else if (floorEntry.IsRangeStartFor(ceilingEntry))
-                value = floorEntry.Value;
-            else
-            {
-                value = default;
-                return false;
-            }
-
-            return true;
         }
 
         #endregion
@@ -215,6 +267,7 @@ namespace TechnitiumLibrary.Net
             public IpEntry(IPAddress ipAddress)
             {
                 _ipAddress = ipAddress.GetAddressBytes();
+                _value = default!;
             }
 
             #endregion
@@ -259,8 +312,11 @@ namespace TechnitiumLibrary.Net
 
             #region public
 
-            public int CompareTo(IpEntry other)
+            public int CompareTo(IpEntry? other)
             {
+                if (other is null)
+                    return 1;
+
                 if (LessThan(_ipAddress, other._ipAddress))
                     return -1;
                 else if (GreaterThan(_ipAddress, other._ipAddress))
@@ -269,7 +325,7 @@ namespace TechnitiumLibrary.Net
                     return 0;
             }
 
-            public override bool Equals(object obj)
+            public override bool Equals(object? obj)
             {
                 if (obj is null)
                     return false;
@@ -299,6 +355,12 @@ namespace TechnitiumLibrary.Net
 
             public T Value
             { get { return _value; } }
+
+            public int RangeId
+            { get { return _rangeId; } }
+
+            public bool IsStart
+            { get { return _isStart; } }
 
             public bool IsRangeStartFor(IpEntry end)
             {

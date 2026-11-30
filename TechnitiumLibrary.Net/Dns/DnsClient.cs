@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -57,6 +58,14 @@ namespace TechnitiumLibrary.Net.Dns
         Preferred = 2
     }
 
+    //RFC 9156 §3: how a NOERROR answer interacts with QNAME minimization
+    internal enum QnameMinNoErrorAnswerAction : byte
+    {
+        FoundFinalAnswer = 0,
+        AdvanceZoneCut = 1,
+        TryNextNameServer = 2
+    }
+
     public class DnsClient : IDnsClient
     {
         #region variables
@@ -91,20 +100,22 @@ namespace TechnitiumLibrary.Net.Dns
 
         readonly IReadOnlyList<NameServerAddress> _servers;
 
-        IDnsCache _cache;
-        NetProxy _proxy;
+        IDnsCache? _cache;
+        NetProxy? _proxy;
         IPv6Mode _ipv6Mode;
         ushort _udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE;
         bool _randomizeName;
+        bool _allowPrivateNameServers;
         bool _dnssecValidation;
-        NetworkAddress _eDnsClientSubnet;
+        bool _nameServerIdentifier;
+        NetworkAddress? _eDnsClientSubnet;
         bool _advancedForwardingClientSubnet; //this feature is used by Advanced Forwarding app to cache response per network group
-        string _conditionalForwardingZoneCut;
+        string? _conditionalForwardingZoneCut;
         int _retries = 2;
         int _timeout = 2000;
         int _concurrency = 2;
 
-        Dictionary<string, IReadOnlyList<DnsResourceRecord>> _trustAnchors;
+        Dictionary<string, IReadOnlyList<DnsResourceRecord>>? _trustAnchors;
 
         #endregion
 
@@ -166,8 +177,10 @@ namespace TechnitiumLibrary.Net.Dns
             { }
         }
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         protected DnsClient()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         public DnsClient(Uri dohEndPoint)
         {
@@ -263,14 +276,20 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static async Task ReloadRootHintsAsync()
         {
-            string rootHintsFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "named.root");
+            string rootHintsFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "named.root");
             if (!File.Exists(rootHintsFile))
                 return;
 
             List<DnsResourceRecord> rootZoneRecords = await ZoneFile.ReadZoneFileFromAsync(rootHintsFile);
 
-            List<NameServerAddress> ipv4RootHints = new List<NameServerAddress>(13);
-            List<NameServerAddress> ipv6RootHints = new List<NameServerAddress>(13);
+            ParseRootHints(rootZoneRecords, out List<NameServerAddress> ipv4Hints, out List<NameServerAddress> ipv6Hints);
+            ApplyRootHints(ipv4Hints, ipv6Hints);
+        }
+
+        internal static void ParseRootHints(IReadOnlyList<DnsResourceRecord> rootZoneRecords, out List<NameServerAddress> ipv4RootHints, out List<NameServerAddress> ipv6RootHints)
+        {
+            ipv4RootHints = new List<NameServerAddress>(13);
+            ipv6RootHints = new List<NameServerAddress>(13);
 
             foreach (DnsResourceRecord nsRecord in rootZoneRecords)
             {
@@ -300,53 +319,80 @@ namespace TechnitiumLibrary.Net.Dns
                     }
                 }
             }
+        }
 
-            IPv4_ROOT_HINTS = ipv4RootHints;
-            IPv6_ROOT_HINTS = ipv6RootHints;
+        // A named.root that parses to nothing for a family (empty, truncated, or without that family's glue) must not wipe the working hints, or recursion would have no servers to start from.
+        internal static void ApplyRootHints(IReadOnlyList<NameServerAddress> ipv4RootHints, IReadOnlyList<NameServerAddress> ipv6RootHints)
+        {
+            if ((ipv4RootHints is not null) && (ipv4RootHints.Count > 0))
+                IPv4_ROOT_HINTS = ipv4RootHints;
+
+            if ((ipv6RootHints is not null) && (ipv6RootHints.Count > 0))
+                IPv6_ROOT_HINTS = ipv6RootHints;
+        }
+
+        internal const string TrustAnchorDateFormat = "yyyy-MM-ddTHH:mm:sszzz";
+
+        // Compare validity windows as absolute UTC instants. DateTime.ParseExact with zzz
+        // returns Local Kind, and DateTime operators ignore Kind, which skews boundaries
+        // by the host UTC offset on non-UTC machines.
+        internal static bool IsTrustAnchorActive(DateTimeOffset utcNow, DateTimeOffset? validFrom, DateTimeOffset? validUntil)
+        {
+            if (validFrom.HasValue && (validFrom.Value > utcNow))
+                return false;
+
+            if (validUntil.HasValue && (validUntil.Value < utcNow))
+                return false;
+
+            return true;
         }
 
         public static void ReloadRootTrustAnchors()
         {
-            string rootTrustXmlFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "root-anchors.xml");
+            string rootTrustXmlFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "", "root-anchors.xml");
 
-            XmlDocument rootTrustXml = new XmlDocument();
-            rootTrustXml.Load(rootTrustXmlFile);
+            using (FileStream xmlStream = new FileStream(rootTrustXmlFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                XmlDocument rootTrustXml = LoadXmlDocument(xmlStream);
 
             XmlNamespaceManager nsMgr = new XmlNamespaceManager(rootTrustXml.NameTable);
-            XmlNodeList nodeList = rootTrustXml.SelectNodes("//TrustAnchor/KeyDigest", nsMgr);
+            XmlNodeList? nodeList = rootTrustXml.SelectNodes("//TrustAnchor/KeyDigest", nsMgr);
+            if (nodeList is null)
+                return;
 
-            const string dateFormat = "yyyy-MM-ddTHH:mm:sszzz";
             List<DnsResourceRecord> rootTrustAnchors = new List<DnsResourceRecord>();
+            DateTimeOffset utcNow = DateTimeOffset.UtcNow;
 
             foreach (XmlNode keyDigestNode in nodeList)
             {
-                DateTime validFrom = DateTime.MinValue;
-                DateTime validUntil = DateTime.MinValue;
+                DateTimeOffset? validFrom = null;
+                DateTimeOffset? validUntil = null;
 
-                foreach (XmlAttribute attribute in keyDigestNode.Attributes)
+                XmlAttributeCollection? attributes = keyDigestNode.Attributes;
+                if (attributes is not null)
                 {
-                    switch (attribute.Name)
+                    foreach (XmlAttribute attribute in attributes)
                     {
-                        case "validFrom":
-                            validFrom = DateTime.ParseExact(attribute.Value, dateFormat, CultureInfo.InvariantCulture);
-                            break;
+                        switch (attribute.Name)
+                        {
+                            case "validFrom":
+                                validFrom = DateTimeOffset.ParseExact(attribute.Value, TrustAnchorDateFormat, CultureInfo.InvariantCulture);
+                                break;
 
-                        case "validUntil":
-                            validUntil = DateTime.ParseExact(attribute.Value, dateFormat, CultureInfo.InvariantCulture);
-                            break;
+                            case "validUntil":
+                                validUntil = DateTimeOffset.ParseExact(attribute.Value, TrustAnchorDateFormat, CultureInfo.InvariantCulture);
+                                break;
+                        }
                     }
                 }
 
-                if ((validFrom != DateTime.MinValue) && (validFrom > DateTime.UtcNow))
-                    continue;
-
-                if ((validUntil != DateTime.MinValue) && (validUntil < DateTime.UtcNow))
+                if (!IsTrustAnchorActive(utcNow, validFrom, validUntil))
                     continue;
 
                 ushort keyTag = 0;
                 DnssecAlgorithm algorithm = DnssecAlgorithm.Unknown;
                 DnssecDigestType digestType = DnssecDigestType.Unknown;
-                string digest = null;
+                string? digest = null;
 
                 foreach (XmlNode childNode in keyDigestNode.ChildNodes)
                 {
@@ -370,14 +416,32 @@ namespace TechnitiumLibrary.Net.Dns
                     }
                 }
 
+                if ((keyTag == 0) || (algorithm == DnssecAlgorithm.Unknown) || (digestType == DnssecDigestType.Unknown) || string.IsNullOrWhiteSpace(digest))
+                    continue;
+
                 rootTrustAnchors.Add(new DnsResourceRecord("", DnsResourceRecordType.DS, DnsClass.IN, 0, new DnsDSRecordData(keyTag, algorithm, digestType, Convert.FromHexString(digest))));
             }
 
             if (rootTrustAnchors.Count > 0)
                 ROOT_TRUST_ANCHORS = rootTrustAnchors;
+            }
         }
 
-        public static async Task<DnsDatagram> RecursiveResolveAsync(DnsQuestionRecord question, IDnsCache cache = null, NetProxy proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, bool minimalResponse = false, bool asyncNsResolution = false, List<DnsDatagram> rawResponses = null, ResolverContext context = null, CancellationToken cancellationToken = default)
+        internal static XmlDocument LoadXmlDocument(Stream stream)
+        {
+            XmlReaderSettings settings = new XmlReaderSettings();
+            settings.DtdProcessing = DtdProcessing.Prohibit;
+            settings.XmlResolver = null;
+
+            using (XmlReader reader = XmlReader.Create(stream, settings))
+            {
+                XmlDocument document = new XmlDocument();
+                document.Load(reader);
+                return document;
+            }
+        }
+
+        public static async Task<DnsDatagram> RecursiveResolveAsync(DnsQuestionRecord question, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, bool minimalResponse = false, bool asyncNsResolution = false, List<DnsDatagram>? rawResponses = null, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
             if ((udpPayloadSize < 512) && (dnssecValidation || (eDnsClientSubnet is not null)))
                 throw new ArgumentOutOfRangeException(nameof(udpPayloadSize), "EDNS cannot be disabled by setting UDP payload size to less than 512 when DNSSEC validation or EDNS Client Subnet is enabled.");
@@ -385,8 +449,9 @@ namespace TechnitiumLibrary.Net.Dns
             if (context is null)
                 context = new ResolverContext();
 
+            bool allowPrivateNameServers = context.AllowPrivateNameServers;
 
-            EDnsOption[] eDnsClientSubnetOption = EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(eDnsClientSubnet);
+            EDnsOption[]? eDnsClientSubnetOption = eDnsClientSubnet is null ? null : [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(eDnsClientSubnet)];
 
             if (cache is null)
                 cache = new DnsCache();
@@ -400,7 +465,7 @@ namespace TechnitiumLibrary.Net.Dns
             List<EDnsExtendedDnsErrorOptionData> extendedDnsErrors = new List<EDnsExtendedDnsErrorOptionData>();
 
             //async resolve all name servers
-            HashSet<string> asyncNsResolutionTasks = null;
+            HashSet<string>? asyncNsResolutionTasks = null;
 
             if (asyncNsResolution)
                 asyncNsResolutionTasks = new HashSet<string>();
@@ -426,7 +491,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             void TriggerNsResolution()
             {
-                if (!asyncNsResolution || (asyncNsResolutionTasks.Count == 0))
+                if (!asyncNsResolution || (asyncNsResolutionTasks!.Count == 0))
                     return;
 
                 _ = Task.Factory.StartNew(delegate ()
@@ -452,15 +517,15 @@ namespace TechnitiumLibrary.Net.Dns
             Stack<ResolverData> resolverStack = new Stack<ResolverData>();
 
             //current stack variables
-            string zoneCut = null;
+            string zoneCut = null!;
             bool dnssecValidationState = dnssecValidation;
-            IReadOnlyList<DnsResourceRecord> lastDSRecords = dnssecValidation ? ROOT_TRUST_ANCHORS : null;
-            IList<NameServerAddress> nameServers = null;
+            IReadOnlyList<DnsResourceRecord>? lastDSRecords = dnssecValidation ? ROOT_TRUST_ANCHORS : null;
+            IList<NameServerAddress> nameServers = null!;
             int nameServerIndex = 0;
             int referralLimit = 0;
             int hopCount = 0;
-            DnsDatagram lastResponse = null;
-            Exception lastException = null;
+            DnsDatagram? lastResponse = null;
+            Exception? lastException = null;
 
             void PushStack(string nextQName, DnsResourceRecordType nextQType)
             {
@@ -471,10 +536,10 @@ namespace TechnitiumLibrary.Net.Dns
                 if (qnameMinimization)
                     question.ZoneCut = ""; //enable QNAME minimization by setting zone cut to <root>
 
-                zoneCut = null; //find zone cut in stack loop
+                zoneCut = null!; //find zone cut in stack loop
                 dnssecValidationState = dnssecValidation;
                 lastDSRecords = dnssecValidation ? ROOT_TRUST_ANCHORS : null;
-                nameServers = null;
+                nameServers = null!;
                 nameServerIndex = 0;
                 referralLimit = 0;
                 hopCount = 0;
@@ -547,22 +612,44 @@ namespace TechnitiumLibrary.Net.Dns
 
                     if (ipv6Mode != IPv6Mode.Disabled)
                     {
-                        DnsDatagram cacheRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(nameServer.DomainEndPoint.Address, DnsResourceRecordType.AAAA, DnsClass.IN)]);
-                        DnsDatagram cacheResponse = await cache.QueryAsync(cacheRequest);
+                        DnsDatagram cacheRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(nameServer.DomainEndPoint!.Address, DnsResourceRecordType.AAAA, DnsClass.IN)]);
+                        DnsDatagram? cacheResponse = await cache.QueryAsync(cacheRequest);
                         if ((cacheResponse is not null) && (cacheResponse.Answer.Count > 0) && (cacheResponse.Answer[0].Type == DnsResourceRecordType.AAAA))
                         {
-                            resolved = true;
-                            newNameServers.Add(nameServer.Clone((cacheResponse.Answer[0].RDATA as DnsAAAARecordData).Address));
+                            foreach (DnsResourceRecord cachedAnswer in cacheResponse.Answer)
+                            {
+                                if (cachedAnswer.Type != DnsResourceRecordType.AAAA)
+                                    continue;
+
+                                IPAddress cachedAddress = (cachedAnswer.RDATA as DnsAAAARecordData)!.Address;
+                                if (!NameServerAddress.IsAllowedNameServerAddress(cachedAddress, allowPrivateNameServers))
+                                    continue;
+
+                                resolved = true;
+                                newNameServers.Add(nameServer.Clone(cachedAddress));
+                                break;
+                            }
                         }
                     }
 
                     {
-                        DnsDatagram cacheRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(nameServer.DomainEndPoint.Address, DnsResourceRecordType.A, DnsClass.IN)]);
-                        DnsDatagram cacheResponse = await cache.QueryAsync(cacheRequest);
+                        DnsDatagram cacheRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(nameServer.DomainEndPoint!.Address, DnsResourceRecordType.A, DnsClass.IN)]);
+                        DnsDatagram? cacheResponse = await cache.QueryAsync(cacheRequest);
                         if ((cacheResponse is not null) && (cacheResponse.Answer.Count > 0) && (cacheResponse.Answer[0].Type == DnsResourceRecordType.A))
                         {
-                            resolved = true;
-                            newNameServers.Add(nameServer.Clone((cacheResponse.Answer[0].RDATA as DnsARecordData).Address));
+                            foreach (DnsResourceRecord cachedAnswer in cacheResponse.Answer)
+                            {
+                                if (cachedAnswer.Type != DnsResourceRecordType.A)
+                                    continue;
+
+                                IPAddress cachedAddress = (cachedAnswer.RDATA as DnsARecordData)!.Address;
+                                if (!NameServerAddress.IsAllowedNameServerAddress(cachedAddress, allowPrivateNameServers))
+                                    continue;
+
+                                resolved = true;
+                                newNameServers.Add(nameServer.Clone(cachedAddress));
+                                break;
+                            }
                         }
                     }
 
@@ -603,7 +690,7 @@ namespace TechnitiumLibrary.Net.Dns
                     //query cache without CD flag to not get response from "bad cache" and DO flag, if validation is enabled, to get DNSSEC records for correctly reading DS from response
                     DnsQuestionRecord cacheQuestion = new DnsQuestionRecord(question.Name, question.Type, question.Class, false); //use cloned question for querying cache so that QNAME minimization is disabled and does not cause queries being sent for minimized name due to conditional forwarding at DNS server
                     DnsDatagram cacheRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [cacheQuestion], null, null, null, udpPayloadSize, dnssecValidation ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None, resolverStack.Count == 0 ? eDnsClientSubnetOption : null);
-                    DnsDatagram cacheResponse = await cache.QueryAsync(cacheRequest, findClosestNameServers: true);
+                    DnsDatagram? cacheResponse = await cache.QueryAsync(cacheRequest, findClosestNameServers: true);
                     if (cacheResponse is not null)
                     {
                         extendedDnsErrors.AddRange(cacheResponse.DnsClientExtendedErrors);
@@ -628,17 +715,20 @@ namespace TechnitiumLibrary.Net.Dns
                                                 switch (answer.Type)
                                                 {
                                                     case DnsResourceRecordType.AAAA:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         found = true;
                                                         PopStack();
-                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData).Address);
+                                                        nameServers![nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address);
 
                                                         //check for additional addresses and add name server entry at the end of the list to allow retrying with existing name servers in the ordered list
                                                         for (int j = i + 1; j < cacheResponse.Answer.Count; j++)
                                                         {
                                                             answer = cacheResponse.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.AAAA)
+                                                            if ((answer.Type == DnsResourceRecordType.AAAA) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
                                                             {
-                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData).Address));
+                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address));
 
                                                                 if (referralLimit < MAX_NS_TO_QUERY_PER_REFERRAL)
                                                                     referralLimit++; //increase to allow querying since within max referral limit
@@ -648,17 +738,20 @@ namespace TechnitiumLibrary.Net.Dns
                                                         break;
 
                                                     case DnsResourceRecordType.A:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         found = true;
                                                         PopStack();
-                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData).Address);
+                                                        nameServers![nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address);
 
                                                         //check for additional addresses and add name server entry at the end of the list to allow retrying with existing name servers in the ordered list
                                                         for (int j = i + 1; j < cacheResponse.Answer.Count; j++)
                                                         {
                                                             answer = cacheResponse.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.A)
+                                                            if ((answer.Type == DnsResourceRecordType.A) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
                                                             {
-                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData).Address));
+                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address));
 
                                                                 if (referralLimit < MAX_NS_TO_QUERY_PER_REFERRAL)
                                                                     referralLimit++; //increase to allow querying since within max referral limit
@@ -670,11 +763,11 @@ namespace TechnitiumLibrary.Net.Dns
                                                     case DnsResourceRecordType.DS:
                                                         found = true;
 
-                                                        Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleCacheDSRecords = await TryGetDSFromResponseAsync(cacheResponse, cacheResponse.Question[0].Name, context);
+                                                        Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleCacheDSRecords = await TryGetDSFromResponseAsync(cacheResponse, cacheResponse.Question[0].Name, context);
                                                         if (!tupleCacheDSRecords.Item1)
                                                             throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to unable to find DS records for owner name: " + cacheResponse.Question[0].Name.ToLowerInvariant(), cacheResponse);
 
-                                                        IReadOnlyList<DnsResourceRecord> cacheDSRecords = tupleCacheDSRecords.Item2;
+                                                        IReadOnlyList<DnsResourceRecord>? cacheDSRecords = tupleCacheDSRecords.Item2;
 
                                                         extendedDnsErrors.AddRange(cacheResponse.DnsClientExtendedErrors);
 
@@ -703,9 +796,9 @@ namespace TechnitiumLibrary.Net.Dns
                                     }
                                     else if (cacheResponse.Authority.Count > 0)
                                     {
-                                        DnsResourceRecord firstAuthority = cacheResponse.FindFirstAuthorityRecord();
+                                        DnsResourceRecord? firstAuthority = cacheResponse.FindFirstAuthorityRecord();
 
-                                        if (firstAuthority.Type == DnsResourceRecordType.SOA)
+                                        if (firstAuthority!.Type == DnsResourceRecordType.SOA)
                                         {
                                             if (resolverStack.Count == 0)
                                             {
@@ -739,25 +832,25 @@ namespace TechnitiumLibrary.Net.Dns
                                         }
                                         else
                                         {
-                                            string nextZoneCut = null;
+                                            string nextZoneCut = null!;
                                             bool nextDnssecValidationState = dnssecValidationState;
-                                            IReadOnlyList<DnsResourceRecord> nextDSRecords = lastDSRecords;
-                                            List<NameServerAddress> nextNameServers = null;
+                                            IReadOnlyList<DnsResourceRecord>? nextDSRecords = lastDSRecords;
+                                            List<NameServerAddress> nextNameServers;
 
-                                            nextNameServers = NameServerAddress.GetNameServersFromResponse(cacheResponse, ipv6Mode, false);
+                                            nextNameServers = NameServerAddress.GetNameServersFromResponse(cacheResponse, ipv6Mode, !allowPrivateNameServers);
                                             InspectCacheNameServersForLoops(nextNameServers);
 
                                             if (nextNameServers.Count > 0)
                                             {
-                                                //found name servers from response
-                                                nextZoneCut = firstAuthority.Name;
+                                                //found name servers from response; cut is the deepest NS owner covering the qname
+                                                nextZoneCut = ReferralDelegationName(cacheResponse, question.Name);
 
                                                 if (dnssecValidationState)
                                                 {
-                                                    Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleCacheDsRecords = await TryGetDSFromResponseAsync(cacheResponse, nextZoneCut, context);
+                                                    Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleCacheDsRecords = await TryGetDSFromResponseAsync(cacheResponse, nextZoneCut, context);
                                                     if (tupleCacheDsRecords.Item1)
                                                     {
-                                                        IReadOnlyList<DnsResourceRecord> cacheDsRecords = tupleCacheDsRecords.Item2;
+                                                        IReadOnlyList<DnsResourceRecord>? cacheDsRecords = tupleCacheDsRecords.Item2;
 
                                                         extendedDnsErrors.AddRange(cacheResponse.DnsClientExtendedErrors);
 
@@ -792,17 +885,17 @@ namespace TechnitiumLibrary.Net.Dns
                                                     currentDomain = currentDomain.Substring(i + 1);
 
                                                     //find name servers with glue; cannot find DS with this query
-                                                    DnsDatagram cachedNsResponse = await cache.QueryAsync(new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(currentDomain, DnsResourceRecordType.PARENT_NS, DnsClass.IN)]), findClosestNameServers: true);
+                                                    DnsDatagram? cachedNsResponse = await cache.QueryAsync(new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [new DnsQuestionRecord(currentDomain, DnsResourceRecordType.PARENT_NS, DnsClass.IN)]), findClosestNameServers: true);
                                                     if (cachedNsResponse is null)
                                                         continue;
 
-                                                    nextNameServers = NameServerAddress.GetNameServersFromResponse(cachedNsResponse, ipv6Mode, false);
+                                                    nextNameServers = NameServerAddress.GetNameServersFromResponse(cachedNsResponse, ipv6Mode, !allowPrivateNameServers);
                                                     InspectCacheNameServersForLoops(nextNameServers);
 
                                                     if (nextNameServers.Count > 0)
                                                     {
                                                         //found NS for parent from cache
-                                                        nextZoneCut = null;
+                                                        nextZoneCut = null!;
 
                                                         if (cachedNsResponse.Answer.Count > 0)
                                                         {
@@ -844,7 +937,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 if (question.ZoneCut is not null)
                                                     question.ZoneCut = nextZoneCut;
 
-                                                zoneCut = nextZoneCut;
+                                                zoneCut = nextZoneCut!;
                                                 dnssecValidationState = nextDnssecValidationState;
                                                 lastDSRecords = nextDSRecords;
                                                 nameServers = GetOrderedNameServersToPreferPerformance(nextNameServers, prioritizeOnesWithIPAddress, ipv6Mode);
@@ -962,7 +1055,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if ((nameServers is null) || (nameServers.Count == 0))
                 {
                     zoneCut = "";
-                    nameServers = await GetRootServersUsingRootHintsAsync(cache, proxy, ipv6Mode, udpPayloadSize, dnssecValidation, retries, timeout, concurrency, cancellationToken);
+                    nameServers = await GetRootServersUsingRootHintsAsync(cache, proxy, ipv6Mode, udpPayloadSize, dnssecValidation, retries, timeout, concurrency, allowPrivateNameServers, cancellationToken);
                     nameServerIndex = 0;
                     referralLimit = Math.Min(nameServers.Count, MAX_NS_TO_QUERY_PER_REFERRAL);
                     lastResponse = null;
@@ -973,7 +1066,7 @@ namespace TechnitiumLibrary.Net.Dns
                     if ((lastDSRecords is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(lastDSRecords[0].Name, zoneCut))
                     {
                         //find the DS for current zone cut recursively in next stack
-                        PushStack(zoneCut, DnsResourceRecordType.DS);
+                        PushStack(zoneCut!, DnsResourceRecordType.DS);
                         goto stackLoop;
                     }
 
@@ -1091,7 +1184,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                                 if (wasIPv6Attempted)
                                 {
-                                    PushStack(currentNameServer.DomainEndPoint.Address, DnsResourceRecordType.A);
+                                    PushStack(currentNameServer.DomainEndPoint!.Address, DnsResourceRecordType.A);
                                 }
                                 else
                                 {
@@ -1134,12 +1227,12 @@ namespace TechnitiumLibrary.Net.Dns
                                         }
                                     }
 
-                                    PushStack(currentNameServer.DomainEndPoint.Address, DnsResourceRecordType.AAAA);
+                                    PushStack(currentNameServer.DomainEndPoint!.Address, DnsResourceRecordType.AAAA);
                                 }
                             }
                             else
                             {
-                                PushStack(currentNameServer.DomainEndPoint.Address, DnsResourceRecordType.A);
+                                PushStack(currentNameServer.DomainEndPoint!.Address, DnsResourceRecordType.A);
                             }
 
                             goto stackLoop;
@@ -1157,8 +1250,8 @@ namespace TechnitiumLibrary.Net.Dns
                         try
                         {
                             //use stack variables by value inside validate response delegate to avoid issues due to concurrency when values change
-                            string currentZoneCut = zoneCut;
-                            IReadOnlyList<DnsResourceRecord> currentLastDSRecords = lastDSRecords;
+                            string currentZoneCut = zoneCut!;
+                            IReadOnlyList<DnsResourceRecord> currentLastDSRecords = lastDSRecords!;
 
                             response = await dnsClient.InternalResolveAsync(request, async delegate (DnsDatagram response, CancellationToken cancellationToken1)
                             {
@@ -1237,7 +1330,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     }
                                 }
 
-                                return response;
+                                return WithValidatedAuthenticData(response);
                             }, true, context, cancellationToken);
                         }
                         catch (DnsClientResponseDnssecValidationException ex)
@@ -1265,17 +1358,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                     {
-                                        if (question.Type == question.MinimizedType)
-                                        {
-                                            //domain wont resolve
-                                        }
-                                        else
-                                        {
-                                            //disable QNAME minimization and query again to current server to get correct type response
-                                            question.ZoneCut = null;
-                                            nameServerIndex = currentNameServerIndex - 1;
-                                            continue;
-                                        }
+                                        //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                     }
                                     else
                                     {
@@ -1297,17 +1380,7 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                 {
-                                    if (question.Type == question.MinimizedType)
-                                    {
-                                        //domain wont resolve
-                                    }
-                                    else
-                                    {
-                                        //disable QNAME minimization and query again to current server to get correct type response
-                                        question.ZoneCut = null;
-                                        nameServerIndex = currentNameServerIndex - 1;
-                                        continue;
-                                    }
+                                    //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                 }
                                 else
                                 {
@@ -1351,46 +1424,18 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (response.Answer.Count > 0)
                                     {
-                                        bool qnameMatches = DnsDatagram.EqualsIgnoreCaseAscii(response.Answer[0].Name, question.Name);
-                                        bool foundDNAME = false;
-
-                                        if (!qnameMatches)
+                                        switch (ClassifyQnameMinNoErrorAnswer(question, response.Answer))
                                         {
-                                            foreach (DnsResourceRecord answer in response.Answer)
-                                            {
-                                                if ((answer.Type == DnsResourceRecordType.DNAME) && DnsDatagram.IsNameUnder(question.Name, answer.Name))
-                                                {
-                                                    foundDNAME = true;
-                                                    break;
-                                                }
-                                            }
-                                        }
-
-                                        if (qnameMatches || foundDNAME) //checking for DNAME too
-                                        {
-                                            if (question.Type == question.MinimizedType)
-                                            {
-                                                //found answer as QNAME minimization uses A, AAAA, or DS type queries
-                                            }
-                                            else if (question.ZoneCut is not null)
-                                            {
-                                                //disable QNAME minimization and query again to current server to get correct type response
-                                                question.ZoneCut = null;
+                                            case QnameMinNoErrorAnswerAction.AdvanceZoneCut:
+                                                question.ZoneCut = question.MinimizedName;
                                                 nameServerIndex = currentNameServerIndex - 1;
                                                 continue;
-                                            }
-                                        }
-                                        else if (question.ZoneCut is not null)
-                                        {
-                                            //disable QNAME minimization and query again to current server
-                                            question.ZoneCut = null;
-                                            nameServerIndex = currentNameServerIndex - 1;
-                                            continue;
-                                        }
-                                        else
-                                        {
-                                            //continue to next name server since current name server may be misconfigured
-                                            continue;
+
+                                            case QnameMinNoErrorAnswerAction.TryNextNameServer:
+                                                continue;
+
+                                            case QnameMinNoErrorAnswerAction.FoundFinalAnswer:
+                                                break;
                                         }
 
                                         if (resolverStack.Count == 0)
@@ -1413,16 +1458,19 @@ namespace TechnitiumLibrary.Net.Dns
                                                 switch (answer.Type)
                                                 {
                                                     case DnsResourceRecordType.AAAA:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         PopStack();
-                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData).Address);
+                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address);
 
                                                         //check for additional addresses and add name server entry at the end of the list to allow retrying with existing name servers in the ordered list
                                                         for (int j = i + 1; j < response.Answer.Count; j++)
                                                         {
                                                             answer = response.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.AAAA)
+                                                            if ((answer.Type == DnsResourceRecordType.AAAA) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
                                                             {
-                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData).Address));
+                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address));
 
                                                                 if (referralLimit < MAX_NS_TO_QUERY_PER_REFERRAL)
                                                                     referralLimit++; //increase to allow querying since within max referral limit
@@ -1432,16 +1480,19 @@ namespace TechnitiumLibrary.Net.Dns
                                                         goto resolverLoop;
 
                                                     case DnsResourceRecordType.A:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         PopStack();
-                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData).Address);
+                                                        nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address);
 
                                                         //check for additional addresses and add name server entry at the end of the list to allow retrying with existing name servers in the ordered list
                                                         for (int j = i + 1; j < response.Answer.Count; j++)
                                                         {
                                                             answer = response.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.A)
+                                                            if ((answer.Type == DnsResourceRecordType.A) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
                                                             {
-                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData).Address));
+                                                                nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address));
 
                                                                 if (referralLimit < MAX_NS_TO_QUERY_PER_REFERRAL)
                                                                     referralLimit++; //increase to allow querying since within max referral limit
@@ -1451,11 +1502,11 @@ namespace TechnitiumLibrary.Net.Dns
                                                         goto resolverLoop;
 
                                                     case DnsResourceRecordType.DS:
-                                                        Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleDsRecords = await TryGetDSFromResponseAsync(response, request.Question[0].Name, context);
+                                                        Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleDsRecords = await TryGetDSFromResponseAsync(response, request.Question[0].Name, context);
                                                         if (!tupleDsRecords.Item1)
                                                             throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to unable to find DS records for owner name: " + request.Question[0].Name.ToLowerInvariant(), response);
 
-                                                        IReadOnlyList<DnsResourceRecord> dsRecords = tupleDsRecords.Item2;
+                                                        IReadOnlyList<DnsResourceRecord>? dsRecords = tupleDsRecords.Item2;
 
                                                         extendedDnsErrors.AddRange(response.DnsClientExtendedErrors);
 
@@ -1483,9 +1534,9 @@ namespace TechnitiumLibrary.Net.Dns
                                     }
                                     else if (response.Authority.Count > 0)
                                     {
-                                        DnsResourceRecord firstAuthority = response.FindFirstAuthorityRecord();
+                                        DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
 
-                                        if (firstAuthority.Type == DnsResourceRecordType.SOA)
+                                        if (firstAuthority!.Type == DnsResourceRecordType.SOA)
                                         {
                                             if (dnssecValidationState && (firstAuthority.DnssecStatus == DnssecStatus.Insecure))
                                             {
@@ -1499,17 +1550,7 @@ namespace TechnitiumLibrary.Net.Dns
                                             {
                                                 if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                                 {
-                                                    if (question.Type == question.MinimizedType)
-                                                    {
-                                                        //record does not exists
-                                                    }
-                                                    else
-                                                    {
-                                                        //disable QNAME minimization and query again to current server to get correct type response
-                                                        question.ZoneCut = null;
-                                                        nameServerIndex = currentNameServerIndex - 1;
-                                                        continue;
-                                                    }
+                                                    //final label already uses original QTYPE (RFC 9156); record does not exist
                                                 }
                                                 else
                                                 {
@@ -1618,21 +1659,21 @@ namespace TechnitiumLibrary.Net.Dns
                                                 }
                                             }
 
-                                            //get next hop name servers with loopback filter to prevent loops in resolution
-                                            List<NameServerAddress> nextNameServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, true);
+                                            //get next hop name servers with private/special address filter to prevent loops and SSRF in resolution
+                                            List<NameServerAddress> nextNameServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, !allowPrivateNameServers);
 
                                             if (nextNameServers.Count > 0)
                                             {
-                                                string nextZoneCut = firstAuthority.Name;
+                                                string nextZoneCut = ReferralDelegationName(response, question.Name);
                                                 bool nextDnssecValidationState = dnssecValidationState;
-                                                IReadOnlyList<DnsResourceRecord> nextDSRecords = lastDSRecords;
+                                                IReadOnlyList<DnsResourceRecord>? nextDSRecords = lastDSRecords;
 
                                                 if (dnssecValidationState)
                                                 {
-                                                    Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleDsRecords = await TryGetDSFromResponseAsync(response, nextZoneCut, context);
+                                                    Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleDsRecords = await TryGetDSFromResponseAsync(response, nextZoneCut, context);
                                                     if (tupleDsRecords.Item1)
                                                     {
-                                                        IReadOnlyList<DnsResourceRecord> dsRecords = tupleDsRecords.Item2;
+                                                        IReadOnlyList<DnsResourceRecord>? dsRecords = tupleDsRecords.Item2;
 
                                                         extendedDnsErrors.AddRange(response.DnsClientExtendedErrors);
 
@@ -1686,17 +1727,7 @@ namespace TechnitiumLibrary.Net.Dns
                                         {
                                             if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                             {
-                                                if (question.Type == question.MinimizedType)
-                                                {
-                                                    //record does not exists
-                                                }
-                                                else
-                                                {
-                                                    //disable QNAME minimization and query again to current server to get correct type response
-                                                    question.ZoneCut = null;
-                                                    nameServerIndex = currentNameServerIndex - 1;
-                                                    continue;
-                                                }
+                                                //final label already uses original QTYPE (RFC 9156); record does not exist
                                             }
                                             else
                                             {
@@ -1716,9 +1747,9 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     if (question.ZoneCut is not null)
                                     {
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName) && (question.Type == question.MinimizedType))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                         {
-                                            //domain does not exists
+                                            //final label already uses original QTYPE (RFC 9156); domain does not exist
                                         }
                                         else
                                         {
@@ -1774,17 +1805,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         if (DnsDatagram.EqualsIgnoreCaseAscii(question.Name, question.MinimizedName))
                                         {
-                                            if (question.Type == question.MinimizedType)
-                                            {
-                                                //domain wont resolve
-                                            }
-                                            else
-                                            {
-                                                //disable QNAME minimization and query again to current server to get correct type response
-                                                question.ZoneCut = null;
-                                                nameServerIndex = currentNameServerIndex - 1;
-                                                continue;
-                                            }
+                                            //final label already uses original QTYPE (RFC 9156); domain wont resolve
                                         }
                                         else
                                         {
@@ -2000,33 +2021,33 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public static Task<DnsDatagram> RecursiveResolveQueryAsync(DnsQuestionRecord question, IDnsCache cache = null, NetProxy proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public static Task<DnsDatagram> RecursiveResolveQueryAsync(DnsQuestionRecord question, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (cache is null)
                 cache = new DnsCache();
 
-            ResolverContext context = new ResolverContext();
+            ResolverContext context = new ResolverContext { AllowPrivateNameServers = allowPrivateNameServers };
 
             return ResolveQueryAsync(question, delegate (DnsQuestionRecord q)
             {
-                return RecursiveResolveAsync(q, cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, true, context: context, cancellationToken: cancellationToken);
+                return RecursiveResolveAsync(q, cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, true, context: context, cancellationToken: cancellationToken)!;
             });
         }
 
-        public static async Task<IReadOnlyList<IPAddress>> RecursiveResolveIPAsync(string domain, IDnsCache cache = null, NetProxy proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public static async Task<IReadOnlyList<IPAddress>> RecursiveResolveIPAsync(string domain, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (cache is null)
                 cache = new DnsCache();
 
-            Task<DnsDatagram> ipv6Task = ipv6Mode != IPv6Mode.Disabled ? RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken) : null;
-            Task<DnsDatagram> ipv4Task = RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken);
+            Task<DnsDatagram>? ipv6Task = ipv6Mode == IPv6Mode.Disabled ? null : RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
+            Task<DnsDatagram> ipv4Task = RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
 
-            IReadOnlyList<IPAddress> ipv6Addresses = ipv6Mode != IPv6Mode.Disabled ? ParseResponseAAAA(await ipv6Task) : null;
+            IReadOnlyList<IPAddress>? ipv6Addresses = ipv6Task is null ? null : ParseResponseAAAA(await ipv6Task);
             IReadOnlyList<IPAddress> ipv4Addresses = ParseResponseA(await ipv4Task);
 
             List<IPAddress> ipAddresses = new List<IPAddress>((ipv6Addresses is null ? 0 : ipv6Addresses.Count) + ipv4Addresses.Count);
 
-            if (ipv6Mode != IPv6Mode.Disabled)
+            if (ipv6Addresses is not null)
                 ipAddresses.AddRange(ipv6Addresses);
 
             ipAddresses.AddRange(ipv4Addresses);
@@ -2036,20 +2057,32 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static async Task<IReadOnlyList<IPAddress>> ResolveIPAsync(IDnsClient dnsClient, string domain, IPv6Mode ipv6Mode = IPv6Mode.Disabled, CancellationToken cancellationToken = default)
         {
-            Task<DnsDatagram> ipv6Task = ipv6Mode != IPv6Mode.Disabled ? dnsClient.ResolveAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken) : null;
+            Task<DnsDatagram>? ipv6Task = ipv6Mode == IPv6Mode.Disabled ? null : dnsClient.ResolveAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cancellationToken);
             Task<DnsDatagram> ipv4Task = dnsClient.ResolveAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cancellationToken);
 
-            IReadOnlyList<IPAddress> ipv6Addresses = ipv6Mode != IPv6Mode.Disabled ? ParseResponseAAAA(await ipv6Task) : null;
+            IReadOnlyList<IPAddress>? ipv6Addresses = ipv6Task is null ? null : ParseResponseAAAA(await ipv6Task);
             IReadOnlyList<IPAddress> ipv4Addresses = ParseResponseA(await ipv4Task);
 
             List<IPAddress> ipAddresses = new List<IPAddress>((ipv6Addresses is null ? 0 : ipv6Addresses.Count) + ipv4Addresses.Count);
 
-            if (ipv6Mode != IPv6Mode.Disabled)
+            if (ipv6Addresses is not null)
                 ipAddresses.AddRange(ipv6Addresses);
 
             ipAddresses.AddRange(ipv4Addresses);
 
             return ipAddresses;
+        }
+
+        // Additional-section addresses for an MX exchange are only used when validated or inside the zone of the MX record that names the exchange; otherwise the exchange is resolved on its own.
+        internal static bool IsMxGlueInBailiwick(DnsDatagram response, DnsResourceRecord glue, string mxExchange)
+        {
+            foreach (DnsResourceRecord answer in response.Answer)
+            {
+                if ((answer.Type == DnsResourceRecordType.MX) && (answer.RDATA is DnsMXRecordData mx) && DnsDatagram.EqualsIgnoreCaseAscii(mx.Exchange, mxExchange) && DnsCache.IsGlueInBailiwick(glue, answer.Name, null))
+                    return true;
+            }
+
+            return false;
         }
 
         public static async Task<IReadOnlyList<string>> ResolveMXAsync(IDnsClient dnsClient, string domain, bool resolveIP = false, IPv6Mode ipv6Mode = IPv6Mode.Disabled, CancellationToken cancellationToken = default)
@@ -2087,19 +2120,19 @@ namespace TechnitiumLibrary.Net.Dns
                             continue;
                     }
 
-                    if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, mxEntry))
+                    if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, mxEntry) && IsMxGlueInBailiwick(response, record, mxEntry))
                     {
                         switch (record.Type)
                         {
                             case DnsResourceRecordType.A:
-                                mxAddresses.Add((record.RDATA as DnsARecordData).Address.ToString());
+                                mxAddresses.Add((record.RDATA as DnsARecordData)!.Address.ToString());
                                 glueRecordFound = true;
                                 break;
 
                             case DnsResourceRecordType.AAAA:
                                 if (ipv6Mode != IPv6Mode.Disabled)
                                 {
-                                    mxAddresses.Add((record.RDATA as DnsAAAARecordData).Address.ToString());
+                                    mxAddresses.Add((record.RDATA as DnsAAAARecordData)!.Address.ToString());
                                     glueRecordFound = true;
                                 }
                                 break;
@@ -2143,11 +2176,11 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.A:
-                                    ipAddresses.Add((record.RDATA as DnsARecordData).Address);
+                                    ipAddresses.Add((record.RDATA as DnsARecordData)!.Address);
                                     break;
 
                                 case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
+                                    domain = (record.RDATA as DnsCNAMERecordData)!.Domain;
                                     break;
                             }
                         }
@@ -2182,11 +2215,11 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.AAAA:
-                                    ipAddresses.Add((record.RDATA as DnsAAAARecordData).Address);
+                                    ipAddresses.Add((record.RDATA as DnsAAAARecordData)!.Address);
                                     break;
 
                                 case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
+                                    domain = (record.RDATA as DnsCNAMERecordData)!.Domain;
                                     break;
                             }
                         }
@@ -2221,11 +2254,11 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.TXT:
-                                    txtRecords.Add((record.RDATA as DnsTXTRecordData).GetText());
+                                    txtRecords.Add((record.RDATA as DnsTXTRecordData)!.GetText());
                                     break;
 
                                 case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
+                                    domain = (record.RDATA as DnsCNAMERecordData)!.Domain;
                                     break;
                             }
                         }
@@ -2260,11 +2293,11 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.PTR:
-                                    values.Add((record.RDATA as DnsPTRRecordData).Domain);
+                                    values.Add((record.RDATA as DnsPTRRecordData)!.Domain);
                                     break;
 
                                 case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
+                                    domain = (record.RDATA as DnsCNAMERecordData)!.Domain;
                                     break;
                             }
                         }
@@ -2299,11 +2332,11 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.MX:
-                                    mxRecords.Add(record.RDATA as DnsMXRecordData);
+                                    mxRecords.Add((record.RDATA as DnsMXRecordData)!);
                                     break;
 
                                 case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
+                                    domain = (record.RDATA as DnsCNAMERecordData)!.Domain;
                                     break;
                             }
                         }
@@ -2351,7 +2384,7 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.DS:
-                                    dsRecords.Add(record.RDATA as DnsDSRecordData);
+                                    dsRecords.Add((record.RDATA as DnsDSRecordData)!);
                                     break;
                             }
                         }
@@ -2367,9 +2400,9 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public static IReadOnlyList<DnsTLSARecordData> ParseResponseTLSA(DnsDatagram response)
+        public static IReadOnlyList<DnsTLSARecordData>? ParseResponseTLSA(DnsDatagram response)
         {
-            string domain = response.Question[0].Name;
+            string domain = FollowTlsaOwnerName(response.Answer, response.Question[0].Name);
 
             switch (response.RCODE)
             {
@@ -2384,56 +2417,47 @@ namespace TechnitiumLibrary.Net.Dns
                         if (record.DnssecStatus != DnssecStatus.Secure)
                             continue;
 
-                        if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, domain))
+                        if ((record.Type == DnsResourceRecordType.TLSA) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, domain))
                         {
-                            switch (record.Type)
+                            DnsTLSARecordData tlsa = record.RDATA as DnsTLSARecordData;
+
+                            switch (tlsa.CertificateUsage)
                             {
-                                case DnsResourceRecordType.TLSA:
-                                    DnsTLSARecordData tlsa = record.RDATA as DnsTLSARecordData;
-
-                                    switch (tlsa.CertificateUsage)
-                                    {
-                                        case DnsTLSACertificateUsage.PKIX_TA:
-                                        case DnsTLSACertificateUsage.PKIX_EE:
-                                        case DnsTLSACertificateUsage.DANE_TA:
-                                        case DnsTLSACertificateUsage.DANE_EE:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    switch (tlsa.Selector)
-                                    {
-                                        case DnsTLSASelector.Cert:
-                                        case DnsTLSASelector.SPKI:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    switch (tlsa.MatchingType)
-                                    {
-                                        case DnsTLSAMatchingType.Full:
-                                        case DnsTLSAMatchingType.SHA2_256:
-                                        case DnsTLSAMatchingType.SHA2_512:
-                                            break;
-
-                                        default:
-                                            continue; //unusable
-                                    }
-
-                                    if (tlsa.CertificateAssociationData.Length == 0)
-                                        continue; //unusable
-
-                                    tlsaRecords.Add(tlsa);
+                                case DnsTLSACertificateUsage.PKIX_TA:
+                                case DnsTLSACertificateUsage.PKIX_EE:
+                                case DnsTLSACertificateUsage.DANE_TA:
+                                case DnsTLSACertificateUsage.DANE_EE:
                                     break;
 
-                                case DnsResourceRecordType.CNAME:
-                                    domain = (record.RDATA as DnsCNAMERecordData).Domain;
-                                    break;
+                                default:
+                                    continue; //unusable
                             }
+
+                            switch (tlsa.Selector)
+                            {
+                                case DnsTLSASelector.Cert:
+                                case DnsTLSASelector.SPKI:
+                                    break;
+
+                                default:
+                                    continue; //unusable
+                            }
+
+                            switch (tlsa.MatchingType)
+                            {
+                                case DnsTLSAMatchingType.Full:
+                                case DnsTLSAMatchingType.SHA2_256:
+                                case DnsTLSAMatchingType.SHA2_512:
+                                    break;
+
+                                default:
+                                    continue; //unusable
+                            }
+
+                            if (tlsa.CertificateAssociationData.Length == 0)
+                                continue; //unusable
+
+                            tlsaRecords.Add(tlsa);
                         }
                     }
 
@@ -2445,6 +2469,66 @@ namespace TechnitiumLibrary.Net.Dns
                 default:
                     throw new DnsClientFailureResponseException("DnsClient failed to resolve the request '" + response.Question[0].ToString() + "'. Received a response with RCODE: " + response.RCODE + ((response.Metadata is null) || (response.Metadata.NameServer is null) ? "" : " from Name server: " + response.Metadata.NameServer.ToString()), response);
             }
+        }
+
+        // True when Answer contains TLSA RRs that were skipped because they are not DnssecStatus.Secure.
+        internal static bool HasNonSecureTlsaAnswer(DnsDatagram response)
+        {
+            if ((response is null) || (response.Answer is null) || (response.Answer.Count == 0))
+                return false;
+
+            for (int i = 0; i < response.Answer.Count; i++)
+            {
+                DnsResourceRecord record = response.Answer[i];
+                if ((record.Type == DnsResourceRecordType.TLSA) && (record.DnssecStatus != DnssecStatus.Secure))
+                    return true;
+            }
+
+            return false;
+        }
+
+        internal static string FollowTlsaOwnerName(IReadOnlyList<DnsResourceRecord> records, string ownerName)
+        {
+            if (string.IsNullOrEmpty(ownerName) || (records == null) || (records.Count == 0))
+                return ownerName;
+
+            List<string> seen = new List<string>();
+
+            for (int hop = 0; hop <= records.Count; hop++)
+            {
+                seen.Add(ownerName);
+                DnsResourceRecord cname = null;
+
+                foreach (DnsResourceRecord record in records)
+                {
+                    if ((record.Type == DnsResourceRecordType.CNAME) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, ownerName))
+                    {
+                        cname = record;
+                        break;
+                    }
+                }
+
+                if (cname == null)
+                    return ownerName;
+
+                // An insecure CNAME is not followed. TLSA is collected at the name where the chain stopped.
+                if (cname.DnssecStatus != DnssecStatus.Secure)
+                    return ownerName;
+
+                string target = (cname.RDATA as DnsCNAMERecordData)?.Domain;
+                if (string.IsNullOrEmpty(target))
+                    return ownerName;
+
+                foreach (string previous in seen)
+                {
+                    if (DnsDatagram.EqualsIgnoreCaseAscii(previous, target))
+                        return ownerName;
+                }
+
+                ownerName = target;
+            }
+
+            return ownerName;
         }
 
         public static IReadOnlyList<DnsZONEMDRecordData> ParseResponseZONEMD(DnsDatagram response)
@@ -2466,7 +2550,7 @@ namespace TechnitiumLibrary.Net.Dns
                             switch (record.Type)
                             {
                                 case DnsResourceRecordType.ZONEMD:
-                                    zonemdRecords.Add(record.RDATA as DnsZONEMDRecordData);
+                                    zonemdRecords.Add((record.RDATA as DnsZONEMDRecordData)!);
                                     break;
                             }
                         }
@@ -2482,7 +2566,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public static DnsSOARecordData ParseResponseSOA(DnsDatagram response)
+        public static DnsSOARecordData? ParseResponseSOA(DnsDatagram response)
         {
             string domain = response.Question[0].Name;
 
@@ -2537,6 +2621,37 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             return dnsAddresses;
+        }
+
+        //RFC 9156 §3 step 6: NOERROR at an intermediate minimized name advances the zone cut;
+        //only a final-label answer (or covering DNAME) stops minimization.
+        internal static QnameMinNoErrorAnswerAction ClassifyQnameMinNoErrorAnswer(DnsQuestionRecord question, IReadOnlyList<DnsResourceRecord> answer)
+        {
+            if ((question is null) || (answer is null) || (answer.Count == 0))
+                return QnameMinNoErrorAnswerAction.TryNextNameServer;
+
+            bool qnameMatches = DnsDatagram.EqualsIgnoreCaseAscii(answer[0].Name, question.Name);
+            bool foundDNAME = false;
+
+            if (!qnameMatches)
+            {
+                foreach (DnsResourceRecord record in answer)
+                {
+                    if ((record.Type == DnsResourceRecordType.DNAME) && DnsDatagram.IsNameUnder(question.Name, record.Name))
+                    {
+                        foundDNAME = true;
+                        break;
+                    }
+                }
+            }
+
+            if (qnameMatches || foundDNAME)
+                return QnameMinNoErrorAnswerAction.FoundFinalAnswer;
+
+            if (question.ZoneCut is not null)
+                return QnameMinNoErrorAnswerAction.AdvanceZoneCut;
+
+            return QnameMinNoErrorAnswerAction.TryNextNameServer;
         }
 
         public static bool IsDomainNameValid(string domain, bool throwException = false)
@@ -2650,7 +2765,7 @@ namespace TechnitiumLibrary.Net.Dns
             return _idnMapping.GetUnicode(domain);
         }
 
-        public static bool TryConvertDomainNameToUnicode(string domain, out string idn)
+        public static bool TryConvertDomainNameToUnicode(string domain, [NotNullWhen(true)] out string? idn)
         {
             if (domain.Contains("xn--", StringComparison.OrdinalIgnoreCase))
             {
@@ -2766,7 +2881,7 @@ namespace TechnitiumLibrary.Net.Dns
             return nameServersList;
         }
 
-        private static async Task<List<NameServerAddress>> GetRootServersUsingRootHintsAsync(IDnsCache cache, NetProxy proxy, IPv6Mode ipv6Mode, ushort udpPayloadSize, bool dnssecValidation, int retries, int timeout, int concurrency, CancellationToken cancellationToken = default)
+        private static async Task<List<NameServerAddress>> GetRootServersUsingRootHintsAsync(IDnsCache cache, NetProxy? proxy, IPv6Mode ipv6Mode, ushort udpPayloadSize, bool dnssecValidation, int retries, int timeout, int concurrency, bool allowPrivateNameServers, CancellationToken cancellationToken = default)
         {
             //create copy of root name servers array so that the values in original array are not messed due to shuffling feature
             IReadOnlyList<NameServerAddress> rootHints;
@@ -2834,7 +2949,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             cache.CacheResponse(response);
 
-            List<NameServerAddress> rootServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, true);
+            List<NameServerAddress> rootServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, !allowPrivateNameServers);
             rootServers.Shuffle();
 
             if (ipv6Mode == IPv6Mode.Preferred)
@@ -2843,18 +2958,37 @@ namespace TechnitiumLibrary.Net.Dns
             return rootServers;
         }
 
-        private static async Task DnssecValidateResponseAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext context = null, CancellationToken cancellationToken = default)
+        private static async Task DnssecValidateResponseAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
+            // KeyTrap counters must always be active, including forwarder DNSSEC validation.
+            context ??= new ResolverContext();
+
             //find current DNSKEY
             IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords = await GetDnsKeyForAsync(lastDSRecords, dnsClient, cache, udpPayloadSize, context, cancellationToken);
 
             string lastDSOwnerName = lastDSRecords[0].Name;
             DnsClass @class = response.Question[0].Class;
             List<DnsResourceRecord> allDnsKeyRecords = new List<DnsResourceRecord>(4);
-            List<string> unsignedZones = null;
+            List<string>? unsignedZones = null;
 
             //add current dns key
-            allDnsKeyRecords.AddRange(currentDnsKeyRecords);
+            if ((response.Question[0].Type == DnsResourceRecordType.DNSKEY) && DnsDatagram.EqualsIgnoreCaseAscii(response.Question[0].Name, lastDSOwnerName))
+            {
+                //the DNSKEY RRset at the DS owner name must be authenticated only by a non-revoked DNSKEY that matches the DS; a ZSK or revoked key cannot make it Secure
+                List<DnsResourceRecord> dsMatchingDnsKeyRecords = FindDnsKeysMatchingDS(currentDnsKeyRecords, lastDSRecords, lastDSOwnerName, out _);
+                if (dsMatchingDnsKeyRecords.Count == 0)
+                {
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.DNSKEYMissing, "Attack detected! No SEP matching the DS found for " + lastDSOwnerName.ToLowerInvariant());
+
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to unable to find a SEP DNSKEY matching the DS for owner name: " + lastDSOwnerName.ToLowerInvariant(), response);
+                }
+
+                allDnsKeyRecords.AddRange(dsMatchingDnsKeyRecords);
+            }
+            else
+            {
+                allDnsKeyRecords.AddRange(currentDnsKeyRecords);
+            }
 
             //find signer's names for verification
             IReadOnlyCollection<string> signersNames = FindSignersNames(response);
@@ -2865,7 +2999,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (DnsDatagram.EqualsIgnoreCaseAscii(signersName, lastDSOwnerName))
                     continue; //already found DNSKEYs for last DS record owner name
 
-                IReadOnlyList<DnsResourceRecord> dnsKeyRecords;
+                IReadOnlyList<DnsResourceRecord>? dnsKeyRecords;
 
                 if (DnsDatagram.EndsWithIgnoreCaseAscii(signersName, "." + lastDSOwnerName) || (lastDSOwnerName.Length == 0))
                 {
@@ -2915,32 +3049,16 @@ namespace TechnitiumLibrary.Net.Dns
                                 if (rrsigRecord.Type != DnsResourceRecordType.RRSIG)
                                     continue;
 
-                                if (DnsRRSIGRecordData.IsWildcard(rrsigRecord, out string nextCloserName))
+                                if (DnsRRSIGRecordData.IsWildcard(rrsigRecord, out string? nextCloserName))
                                 {
                                     //For every wildcard expansion, we need to prove that the expansion was allowed.
 
                                     //validate wildcard
-                                    DnsRRSIGRecordData rrsig = rrsigRecord.RDATA as DnsRRSIGRecordData;
+                                    DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
                                     DnsResourceRecordType typeCovered = rrsig.TypeCovered;
                                     DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, rrsigRecord.Name, typeCovered, context, true, nextCloserName, rrsig.SignersName);
-                                    switch (proofOfNonExistence)
-                                    {
-                                        case DnssecProofOfNonExistence.OptOut:
-                                        case DnssecProofOfNonExistence.NxDomain:
-                                            //record does not exists so wildcard is valid
-                                            break;
-
-                                        case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                            throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-
-                                        case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                            response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString());
-                                            throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-
-                                        default:
-                                            response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (Wildcard) for " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString());
-                                            throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (Wildcard) for owner name: " + rrsigRecord.Name.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + rrsigRecord.Class.ToString(), response);
-                                    }
+                                    //Opt-Out does not prove the next closer name is absent, so it cannot authenticate a wildcard expansion.
+                                    ValidateWildcardExpansionProof(response, rrsigRecord.Name, typeCovered, rrsigRecord.Class, proofOfNonExistence);
                                 }
                             }
                         }
@@ -2949,68 +3067,38 @@ namespace TechnitiumLibrary.Net.Dns
                         if (response.Authority.Count > 0)
                         {
                             DnsQuestionRecord question = response.Question[0];
-                            DnsResourceRecord firstAuthority = response.FindFirstAuthorityRecord();
+                            DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
 
-                            switch (firstAuthority.Type)
+                            switch (firstAuthority!.Type)
                             {
                                 case DnsResourceRecordType.SOA:
                                     {
-                                        //NO DATA
-                                        string qname = DnsDatagram.ToLowerInvariantAscii(question.Name);
+                                        // SOA in authority is not NODATA when the answer already has the question type.
+                                        // A CNAME chain that still ends on CNAME has no records at the target, so it stays NODATA.
+                                        if (!ResponseRequiresNoDataProof(response))
+                                            break;
 
-                                        if (response.Answer.Count > 0)
-                                        {
-                                            DnsResourceRecord lastRR = response.GetLastAnswerRecord();
-                                            if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
-                                                qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
-                                        }
+                                        string qname = NoDataProofQName(response);
 
                                         if (IsDomainUnsigned(qname, unsignedZones))
                                             break;
 
                                         DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, qname, question.Type, context);
-                                        switch (proofOfNonExistence)
-                                        {
-                                            case DnssecProofOfNonExistence.OptOut:
-                                            case DnssecProofOfNonExistence.NoData:
-                                            case DnssecProofOfNonExistence.InsecureDelegation: //proves no DS record exists
-                                                //no data for the type was found
-                                                break;
-
-                                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                                throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                            case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                                response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                                throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                            default:
-                                                response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (No Data) for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                                throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (No Data) for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-                                        }
+                                        ValidateNoDataProofIfRequired(response, proofOfNonExistence);
                                     }
                                     break;
 
                                 case DnsResourceRecordType.NS:
                                     {
-                                        //validate if DS records are really missing
-                                        DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, question.Name, DnsResourceRecordType.DS, context);
-                                        switch (proofOfNonExistence)
-                                        {
-                                            case DnssecProofOfNonExistence.InsecureDelegation:
-                                            case DnssecProofOfNonExistence.OptOut:
-                                            case DnssecProofOfNonExistence.NoData:
-                                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                                //proved that DS is missing and the zone is unsigned
-                                                //mark NS records as Insecure as a signal to identify the unsigned zone cut
-                                                foreach (DnsResourceRecord record in response.Authority)
-                                                {
-                                                    if (record.Type == DnsResourceRecordType.NS)
-                                                        record.SetDnssecStatus(DnssecStatus.Insecure, true);
-                                                }
+                                        // Only a true referral (empty answer, no DS) needs an insecure-delegation proof.
+                                        // A signed cut carries DS; a positive answer may still list NS in authority.
+                                        if (!RequiresInsecureDelegationProof(response))
+                                            break;
 
-                                                break;
-                                        }
+                                        // Prove DS absence at the delegation point (NS owner), not at a deeper qname.
+                                        string delegationName = ReferralDelegationName(response, question.Name);
+                                        DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, delegationName, DnsResourceRecordType.DS, context);
+                                        ApplyReferralDsProof(response, delegationName, proofOfNonExistence);
                                     }
                                     break;
 
@@ -3045,7 +3133,21 @@ namespace TechnitiumLibrary.Net.Dns
 
                             if (response.Answer.Count > 0)
                             {
-                                DnsResourceRecord lastRR = response.GetLastAnswerRecord();
+                                // Wildcard-expanded answers under NXDOMAIN need the same next-closer proof as NoError.
+                                foreach (DnsResourceRecord rrsigRecord in response.Answer)
+                                {
+                                    if (rrsigRecord.Type != DnsResourceRecordType.RRSIG)
+                                        continue;
+
+                                    if (DnsRRSIGRecordData.IsWildcard(rrsigRecord, out string? nextCloserName))
+                                    {
+                                        DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
+                                        DnssecProofOfNonExistence wildcardProof = await GetValidatedProofOfNonExistenceAsync(response, rrsigRecord.Name, rrsig.TypeCovered, context, true, nextCloserName, rrsig.SignersName);
+                                        ValidateWildcardExpansionProof(response, rrsigRecord.Name, rrsig.TypeCovered, rrsigRecord.Class, wildcardProof);
+                                    }
+                                }
+
+                                DnsResourceRecord? lastRR = response.GetLastAnswerRecord();
                                 if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
                                     qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
                             }
@@ -3054,24 +3156,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 break;
 
                             DnssecProofOfNonExistence proofOfNonExistence = await GetValidatedProofOfNonExistenceAsync(response, qname, question.Type, context);
-                            switch (proofOfNonExistence)
-                            {
-                                case DnssecProofOfNonExistence.OptOut:
-                                case DnssecProofOfNonExistence.NxDomain:
-                                    //domain does not exists or could not prove it exists due to opt-opt
-                                    break;
-
-                                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
-                                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
-                                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-
-                                default:
-                                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (NX Domain) for " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString());
-                                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (NX Domain) for owner name: " + qname + ". " + question.Type.ToString() + " " + question.Class.ToString(), response);
-                            }
+                            ValidateNxDomainProof(response, qname, question.Type, question.Class, proofOfNonExistence);
                         }
                         break;
                 }
@@ -3080,6 +3165,386 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 cache.CacheResponse(ex.Response, true);
                 throw;
+            }
+        }
+
+        internal static void ValidateWildcardExpansionProof(DnsDatagram response, string ownerName, DnsResourceRecordType typeCovered, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.NxDomain:
+                    //record does not exist so wildcard is valid
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    //Opt-Out is not accepted here: it does not prove the expanded name is absent.
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (Wildcard) for " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (Wildcard) for owner name: " + ownerName.ToLowerInvariant() + ". " + typeCovered.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        //RFC 4035 §5.3.3: TTL of a validated RRset is min(received, Original TTL, time until RRSIG expires)
+        internal static void CapValidatedRrsetTtl(IReadOnlyList<DnsResourceRecord> rrset, DnsResourceRecord rrsigRecord, DnsRRSIGRecordData rrsig)
+        {
+            uint utc = unchecked((uint)(long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+            uint remaining;
+
+            if (DnsSOARecordData.IsZoneUpdateAvailable(rrsig.SignatureExpiration, utc))
+                remaining = 0;
+            else
+                remaining = unchecked(rrsig.SignatureExpiration - utc);
+
+            uint cap = rrsig.OriginalTtl;
+            if (remaining < cap)
+                cap = remaining;
+
+            foreach (DnsResourceRecord record in rrset)
+                record.CapTtl(cap);
+
+            rrsigRecord.CapTtl(cap);
+        }
+
+        // True referrals have an empty answer and no DS for the cut. Signed cuts and positive answers do not.
+        internal static bool RequiresInsecureDelegationProof(DnsDatagram response)
+        {
+            if ((response is null) || (response.Answer.Count > 0))
+                return false;
+
+            string qname = (response.Question.Count > 0) ? response.Question[0].Name : string.Empty;
+            string cut = ReferralDelegationName(response, qname);
+
+            // A stray DS for an unrelated name must not skip the insecure-delegation proof.
+            if (HasRecordTypeForName(response.Authority, DnsResourceRecordType.DS, cut))
+                return false;
+
+            return HasRecordTypeForName(response.Authority, DnsResourceRecordType.NS, cut);
+        }
+
+        // The DS denial must be proved for the cut (NS owner that covers the qname). Prefer the deepest
+        // covering NS owner so an unrelated earlier NS cannot disable DNSSEC for the real cut.
+        internal static string ReferralDelegationName(DnsDatagram response, string qname)
+        {
+            if (response is null)
+                return qname ?? string.Empty;
+
+            string? best = null;
+            int bestLabels = -1;
+
+            foreach (DnsResourceRecord record in response.Authority)
+            {
+                if (record.Type != DnsResourceRecordType.NS)
+                    continue;
+
+                string owner = record.Name ?? string.Empty;
+                if (!NsOwnerCoversQname(owner, qname))
+                    continue;
+
+                int labels = CountDnsLabels(owner);
+                if (labels > bestLabels)
+                {
+                    bestLabels = labels;
+                    best = owner;
+                }
+            }
+
+            return best ?? (qname ?? string.Empty);
+        }
+
+        internal static bool NsOwnerCoversQname(string owner, string qname)
+        {
+            if (string.IsNullOrEmpty(owner))
+                return true; // root covers every name
+
+            if (string.IsNullOrEmpty(qname))
+                return false;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(qname, owner) || DnsDatagram.IsNameUnder(qname, owner);
+        }
+
+        static int CountDnsLabels(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return 0;
+
+            int count = 1;
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (name[i] == '.')
+                    count++;
+            }
+
+            return count;
+        }
+
+        static bool HasRecordTypeForName(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type, string name)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if ((record.Type == type) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, name))
+                    return true;
+            }
+
+            return false;
+        }
+
+        //RFC 6840 §4.4: only an NSEC(3) that shows NS (and not DS) proves an insecure delegation.
+        //A plain NoData DS proof means the name is not a cut — a referral claiming otherwise is Bogus.
+        //Unsupported NSEC3 iterations are not a proof of an insecure cut. Treat them like NoProof and fail closed.
+        internal static void ApplyReferralDsProof(DnsDatagram response, string qname, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.InsecureDelegation:
+                case DnssecProofOfNonExistence.OptOut:
+                    //proved that DS is missing and the zone is unsigned
+                    //mark NS records as Insecure as a signal to identify the unsigned zone cut
+                    foreach (DnsResourceRecord record in response.Authority)
+                    {
+                        if (record.Type == DnsResourceRecordType.NS)
+                            record.SetDnssecStatus(DnssecStatus.Insecure, true);
+                    }
+                    break;
+
+                case DnssecProofOfNonExistence.NoData:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Referral DS proof lacks the NS bit for " + qname);
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as a referral DS NoData proof does not show an NS bit for owner name: " + qname, response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing insecure-delegation proof for " + qname);
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove an insecure delegation for owner name: " + qname, response);
+            }
+        }
+
+        //Same AD rule as the cache: every non-RRSIG answer Secure, or SOA plus the denial proof Secure for a negative.
+        //Referrals, Insecure, and Indeterminate data leave AD clear.
+        // Unvalidated stub/forwarder answers must not keep an upstream AD bit.
+        internal static DnsDatagram AfterUnvalidatedResolve(DnsDatagram response)
+        {
+            response.SetDnssecStatusForAllRecords(DnssecStatus.Disabled);
+            return response.WithAuthenticData(false);
+        }
+
+        internal static DnsDatagram WithValidatedAuthenticData(DnsDatagram response)
+        {
+            if (response is null)
+                return null;
+
+            return response.WithAuthenticData(IsValidatedResponseAuthentic(response.Answer, response.Authority, response.RCODE));
+        }
+
+        internal static bool IsValidatedResponseAuthentic(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority, DnsResponseCode rcode)
+        {
+            if (IsReferralForAuthenticData(answer, authority, rcode))
+                return false;
+
+            if (HasNonRrsigRecord(answer))
+            {
+                if (!AreNonRrsigRecordsSecure(answer))
+                    return false;
+
+                if ((authority is not null) && (authority.Count > 0) && !AreNonRrsigRecordsSecure(authority))
+                    return false;
+
+                return true;
+            }
+
+            if ((answer is not null) && (answer.Count > 0))
+                return false;
+
+            if ((rcode != DnsResponseCode.NoError) && (rcode != DnsResponseCode.NxDomain))
+                return false;
+
+            if (!HasRecordType(authority, DnsResourceRecordType.SOA) || !HasDenialProof(authority))
+                return false;
+
+            return AreNonRrsigRecordsSecure(authority);
+        }
+
+        private static bool IsReferralForAuthenticData(IReadOnlyList<DnsResourceRecord> answer, IReadOnlyList<DnsResourceRecord> authority, DnsResponseCode rcode)
+        {
+            if ((rcode != DnsResponseCode.NoError) || HasNonRrsigRecord(answer))
+                return false;
+
+            return HasRecordType(authority, DnsResourceRecordType.NS) && !HasRecordType(authority, DnsResourceRecordType.SOA);
+        }
+
+        private static bool HasDenialProof(IReadOnlyList<DnsResourceRecord> records)
+        {
+            return HasRecordType(records, DnsResourceRecordType.NSEC) || HasRecordType(records, DnsResourceRecordType.NSEC3);
+        }
+
+        private static bool HasRecordType(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecordType type)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == type)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool HasNonRrsigRecord(IReadOnlyList<DnsResourceRecord> records)
+        {
+            if (records is null)
+                return false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type != DnsResourceRecordType.RRSIG)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool AreNonRrsigRecordsSecure(IReadOnlyList<DnsResourceRecord> records)
+        {
+            if ((records is null) || (records.Count == 0))
+                return false;
+
+            bool sawNonRrsig = false;
+
+            foreach (DnsResourceRecord record in records)
+            {
+                if (record.Type == DnsResourceRecordType.RRSIG)
+                    continue;
+
+                if (record.DnssecStatus != DnssecStatus.Secure)
+                    return false;
+
+                sawNonRrsig = true;
+            }
+
+            return sawNonRrsig;
+        }
+
+        // NODATA applies to an empty answer, or to a CNAME chain whose last record is still a CNAME.
+        // The queried type at the final name, and ANY with answer data, are positive answers.
+        internal static bool ResponseRequiresNoDataProof(DnsDatagram response)
+        {
+            if ((response is null) || (response.RCODE != DnsResponseCode.NoError) || (response.Question.Count == 0))
+                return false;
+
+            DnsQuestionRecord question = response.Question[0];
+
+            if (response.Answer.Count == 0)
+                return true;
+
+            if (question.Type == DnsResourceRecordType.ANY)
+                return false;
+
+            DnsResourceRecord lastAnswer = response.GetLastAnswerRecord();
+            if ((lastAnswer is not null) && (lastAnswer.Type == question.Type))
+                return false;
+
+            return true;
+        }
+
+        internal static void ValidateNoDataProofIfRequired(DnsDatagram response, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            if (!ResponseRequiresNoDataProof(response))
+                return;
+
+            DnsQuestionRecord question = response.Question[0];
+            ValidateNoDataProof(response, NoDataProofQName(response), question.Type, question.Class, proofOfNonExistence);
+        }
+
+        private static string NoDataProofQName(DnsDatagram response)
+        {
+            DnsQuestionRecord question = response.Question[0];
+            string qname = DnsDatagram.ToLowerInvariantAscii(question.Name);
+
+            if (response.Answer.Count > 0)
+            {
+                DnsResourceRecord lastRR = response.GetLastAnswerRecord();
+                if ((lastRR is not null) && (lastRR.Type == DnsResourceRecordType.CNAME))
+                    qname = DnsDatagram.ToLowerInvariantAscii((lastRR.RDATA as DnsCNAMERecordData).Domain);
+            }
+
+            return qname;
+        }
+
+        internal static void ValidateNoDataProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.OptOut:
+                    //Opt-Out only proves an insecure delegation gap. It does not authenticate NODATA.
+                    MarkOptOutDenialInsecure(response);
+                    break;
+
+                case DnssecProofOfNonExistence.NoData:
+                case DnssecProofOfNonExistence.InsecureDelegation: //proves no DS record exists
+                    //no data for the type was found
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (No Data) for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (No Data) for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        internal static void ValidateNxDomainProof(DnsDatagram response, string qname, DnsResourceRecordType type, DnsClass @class, DnssecProofOfNonExistence proofOfNonExistence)
+        {
+            switch (proofOfNonExistence)
+            {
+                case DnssecProofOfNonExistence.OptOut:
+                    //Opt-Out means the denial cannot be authenticated. The response is Insecure, not Secure NXDOMAIN.
+                    MarkOptOutDenialInsecure(response);
+                    break;
+
+                case DnssecProofOfNonExistence.NxDomain:
+                    //domain does not exist
+                    break;
+
+                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
+                    throw new DnsClientResponseDnssecValidationException("DNSSEC validation failed because the NSEC3 iterations value is not supported for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                case DnssecProofOfNonExistence.TooManyNsec3HashOperations:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.TooManyCryptoValidations, "Attack detected! Too many NSEC3 hash operations for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to too many NSEC3 hash operations for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+
+                default:
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.NSECMissing, "Attack detected! Missing non-existence proof (NX Domain) for " + qname + ". " + type.ToString() + " " + @class.ToString());
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed as the response was unable to prove non-existence (NX Domain) for owner name: " + qname + ". " + type.ToString() + " " + @class.ToString(), response);
+            }
+        }
+
+        private static void MarkOptOutDenialInsecure(DnsDatagram response)
+        {
+            foreach (DnsResourceRecord record in response.Answer)
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
+
+            foreach (DnsResourceRecord record in response.Authority)
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
+
+            foreach (DnsResourceRecord record in response.Additional)
+            {
+                if (record.Type == DnsResourceRecordType.OPT)
+                    continue;
+
+                record.SetDnssecStatus(DnssecStatus.Insecure, true);
             }
         }
 
@@ -3121,13 +3586,53 @@ namespace TechnitiumLibrary.Net.Dns
                 await DnssecValidateSignatureAsync(response, response.Authority, dnsKeyRecords, unsignedZones, true, false, context);
 
             if (response.Additional.Count > 1) //OPT record always exists
+            {
                 await DnssecValidateSignatureAsync(response, response.Additional, dnsKeyRecords, unsignedZones, false, true, context);
+                // Additional wildcard expansions are not covered by Answer next-closer proofs; demote them.
+                DemoteAdditionalWildcardRecords(response.Additional);
+            }
 
             //update all record status
             response.SetDnssecStatusForAllRecords(DnssecStatus.Indeterminate);
         }
 
-        private static async Task DnssecValidateSignatureAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, IReadOnlyList<string> unsignedZones, bool isAuthoritySection, bool isAdditionalSection, ResolverContext context = null)
+        internal static void DemoteAdditionalWildcardRecords(IReadOnlyList<DnsResourceRecord> additional)
+        {
+            if (additional is null)
+                return;
+
+            for (int i = 0; i < additional.Count; i++)
+            {
+                DnsResourceRecord record = additional[i];
+                if (record.Type != DnsResourceRecordType.RRSIG)
+                    continue;
+
+                if (!DnsRRSIGRecordData.IsWildcard(record, out _))
+                    continue;
+
+                DnsRRSIGRecordData rrsig = (record.RDATA as DnsRRSIGRecordData)!;
+                record.SetDnssecStatus(DnssecStatus.Indeterminate, force: true);
+
+                for (int j = 0; j < additional.Count; j++)
+                {
+                    DnsResourceRecord candidate = additional[j];
+                    if ((candidate.Type == rrsig.TypeCovered)
+                        && (candidate.Class == record.Class)
+                        && DnsDatagram.EqualsIgnoreCaseAscii(candidate.Name, record.Name)
+                        && (candidate.DnssecStatus == DnssecStatus.Secure))
+                    {
+                        candidate.SetDnssecStatus(DnssecStatus.Indeterminate, force: true);
+                    }
+                }
+            }
+        }
+
+        internal static bool IsChildSignedDsRrsig(DnsResourceRecordType rrsetType, string ownerName, string signersName)
+        {
+            return (rrsetType == DnsResourceRecordType.DS) && DnsDatagram.EqualsIgnoreCaseAscii(ownerName, signersName);
+        }
+
+        private static async Task DnssecValidateSignatureAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, IReadOnlyList<string>? unsignedZones, bool isAuthoritySection, bool isAdditionalSection, ResolverContext? context = null)
         {
             Dictionary<string, Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>> groupedRecords = DnsResourceRecord.GroupRecords(records, true);
 
@@ -3184,11 +3689,18 @@ namespace TechnitiumLibrary.Net.Dns
                         //The RRSIG RR and the RRset MUST have the same owner name and the same class.
                         if (DnsDatagram.EqualsIgnoreCaseAscii(rrsigRecord.Name, ownerName) && (rrsigRecord.Class == rrsetClass))
                         {
-                            DnsRRSIGRecordData rrsig = rrsigRecord.RDATA as DnsRRSIGRecordData;
+                            DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
 
                             //The RRSIG RR's Signer's Name field MUST be the name of the zone that contains the RRset.
                             if ((rrsig.SignersName.Length > 0) && !DnsDatagram.EqualsIgnoreCaseAscii(ownerName, rrsig.SignersName) && !DnsDatagram.EndsWithIgnoreCaseAscii(ownerName, "." + rrsig.SignersName))
                                 continue;
+
+                            //A DS RRset is signed by the parent zone (RFC 4035 section 5.2); a signature made by the child zone's own key cannot authenticate its delegation.
+                            if (IsChildSignedDsRrsig(rrsetType, ownerName, rrsig.SignersName))
+                                continue;
+
+                            if (rrsig.Labels < DnsRRSIGRecordData.GetLabelCount(rrsig.SignersName))
+                                continue; //RRSIG RR's Signer's Name field is not the name of the zone that contains the RRset due to Label being less than the ones in Signer's name
 
                             //The RRSIG RR's Type Covered field MUST equal the RRset's type.
                             if (rrsig.TypeCovered != rrsetType)
@@ -3222,6 +3734,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 foundValidSignature = true;
 
                                 rrsigRecord.SetDnssecStatus(DnssecStatus.Secure);
+                                CapValidatedRrsetTtl(rrset.Value, rrsigRecord, rrsig);
                             }
                             else
                             {
@@ -3309,10 +3822,14 @@ namespace TechnitiumLibrary.Net.Dns
                                         if (dnameRecord.Type != DnsResourceRecordType.DNAME)
                                             continue;
 
+                                        // Only inherit Secure from a validated DNAME (RFC 6672).
+                                        if (dnameRecord.DnssecStatus != DnssecStatus.Secure)
+                                            continue;
+
                                         if (DnsDatagram.IsNameUnder(cnameRecord.Name, dnameRecord.Name))
                                         {
-                                            string synthesizedCNAME = (dnameRecord.RDATA as DnsDNAMERecordData).Substitute(cnameRecord.Name, dnameRecord.Name);
-                                            string CNAME = (cnameRecord.RDATA as DnsCNAMERecordData).Domain;
+                                            string synthesizedCNAME = (dnameRecord.RDATA as DnsDNAMERecordData)!.Substitute(cnameRecord.Name, dnameRecord.Name);
+                                            string CNAME = (cnameRecord.RDATA as DnsCNAMERecordData)!.Domain;
 
                                             if (DnsDatagram.EqualsIgnoreCaseAscii(synthesizedCNAME, CNAME))
                                             {
@@ -3362,7 +3879,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        private static async Task<IReadOnlyList<DnsResourceRecord>> FindDnsKeyForAsync(string ownerName, DnsClass @class, IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, DnsDatagram originalResponse, ResolverContext context = null, CancellationToken cancellationToken = default)
+        private static async Task<IReadOnlyList<DnsResourceRecord>?> FindDnsKeyForAsync(string ownerName, DnsClass @class, IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, DnsDatagram originalResponse, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
             string dnsKeyOwnerName = currentDnsKeyRecords[0].Name;
 
@@ -3370,7 +3887,7 @@ namespace TechnitiumLibrary.Net.Dns
                 throw new InvalidOperationException();
 
             string[] labels = ownerName.Split('.');
-            string nextDomain = null;
+            string? nextDomain = null;
 
             for (int i = 0; i < labels.Length; i++)
             {
@@ -3383,7 +3900,7 @@ namespace TechnitiumLibrary.Net.Dns
                     continue; //continue till current DNSKEY domain name
 
                 //find DS
-                IReadOnlyList<DnsResourceRecord> nextDSRecords = await GetDSForAsync(nextDomain, @class, currentDnsKeyRecords, dnsClient, cache, udpPayloadSize, originalResponse, context, cancellationToken);
+                IReadOnlyList<DnsResourceRecord>? nextDSRecords = await GetDSForAsync(nextDomain, @class, currentDnsKeyRecords, dnsClient, cache, udpPayloadSize, originalResponse, context, cancellationToken);
 
                 if (nextDSRecords is null)
                 {
@@ -3404,21 +3921,94 @@ namespace TechnitiumLibrary.Net.Dns
             return currentDnsKeyRecords;
         }
 
-        private static async Task<IReadOnlyList<DnsResourceRecord>> GetDnsKeyForAsync(IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext context = null, CancellationToken cancellationToken = default)
+        internal static List<DnsResourceRecord> FindDnsKeysMatchingDS(IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dsRecords, string ownerName, out bool tooManyKeyTagCollisions)
+        {
+            List<DnsResourceRecord> matchingDnsKeyRecords = new List<DnsResourceRecord>(2);
+            tooManyKeyTagCollisions = false;
+
+            foreach (DnsResourceRecord dnsKeyRecord in records)
+            {
+                if (dnsKeyRecord.Type != DnsResourceRecordType.DNSKEY)
+                    continue;
+
+                if (!DnsDatagram.EqualsIgnoreCaseAscii(dnsKeyRecord.Name, ownerName))
+                    continue;
+
+                DnsDNSKEYRecordData dnsKey = (dnsKeyRecord.RDATA as DnsDNSKEYRecordData)!;
+
+                if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
+                    continue; //cannot use revoked DNSKEY to validate the DNSKEY response
+
+                int maxKeyTagCollisions = KEY_TRAP_MAX_KEY_TAG_COLLISIONS;
+
+                foreach (DnsResourceRecord dsRecord in dsRecords)
+                {
+                    if (dsRecord.Type != DnsResourceRecordType.DS)
+                        continue;
+
+                    if (!DnsDatagram.EqualsIgnoreCaseAscii(dsRecord.Name, ownerName))
+                        continue;
+
+                    DnsDSRecordData ds = (dsRecord.RDATA as DnsDSRecordData)!;
+
+                    if ((ds.KeyTag == dnsKey.ComputedKeyTag) && (ds.Algorithm == dnsKey.Algorithm) && DnsDSRecordData.IsDigestTypeSupported(ds.DigestType))
+                    {
+                        //found DS
+                        if (dnsKey.IsDnsKeyValid(dnsKeyRecord.Name, ds))
+                        {
+                            //found match
+                            matchingDnsKeyRecords.Add(dnsKeyRecord);
+                            break;
+                        }
+
+                        maxKeyTagCollisions--;
+
+                        if (maxKeyTagCollisions < 1)
+                        {
+                            tooManyKeyTagCollisions = true;
+                            break; //too many key tag collisions
+                        }
+                    }
+                }
+            }
+
+            return matchingDnsKeyRecords;
+        }
+
+        internal static bool AreDnsKeyAnswersSecure(IReadOnlyList<DnsResourceRecord> answer)
+        {
+            bool foundDnsKey = false;
+
+            foreach (DnsResourceRecord record in answer)
+            {
+                if (record.Type != DnsResourceRecordType.DNSKEY)
+                    continue;
+
+                if (record.DnssecStatus != DnssecStatus.Secure)
+                    return false;
+
+                foundDnsKey = true;
+            }
+
+            return foundDnsKey;
+        }
+
+        private static async Task<IReadOnlyList<DnsResourceRecord>> GetDnsKeyForAsync(IReadOnlyList<DnsResourceRecord> lastDSRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
             DnsResourceRecord lastDSRecord = lastDSRecords[0];
             DnsQuestionRecord dnsKeyQuestion = new DnsQuestionRecord(lastDSRecord.Name, DnsResourceRecordType.DNSKEY, lastDSRecord.Class);
 
             //query cache without CD & DO flags
             DnsDatagram cacheDnsKeyRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [dnsKeyQuestion], null, null, null, udpPayloadSize, EDnsHeaderFlags.None);
-            DnsDatagram cacheDnsKeyResponse = await QueryCacheAsync(cache, cacheDnsKeyRequest);
+            DnsDatagram? cacheDnsKeyResponse = await QueryCacheAsync(cache, cacheDnsKeyRequest);
             if (cacheDnsKeyResponse is not null)
             {
-                //cache response is trusted due to no CD & DO flags in request
-                if (cacheDnsKeyResponse.Answer.Count > 0)
+                //absence of CD & DO flags in the request does not make the cached records trustworthy; accept only DNSKEYs the cache holds as DNSSEC validated (Secure)
+                //a Secure DNSKEY set is also required to be bound to the DS: at least one non-revoked cached DNSKEY must match the DS, so a set authenticated only by a ZSK is never used as a trust anchor
+                if (AreDnsKeyAnswersSecure(cacheDnsKeyResponse.Answer) && (FindDnsKeysMatchingDS(cacheDnsKeyResponse.Answer, lastDSRecords, dnsKeyQuestion.Name, out _).Count > 0))
                     return cacheDnsKeyResponse.Answer; //found in cache
 
-                //bad cache response; continue to resolve DNSKEY
+                //missing, unvalidated, not DS bound or bad cache response; continue to resolve and validate DNSKEY
             }
 
             //query name server
@@ -3454,54 +4044,13 @@ namespace TechnitiumLibrary.Net.Dns
                     List<DnsResourceRecord> sortedLastDSRecords = new List<DnsResourceRecord>(lastDSRecords);
                     sortedLastDSRecords.Sort(delegate (DnsResourceRecord x, DnsResourceRecord y)
                     {
-                        return (x.RDATA as DnsDSRecordData).DigestType.CompareTo((y.RDATA as DnsDSRecordData).DigestType) * -1;
+                        return (x.RDATA as DnsDSRecordData)!.DigestType.CompareTo((y.RDATA as DnsDSRecordData)!.DigestType) * -1;
                     });
 
                     lastDSRecords = sortedLastDSRecords;
                 }
 
-                List<DnsResourceRecord> sepDnsKeyRecords = new List<DnsResourceRecord>(2);
-                bool tooManyKeyTagCollisions = false;
-
-                foreach (DnsResourceRecord dnsKeyRecord in dnsKeyResponse.Answer)
-                {
-                    if (dnsKeyRecord.Type != DnsResourceRecordType.DNSKEY)
-                        continue;
-
-                    DnsDNSKEYRecordData dnsKey = dnsKeyRecord.RDATA as DnsDNSKEYRecordData;
-
-                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
-                        continue; //cannot use revoked DNSKEY to validate the DNSKEY response
-
-                    int maxKeyTagCollisions = KEY_TRAP_MAX_KEY_TAG_COLLISIONS;
-
-                    foreach (DnsResourceRecord dsRecord in lastDSRecords)
-                    {
-                        if (!DnsDatagram.EqualsIgnoreCaseAscii(dsRecord.Name, dnsKeyQuestion.Name))
-                            continue;
-
-                        DnsDSRecordData ds = dsRecord.RDATA as DnsDSRecordData;
-
-                        if ((ds.KeyTag == dnsKey.ComputedKeyTag) && (ds.Algorithm == dnsKey.Algorithm) && DnsDSRecordData.IsDigestTypeSupported(ds.DigestType))
-                        {
-                            //found DS
-                            if (dnsKey.IsDnsKeyValid(dnsKeyRecord.Name, ds))
-                            {
-                                //found match
-                                sepDnsKeyRecords.Add(dnsKeyRecord);
-                                break;
-                            }
-
-                            maxKeyTagCollisions--;
-
-                            if (maxKeyTagCollisions < 1)
-                            {
-                                tooManyKeyTagCollisions = true;
-                                break; //too many key tag collisions
-                            }
-                        }
-                    }
-                }
+                List<DnsResourceRecord> sepDnsKeyRecords = FindDnsKeysMatchingDS(dnsKeyResponse.Answer, lastDSRecords, dnsKeyQuestion.Name, out bool tooManyKeyTagCollisions);
 
                 if (sepDnsKeyRecords.Count == 0)
                 {
@@ -3528,7 +4077,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (DnsDSRecordData.IsAnyDnssecAlgorithmSupported(lastDSRecords) && !DnsDNSKEYRecordData.IsAnyDnssecAlgorithmSupported(sepDnsKeyRecords))
                 {
                     foreach (DnsResourceRecord sepDnsKeyRecord in sepDnsKeyRecords)
-                        dnsKeyResponse.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDnsKeyAlgorithm, sepDnsKeyRecord.Name.ToLowerInvariant() + "; keyTag: " + (sepDnsKeyRecord.RDATA as DnsDNSKEYRecordData).ComputedKeyTag);
+                        dnsKeyResponse.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDnsKeyAlgorithm, sepDnsKeyRecord.Name.ToLowerInvariant() + "; keyTag: " + (sepDnsKeyRecord.RDATA as DnsDNSKEYRecordData)!.ComputedKeyTag);
 
                     dnsKeyResponse.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.DNSKEYMissing, "Attack detected! No SEP matching the DS found for " + dnsKeyQuestion.Name.ToLowerInvariant());
                     cache.CacheResponse(dnsKeyResponse, true);
@@ -3557,7 +4106,7 @@ namespace TechnitiumLibrary.Net.Dns
             return dnsKeyResponse.Answer;
         }
 
-        private static async Task<IReadOnlyList<DnsResourceRecord>> GetDSForAsync(string ownerName, DnsClass @class, IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, DnsDatagram originalResponse, ResolverContext context = null, CancellationToken cancellationToken = default)
+        private static async Task<IReadOnlyList<DnsResourceRecord>?> GetDSForAsync(string ownerName, DnsClass @class, IReadOnlyList<DnsResourceRecord> currentDnsKeyRecords, DnsClient dnsClient, IDnsCache cache, ushort udpPayloadSize, DnsDatagram originalResponse, ResolverContext? context = null, CancellationToken cancellationToken = default)
         {
             string dnsKeyOwnerName = currentDnsKeyRecords[0].Name;
 
@@ -3568,13 +4117,13 @@ namespace TechnitiumLibrary.Net.Dns
 
             //query cache with no CD flag to not get response from "bad cache" and DO flag to get DNSSEC records for correctly reading DS from response
             DnsDatagram cacheDSRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, [dsQuestion], null, null, null, udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK);
-            DnsDatagram cacheDSResponse = await QueryCacheAsync(cache, cacheDSRequest);
+            DnsDatagram? cacheDSResponse = await QueryCacheAsync(cache, cacheDSRequest);
             if (cacheDSResponse is not null)
             {
-                Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleCacheDSRecords = await TryGetDSFromResponseAsync(cacheDSResponse, ownerName, context);
+                Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleCacheDSRecords = await TryGetDSFromResponseAsync(cacheDSResponse, ownerName, context);
                 if (tupleCacheDSRecords.Item1)
                 {
-                    IReadOnlyList<DnsResourceRecord> cacheDSRecords = tupleCacheDSRecords.Item2;
+                    IReadOnlyList<DnsResourceRecord>? cacheDSRecords = tupleCacheDSRecords.Item2;
 
                     if (cacheDSRecords is null)
                         originalResponse.AddDnsClientExtendedErrorsFrom(cacheDSResponse);
@@ -3587,7 +4136,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             //query dns server
             DnsDatagram dsRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [dsQuestion], null, null, null, udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK);
-            IReadOnlyList<DnsResourceRecord> dsRecords = []; //default NO DATA response so that DNSKEY remains same
+            IReadOnlyList<DnsResourceRecord>? dsRecords = []; //default NO DATA response so that DNSKEY remains same
 
             try
             {
@@ -3596,7 +4145,7 @@ namespace TechnitiumLibrary.Net.Dns
                     //validate signature for DS response
                     await DnssecValidateSignatureAsync(dsResponse, currentDnsKeyRecords, null, context);
 
-                    Tuple<bool, IReadOnlyList<DnsResourceRecord>> tupleDsRecords = await TryGetDSFromResponseAsync(dsResponse, ownerName, context);
+                    Tuple<bool, IReadOnlyList<DnsResourceRecord>?> tupleDsRecords = await TryGetDSFromResponseAsync(dsResponse, ownerName, context);
                     if (tupleDsRecords.Item1)
                     {
                         dsRecords = tupleDsRecords.Item2;
@@ -3645,9 +4194,9 @@ namespace TechnitiumLibrary.Net.Dns
             return dsRecords;
         }
 
-        private static async Task<Tuple<bool, IReadOnlyList<DnsResourceRecord>>> TryGetDSFromResponseAsync(DnsDatagram response, string ownerName, ResolverContext context = null)
+        internal static async Task<Tuple<bool, IReadOnlyList<DnsResourceRecord>>> TryGetDSFromResponseAsync(DnsDatagram response, string ownerName, ResolverContext context = null)
         {
-            IReadOnlyList<DnsResourceRecord> dsRecords;
+            IReadOnlyList<DnsResourceRecord>? dsRecords;
 
             switch (response.RCODE)
             {
@@ -3660,7 +4209,6 @@ namespace TechnitiumLibrary.Net.Dns
                         {
                             case DnssecProofOfNonExistence.InsecureDelegation:
                             case DnssecProofOfNonExistence.OptOut:
-                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                 dsRecords = null;
                                 return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
 
@@ -3701,14 +4249,14 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDsDigestType, ownerName.ToLowerInvariant());
                                     dsRecords = null;
-                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                                 }
 
                                 if (!DnsDSRecordData.IsAnyDnssecAlgorithmSupported(dsRecords))
                                 {
                                     response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDnsKeyAlgorithm, ownerName.ToLowerInvariant());
                                     dsRecords = null;
-                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                                 }
 
                                 foreach (DnsResourceRecord dsRecord in dsRecords)
@@ -3717,11 +4265,11 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         //found DS marked as insecure so the zone is considered as insecure
                                         dsRecords = null;
-                                        return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                        return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                                     }
                                 }
 
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                             }
 
                             //check if owner name is a CNAME
@@ -3730,7 +4278,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 if ((record.Type == DnsResourceRecordType.CNAME) && DnsDatagram.EqualsIgnoreCaseAscii(record.Name, ownerName))
                                 {
                                     if (record.DnssecStatus == DnssecStatus.Secure)
-                                        return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords); //NO DATA case since a secure CNAME was found instead of DS
+                                        return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords); //NO DATA case since a secure CNAME was found instead of DS
 
                                     //CNAME found but is not secure
                                     break;
@@ -3745,36 +4293,35 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 case DnssecProofOfNonExistence.InsecureDelegation:
                                 case DnssecProofOfNonExistence.OptOut:
-                                case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                     //proved that DS is missing and the zone is unsigned
                                     dsRecords = null;
-                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
 
                                 case DnssecProofOfNonExistence.NoData:
                                     //NO DATA; must be a sub domain
                                     dsRecords = Array.Empty<DnsResourceRecord>();
-                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                             }
 
                             //check if response is from dnssec validated unsigned zone
-                            DnsResourceRecord firstAuthority = response.FindFirstAuthorityRecord();
-                            if ((firstAuthority.Type == DnsResourceRecordType.SOA) && (firstAuthority.DnssecStatus == DnssecStatus.Insecure))
+                            DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
+                            if ((firstAuthority!.Type == DnsResourceRecordType.SOA) && (firstAuthority.DnssecStatus == DnssecStatus.Insecure))
                             {
                                 //NO DATA; zone is unsigned
                                 dsRecords = null;
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                             }
                         }
                     }
                     else
                     {
                         //referral response
-                        DnsResourceRecord firstAuthority = response.FindFirstAuthorityRecord();
+                        DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
                         if ((firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.NS) && (firstAuthority.DnssecStatus == DnssecStatus.Insecure))
                         {
                             //referral response is from unsigned zone
                             dsRecords = null;
-                            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                         }
 
                         dsRecords = GetFilterdDSRecords(response.Authority, ownerName);
@@ -3791,14 +4338,14 @@ namespace TechnitiumLibrary.Net.Dns
                             {
                                 response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDsDigestType, ownerName.ToLowerInvariant());
                                 dsRecords = null;
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                             }
 
                             if (!DnsDSRecordData.IsAnyDnssecAlgorithmSupported(dsRecords))
                             {
                                 response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.UnsupportedDnsKeyAlgorithm, ownerName.ToLowerInvariant());
                                 dsRecords = null;
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                             }
 
                             foreach (DnsResourceRecord dsRecord in dsRecords)
@@ -3807,11 +4354,11 @@ namespace TechnitiumLibrary.Net.Dns
                                 {
                                     //found DS marked as insecure so the zone is considered as insecure
                                     dsRecords = null;
-                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                    return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                                 }
                             }
 
-                            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                         }
 
                         //validate if DS records are really missing
@@ -3820,15 +4367,14 @@ namespace TechnitiumLibrary.Net.Dns
                         {
                             case DnssecProofOfNonExistence.InsecureDelegation:
                             case DnssecProofOfNonExistence.OptOut:
-                            case DnssecProofOfNonExistence.UnsupportedNSEC3IterationsValue:
                                 //proved that DS is missing and the zone is unsigned
                                 dsRecords = null;
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
 
                             case DnssecProofOfNonExistence.NoData:
                                 //NO DATA; must be a sub domain
                                 dsRecords = Array.Empty<DnsResourceRecord>();
-                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(true, dsRecords);
+                                return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(true, dsRecords);
                         }
                     }
                     break;
@@ -3836,7 +4382,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             //could not find DS records or proof of non-existence
             dsRecords = null;
-            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>>(false, dsRecords);
+            return new Tuple<bool, IReadOnlyList<DnsResourceRecord>?>(false, dsRecords);
         }
 
         private static List<DnsResourceRecord> GetFilterdDSRecords(IReadOnlyList<DnsResourceRecord> records, string ownerName)
@@ -3852,7 +4398,7 @@ namespace TechnitiumLibrary.Net.Dns
             return dsRecords;
         }
 
-        private static async Task<DnssecProofOfNonExistence> GetValidatedProofOfNonExistenceAsync(DnsDatagram response, string domain, DnsResourceRecordType type, ResolverContext context = null, bool wildcardAnswerValidation = false, string wildcardNextCloserName = null, string wildcardZoneName = null)
+        private static async Task<DnssecProofOfNonExistence> GetValidatedProofOfNonExistenceAsync(DnsDatagram response, string domain, DnsResourceRecordType type, ResolverContext? context = null, bool wildcardAnswerValidation = false, string? wildcardNextCloserName = null, string? wildcardZoneName = null)
         {
             //authority section may contain both NSEC and NSEC3 records corresponding to different CNAME records in answer section
             bool hasNSEC = false;
@@ -3874,7 +4420,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (hasNSEC)
             {
-                DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(response.Authority, domain, type, wildcardAnswerValidation);
+                DnssecProofOfNonExistence proof = DnsNSECRecordData.GetValidatedProofOfNonExistence(response.Authority, domain, type, wildcardAnswerValidation, wildcardNextCloserName);
                 if (proof != DnssecProofOfNonExistence.NoProof)
                     return proof;
             }
@@ -3949,7 +4495,7 @@ namespace TechnitiumLibrary.Net.Dns
                     if (rrsigRecord.Type != DnsResourceRecordType.RRSIG)
                         continue;
 
-                    DnsRRSIGRecordData rrsig = rrsigRecord.RDATA as DnsRRSIGRecordData;
+                    DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
 
                     //The RRSIG RR's Signer's Name field MUST be the name of the zone that contains the RRset.
                     if ((rrsig.SignersName.Length > 0) && !DnsDatagram.EqualsIgnoreCaseAscii(rrsigRecord.Name, rrsig.SignersName) && !DnsDatagram.EndsWithIgnoreCaseAscii(rrsigRecord.Name, "." + rrsig.SignersName))
@@ -3992,7 +4538,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        private static bool IsDomainUnsigned(string domain, IReadOnlyList<string> unsignedZones)
+        private static bool IsDomainUnsigned(string domain, IReadOnlyList<string>? unsignedZones)
         {
             if (unsignedZones is null)
                 return false;
@@ -4019,11 +4565,11 @@ namespace TechnitiumLibrary.Net.Dns
 
             foreach (DnsQuestionRecord question in response.Question)
             {
-                string qName = question.Name;
+                string? qName = question.Name;
 
                 do
                 {
-                    string nextQName = null;
+                    string? nextQName = null;
 
                     foreach (DnsResourceRecord answer in response.Answer)
                     {
@@ -4034,7 +4580,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 case DnsResourceRecordType.CNAME:
                                     newAnswers.Add(answer);
 
-                                    nextQName = (answer.RDATA as DnsCNAMERecordData).Domain;
+                                    nextQName = (answer.RDATA as DnsCNAMERecordData)!.Domain;
 
                                     if (DnsDatagram.EqualsIgnoreCaseAscii(nextQName, qName))
                                         nextQName = null;
@@ -4121,13 +4667,13 @@ namespace TechnitiumLibrary.Net.Dns
             if (response.Authority.Count == 0)
                 return response;
 
-            //remove SOA/NS records from authority section that are not in the zone cut
+            //remove records from authority section that are not in the zone cut
             bool authorityNotInZoneCut = false;
             string zoneCutEnd = "." + zoneCut;
 
             foreach (DnsResourceRecord authority in response.Authority)
             {
-                if ((authority.Type == DnsResourceRecordType.SOA) || (authority.Type == DnsResourceRecordType.NS))
+                if (!authority.Name.Equals(zoneCut, StringComparison.OrdinalIgnoreCase) && !authority.Name.EndsWith(zoneCutEnd, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!DnsDatagram.EqualsIgnoreCaseAscii(authority.Name, zoneCut) && !DnsDatagram.EndsWithIgnoreCaseAscii(authority.Name, zoneCutEnd))
                     {
@@ -4150,7 +4696,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (response.RCODE == DnsResponseCode.NxDomain)
             {
-                DnsResourceRecord firstAuthority = response.FindFirstAuthorityRecord();
+                DnsResourceRecord? firstAuthority = response.FindFirstAuthorityRecord();
                 if ((firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.SOA))
                 {
                     if (!DnsDatagram.EqualsIgnoreCaseAscii(firstAuthority.Name, zoneCut) && !DnsDatagram.EndsWithIgnoreCaseAscii(firstAuthority.Name, zoneCutEnd))
@@ -4210,8 +4756,8 @@ namespace TechnitiumLibrary.Net.Dns
 
         private static DnsDatagram SanitizeResponseAfterDnssecValidation(DnsDatagram response)
         {
-            List<DnsResourceRecord> newAnswer = null;
-            List<DnsResourceRecord> newAuthority = null;
+            List<DnsResourceRecord>? newAnswer = null;
+            List<DnsResourceRecord>? newAuthority = null;
 
             foreach (DnsResourceRecord record in response.Answer)
             {
@@ -4292,7 +4838,7 @@ namespace TechnitiumLibrary.Net.Dns
                             break;
 
                         case DnsResourceRecordType.RRSIG:
-                            switch ((record.RDATA as DnsRRSIGRecordData).TypeCovered)
+                            switch ((record.RDATA as DnsRRSIGRecordData)!.TypeCovered)
                             {
                                 case DnsResourceRecordType.NS:
                                 case DnsResourceRecordType.DS:
@@ -4407,15 +4953,15 @@ namespace TechnitiumLibrary.Net.Dns
             return response;
         }
 
-        private static async Task<DnsDatagram> ResolveQueryAsync(DnsQuestionRecord question, Func<DnsQuestionRecord, Task<DnsDatagram>> resolveAsync)
+        private static async Task<DnsDatagram> ResolveQueryAsync(DnsQuestionRecord question, Func<DnsQuestionRecord, Task<DnsDatagram?>> resolveAsync)
         {
-            DnsDatagram response = await resolveAsync(question);
+            DnsDatagram? response = await resolveAsync(question);
             if (response is null)
                 return new DnsDatagram(0, true, DnsOpcode.StandardQuery, false, false, true, true, false, false, DnsResponseCode.Refused, new DnsQuestionRecord[] { question });
 
             if (response.Answer.Count > 0)
             {
-                DnsResourceRecord lastRR = response.GetLastAnswerRecord();
+                DnsResourceRecord? lastRR = response.GetLastAnswerRecord();
 
                 if ((lastRR is not null) && (lastRR.Type != question.Type) && (lastRR.Type == DnsResourceRecordType.CNAME) && (question.Type != DnsResourceRecordType.ANY))
                 {
@@ -4435,7 +4981,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 break;
 
                             case DnsResourceRecordType.RRSIG:
-                                switch ((record.RDATA as DnsRRSIGRecordData).TypeCovered)
+                                switch ((record.RDATA as DnsRRSIGRecordData)!.TypeCovered)
                                 {
                                     case DnsResourceRecordType.NSEC:
                                     case DnsResourceRecordType.NSEC3:
@@ -4447,7 +4993,7 @@ namespace TechnitiumLibrary.Net.Dns
                     }
 
                     DnsDatagram lastResponse = response;
-                    DnsDatagram newResponse = null;
+                    DnsDatagram? newResponse = null;
                     bool cnameLoopDetected = false;
                     double responseRtt = 0.0;
 
@@ -4544,7 +5090,8 @@ namespace TechnitiumLibrary.Net.Dns
                         additional = newResponse.Additional;
                     }
 
-                    DnsDatagram finalResponse = new DnsDatagram(0, true, DnsOpcode.StandardQuery, false, false, true, true, false, false, rcode, [question], newAnswer, authority, additional);
+                    bool authenticData = IsValidatedResponseAuthentic(newAnswer, authority, rcode);
+                    DnsDatagram finalResponse = new DnsDatagram(0, true, DnsOpcode.StandardQuery, false, false, true, true, authenticData, false, rcode, [question], newAnswer, authority, additional);
                     finalResponse.SetMetadata(null, responseRtt);
 
                     return finalResponse;
@@ -4552,6 +5099,27 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             return response;
+        }
+
+        // A TSIG signature covers the OPT record and its options, so a signed request must be sent exactly as signed; stripping EDNS/ECS/padding afterwards would invalidate it.
+        internal static bool CanStripEdnsForRetry(DnsDatagram request)
+        {
+            return !request.IsSigned;
+        }
+
+        // 0x20 case randomization (and the normalization that undoes it on a TCP fallback) rewrites the question name, which a TSIG signature covers, so a signed request keeps its name untouched.
+        internal static bool ShouldRandomizeName(bool randomizeName, DnsDatagram request)
+        {
+            return randomizeName && !request.IsSigned;
+        }
+
+        internal static bool ShouldRetryWithoutEdns(DnsResponseCode rcode, bool requestHasEdns, bool dnssecValidation, bool requestIsSigned = false)
+        {
+            // FORMERR and BADVERS often mean the server rejected EDNS. DNSSEC needs EDNS, so only retry plain DNS without it.
+            if (!requestHasEdns || dnssecValidation || requestIsSigned)
+                return false;
+
+            return (rcode == DnsResponseCode.FormatError) || (rcode == DnsResponseCode.BADVERS);
         }
 
         protected virtual async Task<DnsDatagram> InternalResolveAsync(DnsDatagram request, Func<DnsDatagram, CancellationToken, Task<DnsDatagram>> getValidatedResponseAsync = null, bool doNotReorderNameServers = false, ResolverContext context = null, CancellationToken cancellationToken = default)
@@ -4578,9 +5146,9 @@ namespace TechnitiumLibrary.Net.Dns
             //init parameters
             object nextServerLock = new object();
             int nextServerIndex = 0;
-            IDnsCache nsResolveCache = null;
+            IDnsCache? nsResolveCache = null;
 
-            NameServerAddress GetNextServer()
+            NameServerAddress? GetNextServer()
             {
                 lock (nextServerLock)
                 {
@@ -4593,15 +5161,15 @@ namespace TechnitiumLibrary.Net.Dns
 
             async Task<DnsDatagram> DoResolveAsync(CancellationToken cancellationToken)
             {
-                DnsDatagram asyncRequest = request.CloneHeadersAndQuestions(); //clone request (headers + question section) so that qname randomization does not pollute request question section and does not cause issue with parallel tasks
-                DnsDatagram lastResponse = null;
-                Exception lastException = null;
+                DnsDatagram asyncRequest = request.CloneQuestions(); //clone request (headers + question section) so that qname randomization does not pollute request question section and does not cause issue with parallel tasks
+                DnsDatagram? lastResponse = null;
+                Exception? lastException = null;
 
                 while (true) //next server loop
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    NameServerAddress server = GetNextServer();
+                    NameServerAddress? server = GetNextServer();
                     if (server is null)
                     {
                         if (lastResponse is not null)
@@ -4613,7 +5181,7 @@ namespace TechnitiumLibrary.Net.Dns
                         throw new DnsClientNoResponseException("DnsClient failed to resolve the request" + (asyncRequest.Question.Count > 0 ? " '" + asyncRequest.Question[0].ToString() + "'" : "") + ": no valid response from name servers [" + servers.Join() + "].");
                     }
 
-                    NetProxy proxy = _proxy;
+                    NetProxy? proxy = _proxy;
 
                     if ((proxy is not null) && proxy.IsBypassed(server.EndPoint))
                         proxy = null;
@@ -4628,7 +5196,7 @@ namespace TechnitiumLibrary.Net.Dns
                             //recursive resolve name server only when proxy is null else let proxy resolve it to allow using .onion or private domains
                             try
                             {
-                                await server.RecursiveResolveIPAddressAsync(nsResolveCache, null, _ipv6Mode, _udpPayloadSize, _randomizeName, _retries, _timeout, concurrency, cancellationToken: cancellationToken);
+                                await server.RecursiveResolveIPAddressAsync(nsResolveCache, null, _ipv6Mode, _udpPayloadSize, _randomizeName, _retries, _timeout, concurrency, cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
                             }
                             catch (OperationCanceledException)
                             {
@@ -4660,6 +5228,23 @@ namespace TechnitiumLibrary.Net.Dns
                             break;
                     }
 
+                    switch (server.Protocol)
+                    {
+                        case DnsTransportProtocol.Tls:
+                        case DnsTransportProtocol.Https:
+                        case DnsTransportProtocol.Quic:
+                            if ((asyncRequest.OPCODE == DnsOpcode.StandardQuery) && (asyncRequest.Question.Count > 0) && (asyncRequest.Question[0].Type != DnsResourceRecordType.AXFR) && (asyncRequest.Question[0].Type != DnsResourceRecordType.IXFR) && !asyncRequest.IsSigned)
+                                asyncRequest = asyncRequest.CloneWithEDnsPadding();
+
+                            break;
+
+                        default:
+                            if (CanStripEdnsForRetry(asyncRequest))
+                                asyncRequest = asyncRequest.CloneWithoutEDnsOption(EDnsOptionCode.PADDING);
+
+                            break;
+                    }
+
                     DateTime startTime = DateTime.UtcNow;
                     DateTime successTime = default;
 
@@ -4683,7 +5268,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     //use TCP for AXFR
                                     server = server.Clone(DnsTransportProtocol.Tcp);
                                 }
-                                else if (_randomizeName)
+                                else if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                 {
                                     foreach (DnsQuestionRecord question in asyncRequest.Question)
                                         question.RandomizeName();
@@ -4703,7 +5288,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                        if (_randomizeName)
+                                        if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                         {
                                             foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                 question.NormalizeName();
@@ -4719,7 +5304,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         if (response.ParsingException is not null)
                                         {
-                                            if ((asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                            if ((asyncRequest.EDNS is not null) && !_dnssecValidation && CanStripEdnsForRetry(asyncRequest))
                                             {
                                                 //disable EDNS and retry the request
                                                 asyncRequest = asyncRequest.CloneWithoutEDns();
@@ -4731,10 +5316,10 @@ namespace TechnitiumLibrary.Net.Dns
                                         }
                                         else
                                         {
-                                            EDnsClientSubnetOptionData requestECS = request.GetEDnsClientSubnetOption();
+                                            EDnsClientSubnetOptionData? requestECS = request.GetEDnsClientSubnetOption();
                                             if (requestECS is not null)
                                             {
-                                                EDnsClientSubnetOptionData responseECS = response.GetEDnsClientSubnetOption();
+                                                EDnsClientSubnetOptionData? responseECS = response.GetEDnsClientSubnetOption();
                                                 if (responseECS is null)
                                                 {
                                                     // If no ECS option is contained in the response, the Intermediate
@@ -4775,7 +5360,8 @@ namespace TechnitiumLibrary.Net.Dns
                                                     return response;
 
                                                 case DnsResponseCode.FormatError:
-                                                    if ((asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                                case DnsResponseCode.BADVERS:
+                                                    if (ShouldRetryWithoutEdns(response.RCODE, asyncRequest.EDNS is not null, _dnssecValidation, asyncRequest.IsSigned))
                                                     {
                                                         //disable EDNS and retry the request
                                                         asyncRequest = asyncRequest.CloneWithoutEDns();
@@ -4797,8 +5383,8 @@ namespace TechnitiumLibrary.Net.Dns
                                                     break;
 
                                                 case DnsResponseCode.Refused:
-                                                    EDnsClientSubnetOptionData asyncRequestECS = asyncRequest.GetEDnsClientSubnetOption(true);
-                                                    if (asyncRequestECS is not null)
+                                                    EDnsClientSubnetOptionData? asyncRequestECS = asyncRequest.GetEDnsClientSubnetOption(true);
+                                                    if ((asyncRequestECS is not null) && CanStripEdnsForRetry(asyncRequest))
                                                     {
                                                         //If a REFUSED response is received from an Authoritative Nameserver,
                                                         //an ECS-aware resolver MUST retry the query without ECS to distinguish
@@ -4808,7 +5394,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                         //retry after receiving a REFUSED response because it is not
                                                         //sufficiently clear whether the REFUSED response was because of the
                                                         //ECS option or some other reason.
-                                                        asyncRequest = asyncRequest.CloneWithoutEDnsClientSubnet();
+                                                        asyncRequest = asyncRequest.CloneWithoutEDnsOption(EDnsOptionCode.EDNS_CLIENT_SUBNET);
 
                                                         server.Metadata.UpdateFailure(_timeout);
                                                         retryRequest = true;
@@ -4849,7 +5435,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 //unexpected large UDP response was received; switch protocols
                                                 server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                                if (_randomizeName)
+                                                if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                                 {
                                                     foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                         question.NormalizeName();
@@ -4874,7 +5460,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 catch (DnsClientNoResponseException ex)
                                 {
                                     //request timed out
-                                    if ((server.Protocol == DnsTransportProtocol.Udp) && (asyncRequest.EDNS is not null) && !_dnssecValidation)
+                                    if ((server.Protocol == DnsTransportProtocol.Udp) && (asyncRequest.EDNS is not null) && !_dnssecValidation && CanStripEdnsForRetry(asyncRequest))
                                     {
                                         //EDNS udp request timed out; disable EDNS and retry the request
                                         asyncRequest = asyncRequest.CloneWithoutEDns();
@@ -4900,7 +5486,7 @@ namespace TechnitiumLibrary.Net.Dns
                                         //TCP fallback mechanism to use for any response validation failures
                                         server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                        if (_randomizeName)
+                                        if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                         {
                                             foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                 question.NormalizeName();
@@ -5003,8 +5589,8 @@ namespace TechnitiumLibrary.Net.Dns
                         tasks.Add(delayTask);
 
                         //wait for first positive response, or for all tasks to fault, or timeout
-                        DnsDatagram lastResponse = null;
-                        Exception lastException = null;
+                        DnsDatagram? lastResponse = null;
+                        Exception? lastException = null;
 
                         while (true)
                         {
@@ -5029,7 +5615,7 @@ namespace TechnitiumLibrary.Net.Dns
                             if (completedTask.Status == TaskStatus.RanToCompletion)
                             {
                                 //resolver task complete
-                                DnsDatagram response = await (completedTask as Task<DnsDatagram>); //await to get response
+                                DnsDatagram response = await (completedTask as Task<DnsDatagram>)!; //await to get response
 
                                 switch (response.RCODE)
                                 {
@@ -5064,7 +5650,7 @@ namespace TechnitiumLibrary.Net.Dns
                                 if (lastException is DnsClientResponseNotPreferredException ex2)
                                     return ex2.Response; //return last unpreferred response
 
-                                return await (completedTask as Task<DnsDatagram>); //await throw error
+                                return await (completedTask as Task<DnsDatagram>)!; //await throw error
                             }
 
                             tasks.Remove(completedTask);
@@ -5123,9 +5709,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             //dnssec validation is disabled
-            response.SetDnssecStatusForAllRecords(DnssecStatus.Disabled);
-
-            return response;
+            return AfterUnvalidatedResolve(response);
         }
 
         private async Task<DnsDatagram> InternalDnssecResolveAsync(DnsQuestionRecord question, CancellationToken cancellationToken = default)
@@ -5140,9 +5724,22 @@ namespace TechnitiumLibrary.Net.Dns
             else
                 cache = _cache;
 
-            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [question], null, null, null, _udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK, _advancedForwardingClientSubnet ? null : EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+            List<EDnsOption> options = [];
+
+            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
+                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+
+            if (_nameServerIdentifier)
+                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+
+            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [question], null, null, null, _udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK, options);
             if (_advancedForwardingClientSubnet)
+            {
+                if (_eDnsClientSubnet is null)
+                    throw new InvalidOperationException();
+
                 request.SetShadowEDnsClientSubnetOption(_eDnsClientSubnet, true);
+            }
 
             bool dnssecRRSigMissingRetry = false; //retry mechanism for RRSIG missing case
 
@@ -5179,7 +5776,7 @@ namespace TechnitiumLibrary.Net.Dns
                         //dnssec validate response
                         try
                         {
-                            await DnssecValidateResponseAsync(response, GetTrustAnchorsFor(response), this, cache, _udpPayloadSize, null, cancellationToken1);
+                            await DnssecValidateResponseAsync(response, GetTrustAnchorsFor(response), this, cache, _udpPayloadSize, new ResolverContext(), cancellationToken1);
                         }
                         catch (DnsClientResponseDnssecValidationException ex)
                         {
@@ -5194,7 +5791,7 @@ namespace TechnitiumLibrary.Net.Dns
                         //sanitize response after DNSSEC validation
                         response = SanitizeResponseAfterDnssecValidation(response);
 
-                        return response;
+                        return WithValidatedAuthenticData(response);
                     }, false, null, cancellationToken);
                 }
                 catch (DnsClientResponseDnssecValidationException ex)
@@ -5232,11 +5829,11 @@ namespace TechnitiumLibrary.Net.Dns
 
             foreach (string signersName in signersNames)
             {
-                string domain = signersName;
+                string? domain = signersName;
 
                 while (domain is not null)
                 {
-                    if (_trustAnchors.TryGetValue(domain, out IReadOnlyList<DnsResourceRecord> dsRecords))
+                    if (_trustAnchors.TryGetValue(domain, out IReadOnlyList<DnsResourceRecord>? dsRecords))
                     {
                         foreach (DnsResourceRecord dsRecord in dsRecords)
                         {
@@ -5264,11 +5861,27 @@ namespace TechnitiumLibrary.Net.Dns
                 if ((_conditionalForwardingZoneCut is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(q.Name, _conditionalForwardingZoneCut) && !DnsDatagram.EndsWithIgnoreCaseAscii(q.Name, "." + _conditionalForwardingZoneCut))
                     return null;
 
-                DnsDatagram newRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, _dnssecValidation, DnsResponseCode.NoError, new DnsQuestionRecord[] { q }, null, null, null, _udpPayloadSize, _dnssecValidation ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None, _advancedForwardingClientSubnet ? null : EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
-                if (_advancedForwardingClientSubnet)
-                    newRequest.SetShadowEDnsClientSubnetOption(_eDnsClientSubnet, true);
+                List<EDnsOption> options = [];
 
-                DnsDatagram cacheResponse = await QueryCacheAsync(_cache, newRequest);
+                if (!_dnssecValidation)
+                {
+                    if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
+                        options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+
+                    if (_nameServerIdentifier)
+                        options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+                }
+
+                DnsDatagram newRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, _dnssecValidation, DnsResponseCode.NoError, new DnsQuestionRecord[] { q }, null, null, null, _udpPayloadSize, _dnssecValidation ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None, options);
+                if (_advancedForwardingClientSubnet)
+                {
+                    if (_eDnsClientSubnet is null)
+                        throw new InvalidOperationException();
+
+                    newRequest.SetShadowEDnsClientSubnetOption(_eDnsClientSubnet, true);
+                }
+
+                DnsDatagram? cacheResponse = await QueryCacheAsync(_cache!, newRequest);
                 if (cacheResponse is not null)
                     return cacheResponse;
 
@@ -5284,7 +5897,7 @@ namespace TechnitiumLibrary.Net.Dns
                     //removing NS records from authority section and glue records to prevent them from being cached as referrer when answer section is empty
                     newResponse = GetMinimalResponseWithoutNSAndGlue(newResponse);
 
-                    _cache.CacheResponse(newResponse);
+                    _cache!.CacheResponse(newResponse);
 
                     return newResponse;
                 }
@@ -5298,7 +5911,7 @@ namespace TechnitiumLibrary.Net.Dns
                     if (ex is DnsClientResponseDnssecValidationException ex2)
                     {
                         //cached as bad cache
-                        _cache.CacheResponse(ex2.Response, true);
+                        _cache!.CacheResponse(ex2.Response, true);
                     }
                     else if (ex is DnsClientNoResponseException)
                     {
@@ -5320,7 +5933,7 @@ namespace TechnitiumLibrary.Net.Dns
                         if (_eDnsClientSubnet is not null)
                             failureResponse.SetShadowEDnsClientSubnetOption(new EDnsClientSubnetOptionData(_eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.Address));
 
-                        _cache.CacheResponse(failureResponse);
+                        _cache!.CacheResponse(failureResponse);
                     }
                     else if (ex is SocketException ex4)
                     {
@@ -5335,7 +5948,7 @@ namespace TechnitiumLibrary.Net.Dns
                         if (_eDnsClientSubnet is not null)
                             failureResponse.SetShadowEDnsClientSubnetOption(new EDnsClientSubnetOptionData(_eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.Address));
 
-                        _cache.CacheResponse(failureResponse);
+                        _cache!.CacheResponse(failureResponse);
                     }
                     else if (ex is IOException ex5)
                     {
@@ -5357,7 +5970,7 @@ namespace TechnitiumLibrary.Net.Dns
                         if (_eDnsClientSubnet is not null)
                             failureResponse.SetShadowEDnsClientSubnetOption(new EDnsClientSubnetOptionData(_eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.Address));
 
-                        _cache.CacheResponse(failureResponse);
+                        _cache!.CacheResponse(failureResponse);
                     }
                     else
                     {
@@ -5368,7 +5981,7 @@ namespace TechnitiumLibrary.Net.Dns
                         if (_eDnsClientSubnet is not null)
                             failureResponse.SetShadowEDnsClientSubnetOption(new EDnsClientSubnetOptionData(_eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.PrefixLength, _eDnsClientSubnet.Address));
 
-                        _cache.CacheResponse(failureResponse);
+                        _cache!.CacheResponse(failureResponse);
                     }
 
                     throw;
@@ -5376,9 +5989,9 @@ namespace TechnitiumLibrary.Net.Dns
             });
         }
 
-        private static async Task<DnsDatagram> QueryCacheAsync(IDnsCache cache, DnsDatagram request)
+        private static async Task<DnsDatagram?> QueryCacheAsync(IDnsCache cache, DnsDatagram request)
         {
-            DnsDatagram cacheResponse = await cache.QueryAsync(request);
+            DnsDatagram? cacheResponse = await cache.QueryAsync(request);
             if (cacheResponse is not null)
             {
                 if ((cacheResponse.RCODE != DnsResponseCode.NoError) || (cacheResponse.Answer.Count > 0) || (cacheResponse.Authority.Count == 0) || cacheResponse.IsFirstAuthoritySOA())
@@ -5406,7 +6019,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             return await InternalResolveAsync(signedRequest, delegate (DnsDatagram signedResponse, CancellationToken cancellationToken1)
             {
-                if (!signedResponse.VerifySignedResponse(signedRequest, key, out DnsDatagram unsignedResponse, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out string errorMessage))
+                if (!signedResponse.VerifySignedResponse(signedRequest, key, out DnsDatagram? unsignedResponse, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out string? errorMessage))
                 {
                     if (requestFailed)
                         throw new DnsClientTsigRequestFailedException(rCode, error, "TSIG Request failed (Server RCODE=" + rCode.ToString() + ", Server TSIG Error=" + error.ToString() + ").");
@@ -5420,16 +6033,29 @@ namespace TechnitiumLibrary.Net.Dns
 
         public Task<DnsDatagram> TsigResolveAsync(DnsQuestionRecord question, TsigKey key, ushort fudge = 300, CancellationToken cancellationToken = default)
         {
-            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, _advancedForwardingClientSubnet ? null : EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+            List<EDnsOption> options = [];
+
+            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
+                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+
+            if (_nameServerIdentifier)
+                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+
+            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, options);
             if (_advancedForwardingClientSubnet)
+            {
+                if (_eDnsClientSubnet is null)
+                    throw new InvalidOperationException();
+
                 request.SetShadowEDnsClientSubnetOption(_eDnsClientSubnet, true);
+            }
 
             return TsigResolveAsync(request, key, fudge, cancellationToken);
         }
 
         public Task<DnsDatagram> TsigResolveAsync(string domain, DnsResourceRecordType type, TsigKey key, ushort fudge = 300, CancellationToken cancellationToken = default)
         {
-            if ((type == DnsResourceRecordType.PTR) && IPAddress.TryParse(domain, out IPAddress address))
+            if ((type == DnsResourceRecordType.PTR) && IPAddress.TryParse(domain, out IPAddress? address))
                 return TsigResolveAsync(new DnsQuestionRecord(address, DnsClass.IN), key, fudge, cancellationToken);
             else
                 return TsigResolveAsync(new DnsQuestionRecord(domain, type, DnsClass.IN), key, fudge, cancellationToken);
@@ -5443,16 +6069,29 @@ namespace TechnitiumLibrary.Net.Dns
             if (_dnssecValidation)
                 return InternalDnssecResolveAsync(question, cancellationToken);
 
-            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, _advancedForwardingClientSubnet ? null : EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+            List<EDnsOption> options = [];
+
+            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
+                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
+
+            if (_nameServerIdentifier)
+                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+
+            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, options);
             if (_advancedForwardingClientSubnet)
+            {
+                if (_eDnsClientSubnet is null)
+                    throw new InvalidOperationException();
+
                 request.SetShadowEDnsClientSubnetOption(_eDnsClientSubnet, true);
+            }
 
             return InternalNoDnssecResolveAsync(request, cancellationToken);
         }
 
         public Task<DnsDatagram> ResolveAsync(string domain, DnsResourceRecordType type, CancellationToken cancellationToken = default)
         {
-            if ((type == DnsResourceRecordType.PTR) && IPAddress.TryParse(domain, out IPAddress address))
+            if ((type == DnsResourceRecordType.PTR) && IPAddress.TryParse(domain, out IPAddress? address))
                 return ResolveAsync(new DnsQuestionRecord(address, DnsClass.IN), cancellationToken);
             else
                 return ResolveAsync(new DnsQuestionRecord(domain, type, DnsClass.IN), cancellationToken);
@@ -5485,7 +6124,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             DnsResourceRecord dsRR = new DnsResourceRecord(domain, DnsResourceRecordType.DS, DnsClass.IN, 0, dsRecord);
 
-            if (_trustAnchors.TryGetValue(domain, out IReadOnlyList<DnsResourceRecord> existingRecords))
+            if (_trustAnchors.TryGetValue(domain, out IReadOnlyList<DnsResourceRecord>? existingRecords))
                 _trustAnchors[domain] = [.. existingRecords, dsRR];
             else
                 _trustAnchors.Add(domain, [dsRR]);
@@ -5534,13 +6173,13 @@ namespace TechnitiumLibrary.Net.Dns
         public IReadOnlyList<NameServerAddress> Servers
         { get { return _servers; } }
 
-        public IDnsCache Cache
+        public IDnsCache? Cache
         {
             get { return _cache; }
             set { _cache = value; }
         }
 
-        public NetProxy Proxy
+        public NetProxy? Proxy
         {
             get { return _proxy; }
             set { _proxy = value; }
@@ -5564,13 +6203,30 @@ namespace TechnitiumLibrary.Net.Dns
             set { _randomizeName = value; }
         }
 
+        /// <summary>
+        /// Allows name servers that resolve to loopback, private, link-local, metadata, or other special-use addresses
+        /// to be queried when they are learned from glue or A/AAAA answers during recursive resolution. Defaults to false;
+        /// enable only when resolving private zones.
+        /// </summary>
+        public bool AllowPrivateNameServers
+        {
+            get { return _allowPrivateNameServers; }
+            set { _allowPrivateNameServers = value; }
+        }
+
         public bool DnssecValidation
         {
             get { return _dnssecValidation; }
             set { _dnssecValidation = value; }
         }
 
-        public NetworkAddress EDnsClientSubnet
+        public bool DnsNameServerIdentifier
+        {
+            get { return _nameServerIdentifier; }
+            set { _nameServerIdentifier = value; }
+        }
+
+        public NetworkAddress? EDnsClientSubnet
         {
             get { return _eDnsClientSubnet; }
             set { _eDnsClientSubnet = value; }
@@ -5582,7 +6238,7 @@ namespace TechnitiumLibrary.Net.Dns
             set { _advancedForwardingClientSubnet = value; }
         }
 
-        public string ConditionalForwardingZoneCut
+        public string? ConditionalForwardingZoneCut
         {
             get { return _conditionalForwardingZoneCut; }
             set
@@ -5630,15 +6286,15 @@ namespace TechnitiumLibrary.Net.Dns
             public readonly DnsQuestionRecord Question;
             public readonly string ZoneCut;
             public readonly bool DnssecValidationState;
-            public readonly IReadOnlyList<DnsResourceRecord> LastDSRecords;
+            public readonly IReadOnlyList<DnsResourceRecord>? LastDSRecords;
             public readonly IList<NameServerAddress> NameServers;
             public readonly int NameServerIndex;
             public readonly int ReferralLimit;
             public readonly int HopCount;
-            public readonly DnsDatagram LastResponse;
-            public readonly Exception LastException;
+            public readonly DnsDatagram? LastResponse;
+            public readonly Exception? LastException;
 
-            public ResolverData(DnsQuestionRecord question, string zoneCut, bool dnssecValidationState, IReadOnlyList<DnsResourceRecord> lastDSRecords, IList<NameServerAddress> nameServers, int nameServerIndex, int referralLimit, int hopCount, DnsDatagram lastResponse, Exception lastException)
+            public ResolverData(DnsQuestionRecord question, string zoneCut, bool dnssecValidationState, IReadOnlyList<DnsResourceRecord>? lastDSRecords, IList<NameServerAddress> nameServers, int nameServerIndex, int referralLimit, int hopCount, DnsDatagram? lastResponse, Exception? lastException)
             {
                 Question = question;
                 ZoneCut = zoneCut;
@@ -5731,6 +6387,13 @@ namespace TechnitiumLibrary.Net.Dns
 
             public int MaxNsec3Suspensions
             { get { return _maxNsec3Suspensions; } }
+
+            /// <summary>
+            /// Allows name servers at loopback, private, link-local, metadata, or other special-use addresses to be queried
+            /// during recursive resolution. Defaults to false; enable only when resolving private zones.
+            /// </summary>
+            public bool AllowPrivateNameServers
+            { get; set; }
 
             #endregion
         }

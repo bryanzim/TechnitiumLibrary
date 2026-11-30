@@ -76,11 +76,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
     {
         #region variables
 
-        volatile QuicConnection _quicConnection;
-        UdpTunnelProxy _udpTunnelProxy;
-
-        bool _pooled;
-        DateTime _lastQueried;
+        volatile QuicConnection? _quicConnection;
+        UdpTunnelProxy? _udpTunnelProxy;
 
         readonly SemaphoreSlim _connectionSemaphore = new SemaphoreSlim(1, 1);
 
@@ -88,7 +85,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public QuicClientConnection(NameServerAddress server, NetProxy proxy)
+        public QuicClientConnection(NameServerAddress server, NetProxy? proxy)
             : base(server, proxy)
         {
             if (server.Protocol != DnsTransportProtocol.Quic)
@@ -101,9 +98,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && !_pooled)
+            if (disposing && !Pooled)
             {
-                QuicConnection quicConnection = _quicConnection;
+                QuicConnection? quicConnection = _quicConnection;
                 if (quicConnection is not null)
                 {
                     quicConnection.CloseAsync(0).Sync();
@@ -118,9 +115,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override async ValueTask DisposeAsyncCore()
         {
-            if (!_pooled)
+            if (!Pooled)
             {
-                QuicConnection quicConnection = _quicConnection;
+                QuicConnection? quicConnection = _quicConnection;
                 if (quicConnection is not null)
                 {
                     await quicConnection.CloseAsync(0);
@@ -137,10 +134,10 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region private
 
-        private async Task<QuicConnection> GetConnectionAsync(int timeout, CancellationToken cancellationToken)
+        private async Task<QuicConnection?> GetConnectionAsync(int timeout, CancellationToken cancellationToken)
         {
             {
-                QuicConnection quicConnection = _quicConnection;
+                QuicConnection? quicConnection = _quicConnection;
                 if (quicConnection is not null)
                     return quicConnection;
             }
@@ -150,7 +147,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             try
             {
-                QuicConnection quicConnection = _quicConnection;
+                QuicConnection? quicConnection = _quicConnection;
                 if (quicConnection is not null)
                     return quicConnection;
 
@@ -161,7 +158,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (_server.IsIPEndPointStale)
                         await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
 
-                    remoteEP = _server.IPEndPoint;
+                    remoteEP = _server.IPEndPoint!;
                 }
                 else
                 {
@@ -193,14 +190,14 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     switch (remoteEP.AddressFamily)
                     {
                         case AddressFamily.InterNetwork:
-                            Tuple<IPEndPoint, byte[]> ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
+                            Tuple<IPEndPoint, byte[]?>? ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
                             if (ipv4SourceEP is not null)
                                 connectionOptions.LocalEndPoint = ipv4SourceEP.Item1;
 
                             break;
 
                         case AddressFamily.InterNetworkV6:
-                            Tuple<IPEndPoint, byte[]> ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
+                            Tuple<IPEndPoint, byte[]?>? ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
                             if (ipv6SourceEP is not null)
                                 connectionOptions.LocalEndPoint = ipv6SourceEP.Item1;
 
@@ -228,7 +225,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             await using (QuicStream quicStream = await quicConnection.OpenOutboundStreamAsync(QuicStreamType.Bidirectional, cancellationToken))
             {
                 //serialize and send request with FIN flag
-                using (MemoryStream mS = new MemoryStream(64))
+                using (MemoryStream mS = new MemoryStream(512))
                 {
                     mS.Position = 2;
                     request.WriteTo(mS);
@@ -245,31 +242,28 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     await quicStream.WriteAsync(mS.GetBuffer().AsMemory(0, (int)mS.Length), true, cancellationToken);
                 }
 
-                if ((request.Question.Count > 0) && (request.Question[0].Type == DnsResourceRecordType.AXFR))
+                if (request.IsZoneTransfer)
                 {
                     //read zone transfer response
-                    DnsDatagram firstResponse = null;
-                    DnsDatagram lastResponse = null;
+                    DnsDatagram? firstResponse = null;
+                    DnsDatagram? lastResponse = null;
                     MemoryStream sharedBuffer = new MemoryStream(4096);
-                    bool isFirstResponse = false;
+                    DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request);
 
                     while (true)
                     {
                         DnsDatagram response = await DnsDatagram.ReadFromTcpAsync(quicStream, sharedBuffer, cancellationToken);
 
+                        bool isFinal = tracker.Add(response); //throws when message/byte/empty/duration limits are exceeded
+
                         if (firstResponse is null)
-                        {
                             firstResponse = response;
-                            isFirstResponse = true;
-                        }
                         else
-                        {
-                            lastResponse.NextDatagram = response;
-                        }
+                            lastResponse!.NextDatagram = response;
 
                         lastResponse = response;
 
-                        if ((response.Answer.Count == 0) || ((response.Answer[response.Answer.Count - 1].Type == DnsResourceRecordType.SOA) && ((response.Answer.Count > 1) || !isFirstResponse)))
+                        if (isFinal)
                             break;
                     }
 
@@ -287,10 +281,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region public
 
-        public override async Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        public override Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
         {
-            _lastQueried = DateTime.UtcNow;
+            return TrackQueryAsync(delegate () { return QueryCoreAsync(request, timeout, retries, cancellationToken); });
+        }
 
+        private async Task<DnsDatagram> QueryCoreAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        {
             Stopwatch stopwatch = new Stopwatch();
 
             stopwatch.Start();
@@ -303,7 +300,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                 retry++;
 
-                Task<QuicConnection> quicConnectionTask = GetConnectionAsync(timeout, cancellationToken);
+                Task<QuicConnection?> quicConnectionTask = GetConnectionAsync(timeout, cancellationToken);
 
                 //wait for connection with timeout
                 using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource())
@@ -317,7 +314,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     timeoutCancellationTokenSource.Cancel(); //to stop delay task
                 }
 
-                QuicConnection quicConnection = await quicConnectionTask;
+                QuicConnection? quicConnection = await quicConnectionTask;
                 if (quicConnection is null)
                     continue; //semaphone wait timed out; retry
 
@@ -406,15 +403,6 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         #endregion
 
         #region properties
-
-        internal DateTime LastQueried
-        { get { return _lastQueried; } }
-
-        internal bool Pooled
-        {
-            get { return _pooled; }
-            set { _pooled = value; }
-        }
 
         #endregion
     }

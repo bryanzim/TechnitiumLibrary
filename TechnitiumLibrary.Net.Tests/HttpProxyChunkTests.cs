@@ -32,6 +32,56 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public async Task RequestsWithBothTransferEncodingAndContentLengthAreRejected()
+        {
+            using (HttpProxyServer proxy = new HttpProxyServer())
+            using (TcpClient client = new TcpClient(IPAddress.Loopback.ToString(), proxy.LocalEndPoint.Port))
+            using (NetworkStream stream = client.GetStream())
+            {
+                // RFC 9112 §6.3: reject before dialing an origin so TE+CL cannot smuggle a body.
+                string request = "POST http://127.0.0.1:9/x HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(request));
+
+                byte[] buffer = new byte[512];
+                int read = await stream.ReadAsync(buffer);
+                string response = Encoding.ASCII.GetString(buffer, 0, read);
+                Assert.Matches(@"^HTTP/1\.1 (400|500)\b", response);
+            }
+        }
+
+        [Fact]
+        public void ChunkedForwardingDropsContentLength()
+        {
+            WebHeaderCollection headers = new WebHeaderCollection();
+            headers.Add("Host", "example.com");
+            headers.Add("Content-Length", "5");
+            headers.Add("Transfer-Encoding", "chunked");
+            headers.Add("Proxy-Connection", "keep-alive");
+
+            HttpProxyServer.SanitizeForwardHeaders(headers);
+
+            string forwarded = Encoding.ASCII.GetString(headers.ToByteArray());
+            Assert.Contains("Transfer-Encoding: chunked", forwarded);
+            Assert.DoesNotContain("Content-Length", forwarded);
+            Assert.DoesNotContain("Proxy-Connection", forwarded);
+            Assert.Contains("Host: example.com", forwarded);
+        }
+
+        [Fact]
+        public void FixedLengthForwardingKeepsContentLength()
+        {
+            WebHeaderCollection headers = new WebHeaderCollection();
+            headers.Add("Content-Length", "5");
+            headers.Add("Proxy-Authorization", "Basic eA==");
+
+            HttpProxyServer.SanitizeForwardHeaders(headers);
+
+            string forwarded = Encoding.ASCII.GetString(headers.ToByteArray());
+            Assert.Contains("Content-Length: 5", forwarded);
+            Assert.DoesNotContain("Proxy-Authorization", forwarded);
+        }
+
         static async Task<string> ReadOriginRequestAsync(TcpListener origin)
         {
             using (TcpClient client = await origin.AcceptTcpClientAsync())

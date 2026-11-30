@@ -39,7 +39,7 @@ namespace TechnitiumLibrary.Net.Tor
         {
             while (true)
             {
-                string response = sR.ReadLine();
+                string response = TorController.ReadTorLine(sR, TorController.MaxControlLineLength);
                 if (response is null)
                     throw new TorControllerException("Control connection closed.");
 

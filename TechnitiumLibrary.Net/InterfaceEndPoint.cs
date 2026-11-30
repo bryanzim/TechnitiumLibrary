@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 
@@ -28,40 +29,62 @@ namespace TechnitiumLibrary.Net
     {
         #region variables
 
-        string _interfaceName;
+        string? _interfaceName;
 
         #endregion
 
         #region constructor
 
-        public InterfaceEndPoint(IPAddress address, int port, string interfaceName = null)
-            : base(address, port)
+        public InterfaceEndPoint(IPAddress address, int port, string? interfaceName = null)
+            : base(CloneAddress(address), port)
         {
             InterfaceName = interfaceName;
+        }
+
+        static IPAddress CloneAddress(IPAddress address)
+        {
+            if (address is null)
+                throw new ArgumentNullException(nameof(address));
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                return new IPAddress(address.GetAddressBytes(), address.ScopeId);
+
+            return new IPAddress(address.GetAddressBytes());
         }
 
         #endregion
 
         #region static
 
+        static bool IsNumeric(string value)
+        {
+            foreach (char c in value)
+            {
+                if ((c < '0') || (c > '9'))
+                    return false;
+            }
+
+            return value.Length > 0;
+        }
+
         public new static InterfaceEndPoint Parse(string value)
         {
-            if (TryParse(value, out InterfaceEndPoint intEP))
+            if (TryParse(value, out InterfaceEndPoint? intEP))
                 return intEP;
 
             throw new FormatException("Failed to parse interface end point: " + value);
         }
 
-        public static bool TryParse(string value, out InterfaceEndPoint intEP)
+        public static bool TryParse(string value, [NotNullWhen(true)] out InterfaceEndPoint? intEP)
         {
             //fe80::3a3a:12c9:15f4:3355
             //192.168.10.2%eth0:53
             //[fe80::3a3a:12c9:15f4:3355%eth1]:53
             //[fe80::3a3a:12c9:15f4:3355%11]:53
 
-            string interfaceString;
+            string? interfaceString;
             string ipString;
-            string portString;
+            string? portString;
 
             int i = value.LastIndexOf(':');
             if (i < 0)
@@ -107,7 +130,7 @@ namespace TechnitiumLibrary.Net
                 ipString = ipString.Substring(0, j);
             }
 
-            if (!IPAddress.TryParse(ipString, out IPAddress ipAddress))
+            if (!IPAddress.TryParse(ipString, out IPAddress? ipAddress))
             {
                 intEP = null;
                 return false;
@@ -124,6 +147,13 @@ namespace TechnitiumLibrary.Net
                 }
             }
 
+            if ((interfaceString is not null) && (ipAddress.AddressFamily == AddressFamily.InterNetworkV6) && IsNumeric(interfaceString) && !uint.TryParse(interfaceString, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            {
+                //scope id does not fit in an unsigned 32-bit value
+                intEP = null;
+                return false;
+            }
+
             intEP = new InterfaceEndPoint(ipAddress, port, interfaceString);
             return true;
         }
@@ -132,7 +162,7 @@ namespace TechnitiumLibrary.Net
 
         #region public
 
-        public override bool Equals([NotNullWhen(true)] object comparand)
+        public override bool Equals(object? comparand)
         {
             if (comparand is null)
                 return false;
@@ -182,7 +212,7 @@ namespace TechnitiumLibrary.Net
 
         #region properties
 
-        public string InterfaceName
+        public string? InterfaceName
         {
             get { return _interfaceName; }
             set
@@ -192,19 +222,23 @@ namespace TechnitiumLibrary.Net
                     _interfaceName = null;
 
                     if (Address.AddressFamily == AddressFamily.InterNetworkV6)
-                        Address.ScopeId = 0;
+                        Address = new IPAddress(Address.GetAddressBytes(), 0);
                 }
-                else if ((Address.AddressFamily == AddressFamily.InterNetworkV6) && int.TryParse(value, out int scopeId))
+                else if ((Address.AddressFamily == AddressFamily.InterNetworkV6) && IsNumeric(value))
                 {
+                    // digits only: must be a valid unsigned 32-bit scope id; never fall back to treating a numeric value as a name
+                    if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out uint scopeId))
+                        throw new ArgumentOutOfRangeException(nameof(value), "IPv6 scope id is out of range.");
+
                     _interfaceName = null;
-                    Address.ScopeId = scopeId;
+                    Address = new IPAddress(Address.GetAddressBytes(), scopeId);
                 }
                 else
                 {
                     _interfaceName = value;
 
                     if (Address.AddressFamily == AddressFamily.InterNetworkV6)
-                        Address.ScopeId = 0;
+                        Address = new IPAddress(Address.GetAddressBytes(), 0);
                 }
             }
         }

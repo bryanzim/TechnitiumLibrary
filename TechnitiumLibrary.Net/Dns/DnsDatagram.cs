@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
@@ -69,14 +70,14 @@ namespace TechnitiumLibrary.Net.Dns
 
         const int MAX_XFR_RESPONSE_SIZE = 16384; //since the compressed name pointer offset can only address 16384 bytes in datagram
 
-        DnsDatagramMetadata _metadata;
-        DnsDatagramEdns _edns;
-        List<EDnsExtendedDnsErrorOptionData> _dnsClientExtendedErrors;
+        DnsDatagramMetadata? _metadata;
+        DnsDatagramEdns? _edns;
+        List<EDnsExtendedDnsErrorOptionData>? _dnsClientExtendedErrors;
         bool _shadowHideECSOption;
-        EDnsClientSubnetOptionData _shadowECSOption;
+        EDnsClientSubnetOptionData? _shadowECSOption;
 
         int _size = -1;
-        byte[] _parsedDatagramUnsigned;
+        byte[]? _parsedDatagramUnsigned;
 
         ushort _ID;
 
@@ -96,18 +97,20 @@ namespace TechnitiumLibrary.Net.Dns
         IReadOnlyList<DnsResourceRecord> _authority;
         IReadOnlyList<DnsResourceRecord> _additional;
 
-        Exception _parsingException;
+        Exception? _parsingException;
 
-        DnsDatagram _nextDatagram; //used for TCP XFR multiple messages
+        DnsDatagram? _nextDatagram; //used for TCP XFR multiple messages
 
         #endregion
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private DnsDatagram()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
-        public DnsDatagram(ushort ID, bool isResponse, DnsOpcode OPCODE, bool authoritativeAnswer, bool truncation, bool recursionDesired, bool recursionAvailable, bool authenticData, bool checkingDisabled, DnsResponseCode RCODE, IReadOnlyList<DnsQuestionRecord> question, IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null, ushort udpPayloadSize = ushort.MinValue, EDnsHeaderFlags ednsFlags = EDnsHeaderFlags.None, IReadOnlyList<EDnsOption> options = null)
+        public DnsDatagram(ushort ID, bool isResponse, DnsOpcode OPCODE, bool authoritativeAnswer, bool truncation, bool recursionDesired, bool recursionAvailable, bool authenticData, bool checkingDisabled, DnsResponseCode RCODE, IReadOnlyList<DnsQuestionRecord>? question, IReadOnlyList<DnsResourceRecord>? answer = null, IReadOnlyList<DnsResourceRecord>? authority = null, IReadOnlyList<DnsResourceRecord>? additional = null, ushort udpPayloadSize = ushort.MinValue, EDnsHeaderFlags ednsFlags = EDnsHeaderFlags.None, IReadOnlyList<EDnsOption>? options = null)
         {
             _ID = ID;
 
@@ -136,19 +139,10 @@ namespace TechnitiumLibrary.Net.Dns
 
             _RCODE = RCODE;
 
-            _question = question;
-            _answer = answer;
-            _authority = authority;
-            _additional = additional;
-
-            if (_question is null)
-                _question = [];
-
-            if (_answer is null)
-                _answer = [];
-
-            if (_authority is null)
-                _authority = [];
+            _question = question ?? [];
+            _answer = answer ?? [];
+            _authority = authority ?? [];
+            _additional = additional!;
 
             if (_additional is null)
             {
@@ -202,6 +196,25 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region static
 
+        // smallest wire size of a question (root name + type + class) and of a resource record (root name + type + class + ttl + rdlength)
+        const int MIN_QUESTION_RECORD_SIZE = 5;
+        const int MIN_RESOURCE_RECORD_SIZE = 11;
+
+        static void RejectImplausibleRecordCount(Stream s, int count, int minRecordSize, string section, Action readRecord)
+        {
+            //header counts are attacker controlled; never size an array from them unless the remaining bytes could hold that many records
+            long remaining = s.Length - s.Position;
+
+            if ((remaining >= 0) && (((long)count * minRecordSize) <= remaining))
+                return;
+
+            //the records cannot all fit so parsing must fail; read them one at a time so the specific malformed/truncated record error surfaces without allocating for the declared count
+            for (int i = 0; i < count; i++)
+                readRecord();
+
+            throw new DnsClientException("DNS datagram header declares more " + section + " records than the message can contain.");
+        }
+
         public static DnsDatagram ReadFrom(Stream s)
         {
             if (s.Position > 0)
@@ -244,6 +257,8 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, QDCOUNT, MIN_QUESTION_RECORD_SIZE, "question", () => new DnsQuestionRecord(s));
+
                     DnsQuestionRecord[] question = new DnsQuestionRecord[QDCOUNT];
 
                     for (int i = 0; i < question.Length; i++)
@@ -252,16 +267,21 @@ namespace TechnitiumLibrary.Net.Dns
                     datagram._question = question;
                 }
 
+                //RFC 2136 empty class ANY/NONE RDATA is valid only on UPDATE requests (QR=0).
+                bool allowEmptyUpdateRData = (!datagram.IsResponse) && (datagram._OPCODE == DnsOpcode.Update);
+
                 if (ANCOUNT == 0)
                 {
                     datagram._answer = [];
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, ANCOUNT, MIN_RESOURCE_RECORD_SIZE, "answer", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] answer = new DnsResourceRecord[ANCOUNT];
 
                     for (int i = 0; i < answer.Length; i++)
-                        answer[i] = new DnsResourceRecord(s);
+                        answer[i] = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                     datagram._answer = answer;
                 }
@@ -272,10 +292,12 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, NSCOUNT, MIN_RESOURCE_RECORD_SIZE, "authority", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] authority = new DnsResourceRecord[NSCOUNT];
 
                     for (int i = 0; i < authority.Length; i++)
-                        authority[i] = new DnsResourceRecord(s);
+                        authority[i] = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                     datagram._authority = authority;
                 }
@@ -286,11 +308,13 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, ARCOUNT, MIN_RESOURCE_RECORD_SIZE, "additional", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] additional = new DnsResourceRecord[ARCOUNT];
 
                     for (int i = 0; i < additional.Length; i++)
                     {
-                        DnsResourceRecord additionalRecord = new DnsResourceRecord(s);
+                        DnsResourceRecord additionalRecord = new DnsResourceRecord(s, allowEmptyUpdateRData);
 
                         if ((additionalRecord.Type == DnsResourceRecordType.TSIG) && (i < additional.Length - 1))
                             datagram._parsingException = new DnsClientException("Misplaced or duplicate TSIG record was found.");
@@ -326,14 +350,32 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 //get unsigned datagram for TSIG verification
                 DnsResourceRecord tsigRecord = datagram._additional[datagram._additional.Count - 1];
-                byte[] buffer = new byte[tsigRecord.DatagramOffset];
+                if (tsigRecord.RDATA is DnsTSIGRecordData tsig)
+                {
+                    byte[] buffer = new byte[tsigRecord.DatagramOffset];
+
+                    s.Position = 0;
+                    s.ReadExactly(buffer, 0, buffer.Length);
+                    s.Position = datagram._size;
+
+                    BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(10, 2), Convert.ToUInt16(ARCOUNT - 1)); //originalARCOUNT
+                    BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(0, 2), tsig.OriginalID); //originalID
+
+                    datagram._parsedDatagramUnsigned = buffer;
+                }
+                else if (datagram._parsingException is null)
+                {
+                    datagram._parsingException = new DnsClientException("TSIG record RDATA is missing or invalid.");
+                }
+            }
+            else if ((datagram._QR == 1) && (datagram._size > 0))
+            {
+                //RFC 8945: multi-message TSIG MACs digest unsigned intermediate responses as received on the wire.
+                byte[] buffer = new byte[datagram._size];
 
                 s.Position = 0;
                 s.ReadExactly(buffer, 0, buffer.Length);
                 s.Position = datagram._size;
-
-                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(10, 2), Convert.ToUInt16(ARCOUNT - 1)); //originalARCOUNT
-                BinaryPrimitives.WriteUInt16BigEndian(buffer.AsSpan(0, 2), (tsigRecord.RDATA as DnsTSIGRecordData).OriginalID); //originalID
 
                 datagram._parsedDatagramUnsigned = buffer;
             }
@@ -400,6 +442,7 @@ namespace TechnitiumLibrary.Net.Dns
         internal static ulong ReadUInt48NetworkOrder(Stream s)
         {
             Span<byte> b = stackalloc byte[8];
+            b.Clear();
             s.ReadExactly(b.Slice(2, 6));
             return BinaryPrimitives.ReadUInt64BigEndian(b);
         }
@@ -422,7 +465,7 @@ namespace TechnitiumLibrary.Net.Dns
             return t;
         }
 
-        public static void SerializeDomainName(ReadOnlySpan<char> domain, Stream s, List<DnsDomainOffset> domainEntries = null, bool isEmailAddress = false)
+        public static void SerializeDomainName(ReadOnlySpan<char> domain, Stream s, List<DnsDomainOffset>? domainEntries = null, bool isEmailAddress = false)
         {
             Span<byte> labelBytes = stackalloc byte[63];
             int labelBytesLength;
@@ -551,6 +594,9 @@ namespace TechnitiumLibrary.Net.Dns
                 Span<byte> label = buffer.Slice(0, labelLength);
                 s.ReadExactly(label);
 
+                if (!isEmailAddress && label.Contains((byte)'.'))
+                    throw new DnsClientException("Error while reading domain name: label cannot contain a '.' character.");
+
                 if (!Encoding.Latin1.TryGetChars(label, domain.Slice(domainPosition), out _))
                     throw new DnsClientException("Error while reading domain name: domain name length cannot exceed 255 bytes.");
 
@@ -592,7 +638,7 @@ namespace TechnitiumLibrary.Net.Dns
             //full Unicode case folding and would corrupt those bytes, so domain names use this instead wherever
             //the result feeds into a signed hash or a canonical-order comparison.
 
-            char[] buffer = null;
+            char[]? buffer = null;
 
             for (int i = 0; i < domain.Length; i++)
             {
@@ -724,26 +770,17 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region internal
 
-        internal DnsDatagram CloneHeadersAndQuestions()
+        internal DnsDatagram CloneQuestions()
         {
             DnsQuestionRecord[] clonedQuestion = new DnsQuestionRecord[_question.Count];
 
             for (int i = 0; i < _question.Count; i++)
                 clonedQuestion[i] = _question[i].Clone();
 
-            DnsDatagram datagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, _RCODE, clonedQuestion, _answer, _authority, _additional);
-
-            datagram._metadata = _metadata;
-            datagram._edns = _edns;
-            datagram._dnsClientExtendedErrors = _dnsClientExtendedErrors;
-            datagram._shadowHideECSOption = _shadowHideECSOption;
-            datagram._shadowECSOption = _shadowECSOption;
-            datagram.Tag = Tag;
-
-            return datagram;
+            return CloneInternal(question: clonedQuestion);
         }
 
-        internal DnsDatagram CloneInternal(DnsResponseCode? rcode = null, IReadOnlyList<DnsQuestionRecord> question = null, IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null)
+        internal DnsDatagram CloneInternal(DnsResponseCode? rcode = null, IReadOnlyList<DnsQuestionRecord> question = null, IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null, bool? authenticData = null)
         {
             if (rcode is null)
                 rcode = _RCODE;
@@ -760,7 +797,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (additional is null)
                 additional = _additional;
 
-            DnsDatagram datagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, rcode.Value, question, answer, authority, additional);
+            bool ad = authenticData ?? (_AD == 1);
+            DnsDatagram datagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, ad, _CD == 1, rcode.Value, question, answer, authority, additional);
 
             datagram._metadata = _metadata;
 
@@ -786,6 +824,14 @@ namespace TechnitiumLibrary.Net.Dns
             datagram.Tag = Tag;
 
             return datagram;
+        }
+
+        internal DnsDatagram WithAuthenticData(bool authenticData)
+        {
+            if (authenticData == (_AD == 1))
+                return this;
+
+            return CloneInternal(authenticData: authenticData);
         }
 
         internal void AddDnsClientExtendedError(EDnsExtendedDnsErrorCode errorCode, string extraText = null)
@@ -843,7 +889,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region public
 
-        public DnsDatagram Clone(IReadOnlyList<DnsResourceRecord> answer = null, IReadOnlyList<DnsResourceRecord> authority = null, IReadOnlyList<DnsResourceRecord> additional = null)
+        public DnsDatagram Clone(IReadOnlyList<DnsResourceRecord>? answer = null, IReadOnlyList<DnsResourceRecord>? authority = null, IReadOnlyList<DnsResourceRecord>? additional = null)
         {
             return CloneInternal(answer: answer, authority: authority, additional: additional);
         }
@@ -857,21 +903,21 @@ namespace TechnitiumLibrary.Net.Dns
             return datagram;
         }
 
-        public DnsDatagram CloneWithEDnsOptions(IReadOnlyList<EDnsOption> options)
+        public DnsDatagram CloneWithEDns(IReadOnlyList<EDnsOption> options)
         {
             if (_edns is null)
                 throw new InvalidOperationException();
 
-            return CloneWithEDnsOptions(_edns.UdpPayloadSize, _edns.ExtendedRCODE, _edns.Version, _edns.Flags, options);
+            return CloneWithEDns(_edns.UdpPayloadSize, _edns.ExtendedRCODE, _edns.Version, _edns.Flags, options);
         }
 
-        public DnsDatagram CloneWithEDnsOptions(ushort udpPayloadSize, DnsResponseCode extendedRCODE, byte version, EDnsHeaderFlags flags, IReadOnlyList<EDnsOption> options)
+        public DnsDatagram CloneWithEDns(ushort udpPayloadSize, DnsResponseCode extendedRCODE, byte version, EDnsHeaderFlags flags, IReadOnlyList<EDnsOption> options)
         {
             DnsResourceRecord newOptRecord = DnsDatagramEdns.GetOPTFor(udpPayloadSize, extendedRCODE, version, flags, options);
 
             IReadOnlyList<DnsResourceRecord> newAdditional;
 
-            if ((_additional.Count == 1) && (_additional[0].Type == DnsResourceRecordType.OPT))
+            if ((_additional.Count == 0) || ((_additional.Count == 1) && (_additional[0].Type == DnsResourceRecordType.OPT)))
             {
                 newAdditional = [newOptRecord];
             }
@@ -925,41 +971,69 @@ namespace TechnitiumLibrary.Net.Dns
             return CloneInternal(additional: newAdditional);
         }
 
-        public DnsDatagram CloneWithoutEDnsClientSubnet()
+        public DnsDatagram CloneWithoutEDnsOption(EDnsOptionCode code)
         {
             if ((_edns is null) || (_edns.Options.Count == 0))
                 return this;
 
-            List<DnsResourceRecord> newAdditional = new List<DnsResourceRecord>(_additional.Count);
-
-            foreach (DnsResourceRecord record in _additional)
-            {
-                if (record.Type != DnsResourceRecordType.OPT)
-                    newAdditional.Add(record);
-            }
-
             IReadOnlyList<EDnsOption> options;
 
-            if ((_edns.Options.Count == 1) && (_edns.Options[0].Code == EDnsOptionCode.EDNS_CLIENT_SUBNET))
+            if ((_edns.Options.Count == 1) && (_edns.Options[0].Code == code))
             {
-                options = Array.Empty<EDnsOption>();
+                options = [];
             }
             else
             {
+                bool found = false;
+
+                foreach (EDnsOption option in _edns.Options)
+                {
+                    if (option.Code == code)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+
+                if (!found)
+                    return this;
+
                 List<EDnsOption> newOptions = new List<EDnsOption>(_edns.Options.Count);
 
                 foreach (EDnsOption option in _edns.Options)
                 {
-                    if (option.Code != EDnsOptionCode.EDNS_CLIENT_SUBNET)
-                        newOptions.Add(option);
+                    if (option.Code == code)
+                        continue;
+
+                    newOptions.Add(option);
                 }
 
                 options = newOptions;
             }
 
-            newAdditional.Add(DnsDatagramEdns.GetOPTFor(_edns.UdpPayloadSize, _edns.ExtendedRCODE, _edns.Version, _edns.Flags, options));
+            return CloneWithEDns(options);
+        }
 
-            return CloneInternal(additional: newAdditional);
+        public DnsDatagram CloneWithEDnsPadding(int fromInclusive = 64, int toExclusive = 448)
+        {
+            if (_edns is null)
+                throw new InvalidOperationException();
+
+            foreach (EDnsOption option in _edns.Options)
+            {
+                if (option.Code == EDnsOptionCode.PADDING)
+                    return this; //padding already exist
+            }
+
+            //padded DNS messages MUST NOT exceed the number of octets specified in the UDP Payload Size field
+            int bytesAvailable = _edns.UdpPayloadSize - (GetUncompressedSize() + 2 + 2); //padding code(2) + length(2) added to be considered as used
+            if (bytesAvailable < fromInclusive)
+                return this; //no space for padding
+
+            if (toExclusive > bytesAvailable)
+                toExclusive = bytesAvailable;
+
+            return CloneWithEDns([.. _edns.Options, new EDnsOption(EDnsOptionCode.PADDING, new EDnsUnknownOptionData(new byte[RandomNumberGenerator.GetInt32(fromInclusive, toExclusive)]))]);
         }
 
         public DnsDatagram CloneWithoutGlueRecords()
@@ -967,7 +1041,7 @@ namespace TechnitiumLibrary.Net.Dns
             if (_additional.Count == 0)
                 return this;
 
-            IReadOnlyList<DnsResourceRecord> newAdditional = null;
+            IReadOnlyList<DnsResourceRecord>? newAdditional = null;
 
             for (int i = _additional.Count - 1; i > -1; i--)
             {
@@ -992,7 +1066,7 @@ namespace TechnitiumLibrary.Net.Dns
             return finalDatagram;
         }
 
-        public EDnsClientSubnetOptionData GetEDnsClientSubnetOption(bool noShadow = false)
+        public EDnsClientSubnetOptionData? GetEDnsClientSubnetOption(bool noShadow = false)
         {
             if (!noShadow)
             {
@@ -1026,6 +1100,20 @@ namespace TechnitiumLibrary.Net.Dns
         public void ShadowHideEDnsClientSubnetOption()
         {
             _shadowHideECSOption = true;
+        }
+
+        public bool HasEDnsOption(EDnsOptionCode code)
+        {
+            if (_edns is null)
+                return false;
+
+            foreach (var option in _edns.Options)
+            {
+                if (option.Code == code)
+                    return true;
+            }
+
+            return false;
         }
 
         public bool IsBlockedResponse()
@@ -1086,7 +1174,7 @@ namespace TechnitiumLibrary.Net.Dns
             return (_RCODE == DnsResponseCode.NoError) && (_answer.Count == 0) && (FindFirstAuthorityType() == DnsResourceRecordType.NS);
         }
 
-        public void SetMetadata(NameServerAddress server, double rtt = 0.0)
+        public void SetMetadata(NameServerAddress? server, double rtt = 0.0)
         {
             if (_metadata is not null)
                 throw new InvalidOperationException("Cannot overwrite existing Metadata.");
@@ -1132,13 +1220,13 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public DnsResourceRecord GetLastAnswerRecord()
+        public DnsResourceRecord? GetLastAnswerRecord()
         {
             if (_question.Count == 0)
                 return null;
 
             DnsQuestionRecord question = _question[0];
-            DnsResourceRecord lastAnswer = null;
+            DnsResourceRecord? lastAnswer = null;
             string name = question.Name;
 
             foreach (DnsResourceRecord record in _answer)
@@ -1153,7 +1241,7 @@ namespace TechnitiumLibrary.Net.Dns
                 else if (record.Type == DnsResourceRecordType.CNAME)
                 {
                     lastAnswer = record;
-                    name = (record.RDATA as DnsCNAMERecordData).Domain;
+                    name = (record.RDATA as DnsCNAMERecordData)!.Domain;
                 }
             }
 
@@ -1162,32 +1250,32 @@ namespace TechnitiumLibrary.Net.Dns
 
         public bool IsFirstAuthoritySOA()
         {
-            DnsResourceRecord firstAuthority = FindFirstAuthorityRecord();
+            DnsResourceRecord? firstAuthority = FindFirstAuthorityRecord();
             return (firstAuthority is not null) && (firstAuthority.Type == DnsResourceRecordType.SOA);
         }
 
         public bool IsFirstAuthoritySOAOrFWD()
         {
-            DnsResourceRecord firstAuthority = FindFirstAuthorityRecord();
+            DnsResourceRecord? firstAuthority = FindFirstAuthorityRecord();
             return (firstAuthority is not null) && ((firstAuthority.Type == DnsResourceRecordType.SOA) || (firstAuthority.Type == DnsResourceRecordType.FWD));
         }
 
         public bool IsFirstAuthoritySOAOrFWDOrAPP()
         {
-            DnsResourceRecord firstAuthority = FindFirstAuthorityRecord();
+            DnsResourceRecord? firstAuthority = FindFirstAuthorityRecord();
             return (firstAuthority is not null) && ((firstAuthority.Type == DnsResourceRecordType.SOA) || (firstAuthority.Type == DnsResourceRecordType.FWD) || (firstAuthority.Type == DnsResourceRecordType.APP));
         }
 
         public DnsResourceRecordType FindFirstAuthorityType()
         {
-            DnsResourceRecord firstAuthority = FindFirstAuthorityRecord();
+            DnsResourceRecord? firstAuthority = FindFirstAuthorityRecord();
             if (firstAuthority is null)
                 return DnsResourceRecordType.Unknown;
 
             return firstAuthority.Type;
         }
 
-        public DnsResourceRecord FindFirstAuthorityRecord()
+        public DnsResourceRecord? FindFirstAuthorityRecord()
         {
             foreach (DnsResourceRecord record in _authority)
             {
@@ -1205,6 +1293,28 @@ namespace TechnitiumLibrary.Net.Dns
                 return _authority[0];
 
             return null;
+        }
+
+        internal int WireSize
+        { get { return _size >= 0 ? _size : GetUncompressedSize(); } }
+
+        public int GetUncompressedSize()
+        {
+            int uncompressedSize = 12;
+
+            foreach (DnsQuestionRecord question in _question)
+                uncompressedSize += question.UncompressedLength;
+
+            foreach (DnsResourceRecord record in _answer)
+                uncompressedSize += record.UncompressedLength;
+
+            foreach (DnsResourceRecord record in _authority)
+                uncompressedSize += record.UncompressedLength;
+
+            foreach (DnsResourceRecord record in _additional)
+                uncompressedSize += record.UncompressedLength;
+
+            return uncompressedSize;
         }
 
         public void WriteTo(Stream s)
@@ -1245,7 +1355,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public async Task WriteToTcpAsync(Stream s, MemoryStream sharedBuffer, CancellationToken cancellationToken = default)
         {
-            DnsDatagram current = this;
+            DnsDatagram? current = this;
             long datagramLength;
 
             do
@@ -1258,7 +1368,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (datagramLength > ushort.MaxValue)
                 {
                     //truncate and write
-                    IReadOnlyList<DnsResourceRecord> additional = null;
+                    IReadOnlyList<DnsResourceRecord>? additional = null;
 
                     if (_edns is not null)
                         additional = [DnsDatagramEdns.GetOPTFor(_edns.UdpPayloadSize, _edns.ExtendedRCODE, _edns.Version, _edns.Flags, _edns.Options)];
@@ -1371,8 +1481,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (_answer.Count == 0)
                 return this;
 
-            DnsDatagram first = null;
-            DnsDatagram last = null;
+            DnsDatagram? first = null;
+            DnsDatagram? last = null;
             int iQD = 0;
             int iAN = 0;
             int iNS = 0;
@@ -1396,10 +1506,10 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 int datagramSize = 12; //init with header size
 
-                IReadOnlyList<DnsQuestionRecord> question = null;
-                IReadOnlyList<DnsResourceRecord> answer = null;
-                IReadOnlyList<DnsResourceRecord> authority = null;
-                IReadOnlyList<DnsResourceRecord> additional = null;
+                IReadOnlyList<DnsQuestionRecord>? question = null;
+                IReadOnlyList<DnsResourceRecord>? answer = null;
+                IReadOnlyList<DnsResourceRecord>? authority = null;
+                IReadOnlyList<DnsResourceRecord>? additional = null;
 
                 if (iQD < _question.Count)
                 {
@@ -1470,13 +1580,126 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
-                    last._nextDatagram = datagram;
+                    last!._nextDatagram = datagram;
                     last = datagram;
                 }
             }
             while ((iAN < _answer.Count) || (iNS < _authority.Count) || (iAR < _additional.Count));
 
             return first;
+        }
+
+        // Stateless helper that re-walks the message chain on every call (O(n^2) over a transfer) and
+        // enforces no limits. Client connections use DnsZoneTransferTracker, which is incremental and capped.
+        public static bool IsFinalZoneTransferMessage(DnsDatagram request, DnsDatagram firstResponse, DnsDatagram lastResponse, bool isFirstResponse)
+        {
+            if ((request is null) || (firstResponse is null) || (lastResponse is null) || !request.IsZoneTransfer)
+                return true;
+
+            DnsDatagram effectiveLast = lastResponse;
+            bool effectiveIsFirst = isFirstResponse;
+
+            // An empty answer does not end AXFR or IXFR. Skip trailing empty messages and
+            // inspect the previous message that carries records (RFC 5936 / RFC 1995).
+            if (effectiveLast.Answer.Count == 0)
+            {
+                if (!TryFindPreviousNonEmptyZoneTransferMessage(firstResponse, effectiveLast, out effectiveLast, out effectiveIsFirst))
+                    return false;
+            }
+
+            // A single SOA is "not modified" only when it is the entire first message.
+            // An intermediate IXFR message that contains one old SOA must not end the transfer.
+            if (
+                    effectiveIsFirst && ReferenceEquals(firstResponse, effectiveLast) &&
+                    (request.Question[0].Type == DnsResourceRecordType.IXFR) && (effectiveLast.Answer.Count == 1) && (effectiveLast.Answer[0].RDATA is DnsSOARecordData serverSoa) &&
+                    (request.Authority.Count > 0) && (request.Authority[0].RDATA is DnsSOARecordData clientSoa) &&
+                    (!clientSoa.IsZoneUpdateAvailable(serverSoa))
+                )
+            {
+                return true; //IXFR not modified
+            }
+
+            if (effectiveLast.Answer[effectiveLast.Answer.Count - 1].Type != DnsResourceRecordType.SOA)
+                return false;
+
+            if (effectiveLast.Answer[effectiveLast.Answer.Count - 1].RDATA is not DnsSOARecordData lastSoa)
+                return false;
+
+            if ((firstResponse.Answer.Count == 0) || (firstResponse.Answer[0].RDATA is not DnsSOARecordData firstSoa))
+                return false;
+
+            // The closing SOA serial must match the opening SOA. Difference SOAs use an older serial.
+            if (lastSoa.Serial != firstSoa.Serial)
+                return false;
+
+            uint openingSerial = firstSoa.Serial;
+            int openingSerialSoaCount = 0;
+            int otherSerialSoaCount = 0;
+            HashSet<DnsDatagram> seen = new HashSet<DnsDatagram>(ReferenceEqualityComparer.Instance);
+
+            for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
+            {
+                if (!seen.Add(current))
+                    break; //cycle; the records already visited are the whole chain
+
+                foreach (DnsResourceRecord answer in current.Answer)
+                {
+                    if (answer.RDATA is not DnsSOARecordData soa)
+                        continue;
+
+                    if (soa.Serial == openingSerial)
+                        openingSerialSoaCount++;
+                    else
+                        otherSerialSoaCount++;
+                }
+            }
+
+            if (request.Question[0].Type == DnsResourceRecordType.AXFR)
+                return openingSerialSoaCount >= 2;
+
+            // IXFR incremental form closes on the third copy of the current serial.
+            // AXFR-style IXFR has only that serial and closes on the second copy.
+            if (otherSerialSoaCount == 0)
+                return openingSerialSoaCount >= 2;
+
+            return openingSerialSoaCount >= 3;
+        }
+
+        private static bool TryFindPreviousNonEmptyZoneTransferMessage(DnsDatagram firstResponse, DnsDatagram lastResponse, out DnsDatagram previous, out bool previousIsFirst)
+        {
+            previous = null;
+            previousIsFirst = false;
+
+            if (ReferenceEquals(firstResponse, lastResponse))
+                return false;
+
+            HashSet<DnsDatagram> seen = new HashSet<DnsDatagram>(ReferenceEqualityComparer.Instance);
+            DnsDatagram candidate = null;
+            bool candidateIsFirst = false;
+
+            for (DnsDatagram current = firstResponse; current is not null; current = current._nextDatagram)
+            {
+                if (!seen.Add(current))
+                    return false; //cycle before lastResponse
+
+                if (ReferenceEquals(current, lastResponse))
+                {
+                    if (candidate is null)
+                        return false;
+
+                    previous = candidate;
+                    previousIsFirst = candidateIsFirst;
+                    return true;
+                }
+
+                if (current.Answer.Count > 0)
+                {
+                    candidate = current;
+                    candidateIsFirst = ReferenceEquals(current, firstResponse);
+                }
+            }
+
+            return false;
         }
 
         public DnsDatagram Join()
@@ -1496,7 +1719,7 @@ namespace TechnitiumLibrary.Net.Dns
             List<DnsResourceRecord> answer = new List<DnsResourceRecord>(_answer.Count * 2);
             List<DnsResourceRecord> authority = new List<DnsResourceRecord>(_authority.Count * 2);
             List<DnsResourceRecord> additional = new List<DnsResourceRecord>(_additional.Count * 2);
-            DnsDatagram current = this;
+            DnsDatagram? current = this;
             int size = 0;
 
             ushort udpPayloadSize = 0;
@@ -1532,7 +1755,10 @@ namespace TechnitiumLibrary.Net.Dns
 
             DnsDatagram joinedDatagram = new DnsDatagram(_ID, _QR == 1, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, _RCODE, _question, answer, authority, additional, udpPayloadSize, ednsFlags, options);
             joinedDatagram._size = size;
-            joinedDatagram.SetMetadata(_metadata.NameServer, _metadata.RoundTripTime);
+
+            if (_metadata is not null)
+                joinedDatagram.SetMetadata(_metadata.NameServer, _metadata.RoundTripTime);
+
             joinedDatagram.Tag = Tag;
 
             return joinedDatagram;
@@ -1581,7 +1807,29 @@ namespace TechnitiumLibrary.Net.Dns
             return signedDatagram;
         }
 
-        public bool VerifySignedRequest(IReadOnlyDictionary<string, TsigKey> keys, out DnsDatagram unsignedRequest, out DnsDatagram errorResponse)
+        /// <summary>
+        /// Verifies a signed request and reports the name of the configured key that authenticated it.
+        /// </summary>
+        /// <param name="keys">The configured keys, indexed by lower case key name.</param>
+        /// <param name="unsignedRequest">The request with the TSIG record removed when verification succeeds; otherwise <c>null</c>.</param>
+        /// <param name="errorResponse">The error response to send when verification fails; otherwise <c>null</c>.</param>
+        /// <param name="verifiedKeyName">The name of the configured key whose MAC was verified when this method returns <c>true</c>; otherwise <c>null</c>. Use this value, not <see cref="TsigKeyName"/>, for authorization decisions.</param>
+        /// <returns><c>true</c> when the request was authenticated by a configured key.</returns>
+        public bool VerifySignedRequest(IReadOnlyDictionary<string, TsigKey> keys, [NotNullWhen(true)] out DnsDatagram? unsignedRequest, [NotNullWhen(false)] out DnsDatagram? errorResponse, [NotNullWhen(true)] out string? verifiedKeyName)
+        {
+            if (!VerifySignedRequest(keys, out unsignedRequest, out errorResponse))
+            {
+                verifiedKeyName = null;
+                return false;
+            }
+
+            //verification succeeded so the TSIG record name resolves to the configured key that was used to verify the MAC
+            DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
+            verifiedKeyName = keys[ToLowerInvariantAscii(tsigRecord.Name)].KeyName;
+            return true;
+        }
+
+        public bool VerifySignedRequest(IReadOnlyDictionary<string, TsigKey> keys, [NotNullWhen(true)] out DnsDatagram? unsignedRequest, [NotNullWhen(false)] out DnsDatagram? errorResponse)
         {
             if (IsResponse)
                 throw new InvalidOperationException("Cannot verify this datagram: datagram must be a request.");
@@ -1590,7 +1838,7 @@ namespace TechnitiumLibrary.Net.Dns
                 throw new InvalidOperationException("Cannot verify this datagram: datagram is not signed.");
 
             DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
-            DnsTSIGRecordData tsig = tsigRecord.RDATA as DnsTSIGRecordData;
+            DnsTSIGRecordData tsig = (tsigRecord.RDATA as DnsTSIGRecordData)!;
 
             //verify
             ushort expectedMacSize = GetTsigMacSize(tsig.AlgorithmName);
@@ -1601,9 +1849,10 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(tsig.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADKEY, Array.Empty<byte>());
+                ulong serverTime = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(tsig.AlgorithmName, serverTime, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADKEY, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(tsigRecord.Name, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question, null, null, new DnsResourceRecord[] { errorTsigRecord });
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
                 return false;
             }
@@ -1614,7 +1863,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.FormatError, _question);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.FormatError, null);
 
                 return false;
             }
@@ -1627,9 +1876,10 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //unsigned error response
-                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(key.AlgorithmName, tsig.TimeSigned, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADSIG, Array.Empty<byte>());
+                ulong serverTime = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+                DnsTSIGRecordData errorTsig = new DnsTSIGRecordData(key.AlgorithmName, serverTime, tsig.Fudge, Array.Empty<byte>(), tsig.OriginalID, DnsTsigError.BADSIG, Array.Empty<byte>());
                 DnsResourceRecord errorTsigRecord = new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, errorTsig);
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question, null, null, new DnsResourceRecord[] { errorTsigRecord });
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, errorTsigRecord);
 
                 return false;
             }
@@ -1642,8 +1892,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //signed error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question);
-                errorResponse = errorResponse.SignResponse(this, keys, DnsTsigError.BADTIME);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, null).SignResponse(this, keys, DnsTsigError.BADTIME);
 
                 return false;
             }
@@ -1654,8 +1903,7 @@ namespace TechnitiumLibrary.Net.Dns
                 unsignedRequest = null;
 
                 //signed error response
-                errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.NotAuth, _question);
-                errorResponse = errorResponse.SignResponse(this, keys, DnsTsigError.BADTRUNC);
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.NotAuth, null).SignResponse(this, keys, DnsTsigError.BADTRUNC);
 
                 return false;
             }
@@ -1681,7 +1929,7 @@ namespace TechnitiumLibrary.Net.Dns
                         unsignedRequest = null;
 
                         //unsigned error response
-                        errorResponse = new DnsDatagram(_ID, true, _OPCODE, _AA == 1, _TC == 1, _RD == 1, _RA == 1, _AD == 1, _CD == 1, DnsResponseCode.FormatError, _question);
+                        errorResponse = CreateTsigErrorResponse(DnsResponseCode.FormatError, null);
 
                         return false;
                     }
@@ -1709,20 +1957,21 @@ namespace TechnitiumLibrary.Net.Dns
                 throw new InvalidOperationException("Cannot sign this datagram: a signed request datagram is expected.");
 
             DnsResourceRecord requestTsigRecord = signedRequest._additional[signedRequest._additional.Count - 1];
-            DnsTSIGRecordData requestTsig = requestTsigRecord.RDATA as DnsTSIGRecordData;
+            DnsTSIGRecordData requestTsig = (requestTsigRecord.RDATA as DnsTSIGRecordData)!;
 
             ulong timeSigned;
             byte[] otherData;
 
+            //RFC 8945 §5.2.3 / §5.3: Time Signed is the server's current time for all TSIG replies
+            timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+
             switch (error)
             {
                 case DnsTsigError.BADTIME:
-                    timeSigned = requestTsig.TimeSigned;
-                    otherData = ConvertToUInt48NetworkOrder(Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds));
+                    otherData = ConvertToUInt48NetworkOrder(timeSigned);
                     break;
 
                 default:
-                    timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
                     otherData = Array.Empty<byte>();
                     break;
             }
@@ -1765,7 +2014,7 @@ namespace TechnitiumLibrary.Net.Dns
             //sign next messages
             if (_nextDatagram is not null)
             {
-                DnsDatagram current = _nextDatagram;
+                DnsDatagram? current = _nextDatagram;
                 DnsTSIGRecordData priorTsig = tsig;
                 DnsDatagram lastSigned = signedDatagram;
 
@@ -1811,8 +2060,14 @@ namespace TechnitiumLibrary.Net.Dns
             return signedDatagram;
         }
 
-        static bool IsTsigTimeValid(ulong timeSigned, ushort fudge, DateTime utcNow)
+        // RFC 8945 recommends a 300 second fudge; the sender picks the value, so an unbounded fudge (up to 65535 seconds) would let a captured signed message be replayed for hours.
+        internal const ushort MaxTsigFudge = 300;
+
+        internal static bool IsTsigTimeValid(ulong timeSigned, ushort fudge, DateTime utcNow)
         {
+            if (fudge > MaxTsigFudge)
+                return false;
+
             long unixNow = new DateTimeOffset(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc)).ToUnixTimeSeconds();
             if (unixNow < 0)
                 return false;
@@ -1840,7 +2095,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
-            DnsTSIGRecordData tsig = tsigRecord.RDATA as DnsTSIGRecordData;
+            DnsTSIGRecordData tsig = (tsigRecord.RDATA as DnsTSIGRecordData)!;
 
             //verify
             ushort expectedMacSize = GetTsigMacSize(tsig.AlgorithmName);
@@ -1975,7 +2230,7 @@ namespace TechnitiumLibrary.Net.Dns
             if (_nextDatagram is not null)
             {
                 DnsDatagram unsignedPrior = unsignedResponse;
-                DnsDatagram current = _nextDatagram;
+                DnsDatagram? current = _nextDatagram;
                 DnsTSIGRecordData priorTsig = tsig;
                 List<DnsDatagram> dnsMessages = new List<DnsDatagram>();
 
@@ -1987,6 +2242,13 @@ namespace TechnitiumLibrary.Net.Dns
                     {
                         if (dnsMessages.Count < 100)
                         {
+                            //RFC 8945: unsigned intermediates still belong in the joined XFR response
+                            DnsDatagram unsignedIntermediate = new DnsDatagram(current._ID, current._QR == 1, current._OPCODE, current._AA == 1, current._TC == 1, current._RD == 1, current._RA == 1, current._AD == 1, current._CD == 1, current._RCODE, current._question, current._answer, current._authority, current._additional);
+                            unsignedIntermediate._metadata = current._metadata;
+                            unsignedIntermediate.Tag = current.Tag;
+                            unsignedPrior._nextDatagram = unsignedIntermediate;
+                            unsignedPrior = unsignedIntermediate;
+
                             current = current._nextDatagram;
                             continue; //MUST accept up to 99 intermediary messages without a TSIG
                         }
@@ -2000,7 +2262,7 @@ namespace TechnitiumLibrary.Net.Dns
                     }
 
                     DnsResourceRecord currentTsigRecord = current._additional[current._additional.Count - 1];
-                    DnsTSIGRecordData currentTsig = currentTsigRecord.RDATA as DnsTSIGRecordData;
+                    DnsTSIGRecordData currentTsig = (currentTsigRecord.RDATA as DnsTSIGRecordData)!;
 
                     //verify
                     //MAC Check
@@ -2113,25 +2375,35 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region private
 
+        private DnsDatagram CreateTsigErrorResponse(DnsResponseCode rCode, DnsResourceRecord tsigRecord)
+        {
+            //response flags must not copy request TC/AD/RA; keep OPT before TSIG when the request was EDNS
+            if (_edns is null)
+            {
+                if (tsigRecord is null)
+                    return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question);
+
+                return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [tsigRecord]);
+            }
+
+            EDnsHeaderFlags ednsFlags = DnssecOk ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None;
+            DnsResourceRecord opt = DnsDatagramEdns.GetOPTFor(_edns.UdpPayloadSize, rCode, 0, ednsFlags, null);
+
+            if (tsigRecord is null)
+                return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [opt]);
+
+            return new DnsDatagram(_ID, true, _OPCODE, false, false, _RD == 1, false, false, _CD == 1, rCode, _question, null, null, [opt, tsigRecord]);
+        }
+
         private byte[] ComputeTsigRequestMac(string keyName, string algorithmName, ulong timeSigned, ushort fudge, DnsTsigError error, byte[] otherData, string sharedSecret, int truncationLength)
         {
             using (MemoryStream mS = new MemoryStream(256))
             {
                 //write DNS Message (request)
                 if (_parsedDatagramUnsigned is null)
-                {
-                    if (IsSigned)
-                        throw new InvalidOperationException();
-
                     WriteTo(mS); //client created request
-                }
                 else
-                {
-                    if (!IsSigned)
-                        throw new InvalidOperationException();
-
                     mS.Write(_parsedDatagramUnsigned, 0, _parsedDatagramUnsigned.Length); //server received request
-                }
 
                 //write TSIG Variables (request)
                 SerializeDomainName(ToLowerInvariantAscii(keyName), mS); //NAME
@@ -2152,7 +2424,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         private byte[] ComputeTsigResponseMac(DnsResourceRecord requestTsigRecord, string keyName, string algorithmName, ulong timeSigned, ushort fudge, DnsTsigError error, byte[] otherData, string sharedSecret, int truncationLength)
         {
-            DnsTSIGRecordData requestTsig = requestTsigRecord.RDATA as DnsTSIGRecordData;
+            DnsTSIGRecordData requestTsig = (requestTsigRecord.RDATA as DnsTSIGRecordData)!;
 
             using (MemoryStream mS = new MemoryStream(256))
             {
@@ -2162,19 +2434,9 @@ namespace TechnitiumLibrary.Net.Dns
 
                 //write DNS Message (response)
                 if (_parsedDatagramUnsigned is null)
-                {
-                    if (IsSigned)
-                        throw new InvalidOperationException();
-
                     WriteTo(mS); //server created response
-                }
                 else
-                {
-                    if (!IsSigned)
-                        throw new InvalidOperationException();
-
                     mS.Write(_parsedDatagramUnsigned, 0, _parsedDatagramUnsigned.Length); //client received response
-                }
 
                 //write TSIG Variables (response)
                 SerializeDomainName(ToLowerInvariantAscii(keyName), mS); //NAME
@@ -2205,19 +2467,9 @@ namespace TechnitiumLibrary.Net.Dns
                 foreach (DnsDatagram dnsMessage in dnsMessages)
                 {
                     if (dnsMessage._parsedDatagramUnsigned is null)
-                    {
-                        if (dnsMessage.IsSigned)
-                            throw new InvalidOperationException();
-
                         dnsMessage.WriteTo(mS); //server created response
-                    }
                     else
-                    {
-                        if (!dnsMessage.IsSigned)
-                            throw new InvalidOperationException();
-
                         mS.Write(dnsMessage._parsedDatagramUnsigned, 0, dnsMessage._parsedDatagramUnsigned.Length); //client received response
-                    }
                 }
 
                 //write TSIG Timers (current message)
@@ -2265,16 +2517,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         private static byte[] ComputeTsigMac(string algorithmName, string sharedSecret, int truncationLength, Stream s)
         {
-            byte[] key;
-
-            try
-            {
-                key = Convert.FromBase64String(sharedSecret);
-            }
-            catch (FormatException)
-            {
-                key = Encoding.UTF8.GetBytes(sharedSecret);
-            }
+            byte[] key = TsigKey.DecodeSharedSecret(sharedSecret);
 
             byte[] mac;
 
@@ -2368,10 +2611,10 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region properties
 
-        public DnsDatagramMetadata Metadata
+        public DnsDatagramMetadata? Metadata
         { get { return _metadata; } }
 
-        public DnsDatagramEdns EDNS
+        public DnsDatagramEdns? EDNS
         { get { return _edns; } }
 
         public IReadOnlyList<EDnsExtendedDnsErrorOptionData> DnsClientExtendedErrors
@@ -2452,7 +2695,13 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public string TsigKeyName
+        /// <summary>
+        /// The key name carried by the TSIG record of this datagram, exactly as received on the wire. This value is <b>unverified</b>:
+        /// it is attacker controlled until the signature is checked and must not be used for authentication or authorization. Use the
+        /// <c>verifiedKeyName</c> output of <see cref="VerifySignedRequest(IReadOnlyDictionary{string, TsigKey}, out DnsDatagram?, out DnsDatagram?, out string?)"/> instead.
+        /// The datagram returned by a successful verification has the TSIG record removed, so this property is <c>null</c> on it.
+        /// </summary>
+        public string? TsigKeyName
         {
             get
             {
@@ -2466,10 +2715,10 @@ namespace TechnitiumLibrary.Net.Dns
         public bool IsZoneTransfer
         { get { return (_question.Count > 0) && ((_question[0].Type == DnsResourceRecordType.IXFR) || (_question[0].Type == DnsResourceRecordType.AXFR)); } }
 
-        public Exception ParsingException
+        public Exception? ParsingException
         { get { return _parsingException; } }
 
-        public DnsDatagram NextDatagram
+        public DnsDatagram? NextDatagram
         {
             get { return _nextDatagram; }
             set
@@ -2492,7 +2741,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public object Tag { get; set; }
+        public object? Tag { get; set; }
 
         #endregion
     }

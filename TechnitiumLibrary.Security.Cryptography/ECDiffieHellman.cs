@@ -25,7 +25,7 @@ using ECAlgorithm = System.Security.Cryptography.ECDiffieHellman;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
-    public class ECDiffieHellman : KeyAgreement
+    public class ECDiffieHellman : KeyAgreement, IDisposable
     {
         #region variables
 
@@ -33,7 +33,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         const uint ECDH_PUBLIC_P384_MAGIC = 0x334B4345;
         const uint ECDH_PUBLIC_P521_MAGIC = 0x354B4345;
 
-        readonly ECAlgorithm _ecdh;
+        ECAlgorithm _ecdh;
+        bool _disposed;
 
         #endregion
 
@@ -58,10 +59,26 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #endregion
 
+        #region IDisposable
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _ecdh?.Dispose();
+            _ecdh = null!;
+            _disposed = true;
+            GC.SuppressFinalize(this);
+        }
+
+        #endregion
+
         #region overrides
 
         public override byte[] GetPublicKey()
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             ECParameters parameters = _ecdh.ExportParameters(false);
             int fieldSize = parameters.Q.X.Length;
             byte[] x = parameters.Q.X;
@@ -77,12 +94,10 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             using (ECAlgorithm other = ImportPublicKey(otherPartyPublicKey))
             {
-                byte[] raw = _ecdh.DeriveRawSecretAgreement(other.PublicKey);
-
-                using (HashAlgorithm hash = HashAlgorithms.Create(HashName(KeyDerivationHashAlgorithm)))
-                    return hash.ComputeHash(raw);
+                return _ecdh.DeriveRawSecretAgreement(other.PublicKey);
             }
         }
 
@@ -123,24 +138,6 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 default:
                     throw new CryptographicException("EC public key field size is not supported.");
-            }
-        }
-
-        static string HashName(KeyAgreementKeyDerivationHashAlgorithm hashAlgo)
-        {
-            switch (hashAlgo)
-            {
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA256:
-                    return "SHA256";
-
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA384:
-                    return "SHA384";
-
-                case KeyAgreementKeyDerivationHashAlgorithm.SHA512:
-                    return "SHA512";
-
-                default:
-                    throw new CryptoException("Key derivation hash algorithm not supported.");
             }
         }
 

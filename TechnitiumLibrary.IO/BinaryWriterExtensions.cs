@@ -25,8 +25,18 @@ namespace TechnitiumLibrary.IO
 {
     public static class BinaryWriterExtensions
     {
+        const int MaxBufferLength = 16 * 1024 * 1024;
+
         public static void WriteBuffer(this BinaryWriter bW, byte[] buffer, int offset, int count)
         {
+            // validate before WriteLength so a bad range never leaves a length prefix without its payload in the stream
+            ArgumentNullException.ThrowIfNull(buffer);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+
+            if (count > buffer.Length - offset)
+                throw new ArgumentException("Offset and count exceed the length of the buffer.");
+
             WriteLength(bW, count);
             bW.Write(buffer, offset, count);
         }
@@ -39,6 +49,9 @@ namespace TechnitiumLibrary.IO
 
         public static void WriteLength(this BinaryWriter bW, int valueLength)
         {
+            if ((valueLength < 0) || (valueLength > MaxBufferLength))
+                throw new ArgumentOutOfRangeException(nameof(valueLength));
+
             if (valueLength < 128)
             {
                 bW.Write((byte)valueLength);

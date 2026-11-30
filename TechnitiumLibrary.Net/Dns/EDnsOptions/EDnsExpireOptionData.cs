@@ -50,8 +50,14 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         protected override void ReadOptionData(Stream s)
         {
-            if (_length == 4)
-                _expire = DnsDatagram.ReadUInt32NetworkOrder(s);
+            // RFC 7314: EXPIRE is either empty (request) or exactly 4 octets (response).
+            if (_length == 0)
+                return;
+
+            if (_length != 4)
+                throw new DnsClientException("EDNS EXPIRE option length must be 0 or 4 octets.");
+
+            _expire = DnsDatagram.ReadUInt32NetworkOrder(s);
         }
 
         protected override void WriteOptionData(Stream s)
@@ -64,7 +70,7 @@ namespace TechnitiumLibrary.Net.Dns.EDnsOptions
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

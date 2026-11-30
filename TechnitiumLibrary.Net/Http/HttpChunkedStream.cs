@@ -32,12 +32,14 @@ namespace TechnitiumLibrary.Net.Http
     {
         #region variables
 
-        const int BUFFER_SIZE = 8 * 1024;
+        const int MaxChunkExtensionLength = 4 * 1024;
+        const int MaxTrailerLength = 64 * 1024;
 
         readonly HttpContentStream _baseStream;
         readonly int _maxContentLength;
 
-        readonly MemoryStream _buffer = new MemoryStream(1024);
+        int _chunkRemaining;
+        bool _finished;
         int _payloadBytesRead;
 
         #endregion
@@ -94,73 +96,79 @@ namespace TechnitiumLibrary.Net.Http
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            if (count < 1)
+            if ((count < 1) || _finished)
                 return 0;
 
-            while (true)
+            if (_chunkRemaining == 0)
             {
-                //read from buffer
-                int bytesRead = _buffer.Read(buffer, offset, count);
-                if (bytesRead > 0)
-                    return bytesRead;
-
                 int chunkLength = ReadChunkLength();
 
-                _buffer.SetLength(0);
-
-                if (chunkLength > 0)
-                {
-                    long payloadLength = (long)_payloadBytesRead + chunkLength;
-                    if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
-                        throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
-
-                    _payloadBytesRead += chunkLength;
-                    _baseStream.CopyTo(_buffer, BUFFER_SIZE, chunkLength);
-                    _buffer.Position = 0;
-                    ReadChunkDelimiter();
-                }
-                else
+                if (chunkLength == 0)
                 {
                     ReadTrailers();
                     _baseStream.ReturnUnused();
+                    _finished = true;
                     return 0;
                 }
+
+                EnsureChunkFits(chunkLength);
+                _chunkRemaining = chunkLength;
             }
+
+            int toRead = count < _chunkRemaining ? count : _chunkRemaining;
+            int bytesRead = _baseStream.Read(buffer, offset, toRead);
+            if (bytesRead < 1)
+                throw new EndOfStreamException();
+
+            _chunkRemaining -= bytesRead;
+            _payloadBytesRead += bytesRead;
+
+            if (_chunkRemaining == 0)
+                ReadChunkDelimiter();
+
+            return bytesRead;
         }
 
         public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
-            if (count < 1)
+            if ((count < 1) || _finished)
                 return 0;
 
-            while (true)
+            if (_chunkRemaining == 0)
             {
-                int bytesRead = _buffer.Read(buffer, offset, count);
-                if (bytesRead > 0)
-                    return bytesRead;
-
                 int chunkLength = await ReadChunkLengthAsync(cancellationToken);
 
-                _buffer.SetLength(0);
-
-                if (chunkLength > 0)
-                {
-                    long payloadLength = (long)_payloadBytesRead + chunkLength;
-                    if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
-                        throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
-
-                    _payloadBytesRead += chunkLength;
-                    await _baseStream.CopyToAsync(_buffer, BUFFER_SIZE, chunkLength, cancellationToken);
-                    _buffer.Position = 0;
-                    await ReadChunkDelimiterAsync(cancellationToken);
-                }
-                else
+                if (chunkLength == 0)
                 {
                     await ReadTrailersAsync(cancellationToken);
                     _baseStream.ReturnUnused();
+                    _finished = true;
                     return 0;
                 }
+
+                EnsureChunkFits(chunkLength);
+                _chunkRemaining = chunkLength;
             }
+
+            int toRead = count < _chunkRemaining ? count : _chunkRemaining;
+            int bytesRead = await _baseStream.ReadAsync(buffer, offset, toRead, cancellationToken);
+            if (bytesRead < 1)
+                throw new EndOfStreamException();
+
+            _chunkRemaining -= bytesRead;
+            _payloadBytesRead += bytesRead;
+
+            if (_chunkRemaining == 0)
+                await ReadChunkDelimiterAsync(cancellationToken);
+
+            return bytesRead;
+        }
+
+        void EnsureChunkFits(int chunkLength)
+        {
+            long payloadLength = (long)_payloadBytesRead + chunkLength;
+            if ((_maxContentLength > -1) && (payloadLength > _maxContentLength))
+                throw new HttpRequestException("Response content size is greater than max content length: " + payloadLength);
         }
 
         void ReadChunkDelimiter()
@@ -202,6 +210,7 @@ namespace TechnitiumLibrary.Net.Http
         void ReadTrailers()
         {
             byte[] one = new byte[1];
+            int trailerBytes = 0;
 
             while (true)
             {
@@ -211,6 +220,8 @@ namespace TechnitiumLibrary.Net.Http
                 {
                     if (_baseStream.Read(one, 0, 1) < 1)
                         throw new EndOfStreamException();
+
+                    EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
                         break;
@@ -227,6 +238,7 @@ namespace TechnitiumLibrary.Net.Http
         async Task ReadTrailersAsync(CancellationToken cancellationToken)
         {
             byte[] one = new byte[1];
+            int trailerBytes = 0;
 
             while (true)
             {
@@ -236,6 +248,8 @@ namespace TechnitiumLibrary.Net.Http
                 {
                     if (await _baseStream.ReadAsync(one, 0, 1, cancellationToken) < 1)
                         throw new EndOfStreamException();
+
+                    EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
                         break;
@@ -247,6 +261,12 @@ namespace TechnitiumLibrary.Net.Http
                 if (lineEmpty)
                     return;
             }
+        }
+
+        static void EnsureTrailerFits(int length)
+        {
+            if (length > MaxTrailerLength)
+                throw new HttpRequestException("Chunk trailers exceed the allowed maximum.");
         }
 
         int ReadChunkLength()
@@ -267,6 +287,7 @@ namespace TechnitiumLibrary.Net.Http
             int hexLength = 0;
             bool extension = false;
             bool carriageReturn = false;
+            int extensionLength = 0;
             byte[] one = new byte[1];
 
             while (true)
@@ -274,7 +295,7 @@ namespace TechnitiumLibrary.Net.Http
                 if (await _baseStream.ReadAsync(one, 0, 1, cancellationToken) < 1)
                     throw new EndOfStreamException();
 
-                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref carriageReturn))
+                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
                     break;
             }
 
@@ -287,17 +308,18 @@ namespace TechnitiumLibrary.Net.Http
             int hexLength = 0;
             bool extension = false;
             bool carriageReturn = false;
+            int extensionLength = 0;
 
             while (true)
             {
-                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref carriageReturn))
+                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
                     break;
             }
 
             return FinishChunkLength(hex, hexLength);
         }
 
-        static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool carriageReturn)
+        internal static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool carriageReturn, ref int extensionLength)
         {
             switch (value)
             {
@@ -318,6 +340,7 @@ namespace TechnitiumLibrary.Net.Http
                         throw new HttpRequestException("Chunk size line is not terminated.");
 
                     extension = true;
+                    EnsureChunkExtensionFits(++extensionLength);
                     return false;
 
                 default:
@@ -325,7 +348,10 @@ namespace TechnitiumLibrary.Net.Http
                         throw new HttpRequestException("Chunk size line is not terminated.");
 
                     if (extension)
+                    {
+                        EnsureChunkExtensionFits(++extensionLength);
                         return false;
+                    }
 
                     if (hexLength == hex.Length)
                         throw new HttpRequestException("Chunk size is too long.");
@@ -336,6 +362,12 @@ namespace TechnitiumLibrary.Net.Http
                     hex[hexLength++] = value;
                     return false;
             }
+        }
+
+        static void EnsureChunkExtensionFits(int length)
+        {
+            if (length > MaxChunkExtensionLength)
+                throw new HttpRequestException("Chunk extension exceeds the allowed maximum.");
         }
 
         static int FinishChunkLength(byte[] hex, int hexLength)

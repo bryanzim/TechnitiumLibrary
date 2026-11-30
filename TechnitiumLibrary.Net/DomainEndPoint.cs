@@ -1,6 +1,6 @@
-﻿/*
+/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -18,6 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -40,29 +42,62 @@ namespace TechnitiumLibrary.Net
         {
             ArgumentNullException.ThrowIfNull(address);
 
+            if ((port < 0) || (port > 65535))
+                throw new ArgumentOutOfRangeException(nameof(port));
+
+            if (address.Length == 0)
+                throw new ArgumentException("Address must not be empty.", nameof(address));
+
             if (IPAddress.TryParse(address, out _))
                 throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
 
             if (DnsClient.IsDomainNameUnicode(address))
+            {
                 address = DnsClient.ConvertDomainNameToAscii(address);
 
-            DnsClient.IsDomainNameValid(address, true);
+                //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                if (IPAddress.TryParse(address, out _))
+                    throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
+            }
+
+            IsNetworkHostNameValid(address, true);
 
             _address = address;
             _port = port;
         }
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private DomainEndPoint()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         #endregion
 
         #region static
 
-        public static bool TryParse(string value, out DomainEndPoint ep)
+        // A network host name is a connect target, so it is stricter than DnsClient.IsDomainNameValid, which also accepts a wildcard label ("*") and "/" for
+        // record owner names (wildcard records, classless reverse zones). Neither is a resolvable host name, and "/" or "*" in a name would be forwarded to
+        // the system resolver or a proxy as-is.
+        internal static bool IsNetworkHostNameValid(string name, bool throwException = false)
+        {
+            if (!DnsClient.IsDomainNameValid(name, throwException))
+                return false;
+
+            if ((name.IndexOf('/') >= 0) || (name.IndexOf('*') >= 0))
+            {
+                if (throwException)
+                    throw new DnsClientException("Invalid host name [" + name + "]: wildcard and path characters are not allowed.");
+
+                return false;
+            }
+
+            return true;
+        }
+
+        public static bool TryParse(string value, [NotNullWhen(true)] out DomainEndPoint? ep)
         {
             string[] parts = value.Split(':');
-            if (parts.Length > 2)
+            if ((parts.Length > 2) || (parts[0].Length == 0))
             {
                 ep = null;
                 return false;
@@ -75,9 +110,26 @@ namespace TechnitiumLibrary.Net
             }
 
             if (DnsClient.IsDomainNameUnicode(parts[0]))
-                parts[0] = DnsClient.ConvertDomainNameToAscii(parts[0]);
+            {
+                try
+                {
+                    parts[0] = DnsClient.ConvertDomainNameToAscii(parts[0]);
+                }
+                catch (ArgumentException)
+                {
+                    ep = null;
+                    return false;
+                }
 
-            if (!DnsClient.IsDomainNameValid(parts[0]))
+                //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                if (IPAddress.TryParse(parts[0], out _))
+                {
+                    ep = null;
+                    return false;
+                }
+            }
+
+            if (!IsNetworkHostNameValid(parts[0]))
             {
                 ep = null;
                 return false;
@@ -89,7 +141,7 @@ namespace TechnitiumLibrary.Net
             {
                 port = 0;
             }
-            else if (!ushort.TryParse(parts[1], out port))
+            else if (!ushort.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out port)) //digits only: no sign, whitespace or culture-specific forms
             {
                 ep = null;
                 return false;
@@ -114,7 +166,7 @@ namespace TechnitiumLibrary.Net
             return address;
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -156,13 +208,40 @@ namespace TechnitiumLibrary.Net
         public string Address
         {
             get { return _address; }
-            set { _address = value; }
+            set
+            {
+                ArgumentNullException.ThrowIfNull(value);
+
+                if (value.Length == 0)
+                    throw new ArgumentException("Address must not be empty.", nameof(value));
+
+                if (IPAddress.TryParse(value, out _))
+                    throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
+
+                if (DnsClient.IsDomainNameUnicode(value))
+                {
+                    value = DnsClient.ConvertDomainNameToAscii(value);
+
+                    //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                    if (IPAddress.TryParse(value, out _))
+                        throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
+                }
+
+                IsNetworkHostNameValid(value, true);
+                _address = value;
+            }
         }
 
         public int Port
         {
             get { return _port; }
-            set { _port = value; }
+            set
+            {
+                if ((value < 0) || (value > 65535))
+                    throw new ArgumentOutOfRangeException(nameof(value));
+
+                _port = value;
+            }
         }
 
         #endregion

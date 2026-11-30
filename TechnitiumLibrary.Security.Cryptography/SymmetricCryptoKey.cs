@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -50,8 +51,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             CryptoConfig.AddAlgorithm(typeof(RC4Managed), "RC4");
         }
 
-        public SymmetricCryptoKey(SymmetricEncryptionAlgorithm cryptoAlgo, int keySize, PaddingMode padding = PaddingMode.ISO10126)
+        public SymmetricCryptoKey(SymmetricEncryptionAlgorithm cryptoAlgo, int keySize, PaddingMode padding = PaddingMode.ISO10126, bool allowLegacyAlgorithms = false)
         {
+            EnsureAlgorithmAllowed(cryptoAlgo, allowLegacyAlgorithms);
             _symAlgo = CreateAlgorithm(cryptoAlgo);
             _symAlgo.KeySize = keySize;
             _symAlgo.Padding = padding;
@@ -62,8 +64,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             _cryptoAlgo = cryptoAlgo;
         }
 
-        public SymmetricCryptoKey(SymmetricEncryptionAlgorithm cryptoAlgo, byte[] key, byte[] IV = null, PaddingMode padding = PaddingMode.ISO10126)
+        public SymmetricCryptoKey(SymmetricEncryptionAlgorithm cryptoAlgo, byte[] key, byte[] IV = null, PaddingMode padding = PaddingMode.ISO10126, bool allowLegacyAlgorithms = false)
         {
+            EnsureAlgorithmAllowed(cryptoAlgo, allowLegacyAlgorithms);
             _symAlgo = CreateAlgorithm(cryptoAlgo);
             _symAlgo.KeySize = key.Length * 8;
             _symAlgo.Padding = padding;
@@ -78,11 +81,11 @@ namespace TechnitiumLibrary.Security.Cryptography
             _cryptoAlgo = cryptoAlgo;
         }
 
-        public SymmetricCryptoKey(Stream s)
+        public SymmetricCryptoKey(Stream s, bool allowLegacyAlgorithms = false)
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "SK")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "SK")
                 throw new CryptoException("Invalid SymmetricCryptoKey format.");
 
             byte version = bR.ReadByte();
@@ -93,13 +96,14 @@ namespace TechnitiumLibrary.Security.Cryptography
                 case 2:
                     //algorithm
                     _cryptoAlgo = (SymmetricEncryptionAlgorithm)bR.ReadByte();
+                    EnsureAlgorithmAllowed(_cryptoAlgo, allowLegacyAlgorithms);
                     _symAlgo = CreateAlgorithm(_cryptoAlgo);
 
                     //key
-                    _symAlgo.Key = bR.ReadBytes(bR.ReadByte());
+                    _symAlgo.Key = bR.ReadExactBytes(bR.ReadByte());
 
                     //IV
-                    _symAlgo.IV = bR.ReadBytes(bR.ReadByte());
+                    _symAlgo.IV = bR.ReadExactBytes(bR.ReadByte());
 
                     //padding
                     if (version == 1)
@@ -118,6 +122,19 @@ namespace TechnitiumLibrary.Security.Cryptography
         #endregion
 
         #region private
+
+        internal static bool IsLegacyAlgorithm(SymmetricEncryptionAlgorithm cryptoAlgo)
+        {
+            return (cryptoAlgo == SymmetricEncryptionAlgorithm.DES)
+                || (cryptoAlgo == SymmetricEncryptionAlgorithm.RC2)
+                || (cryptoAlgo == SymmetricEncryptionAlgorithm.RC4);
+        }
+
+        static void EnsureAlgorithmAllowed(SymmetricEncryptionAlgorithm cryptoAlgo, bool allowLegacyAlgorithms)
+        {
+            if (IsLegacyAlgorithm(cryptoAlgo) && !allowLegacyAlgorithms)
+                throw new CryptoException("Legacy symmetric algorithm is disabled; pass allowLegacyAlgorithms to opt in for DES, RC2, or RC4.");
+        }
 
         static SymmetricAlgorithm CreateAlgorithm(SymmetricEncryptionAlgorithm cryptoAlgo)
         {

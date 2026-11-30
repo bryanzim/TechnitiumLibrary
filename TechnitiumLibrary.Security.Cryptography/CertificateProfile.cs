@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Net.Mail;
 using System.Text;
+using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
 {
@@ -82,7 +83,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (name != null)
             {
-                _name = name;
+                _name = ValidateText(name, nameof(name));
                 _flags |= CertificateProfileFlags.Name;
             }
 
@@ -94,49 +95,50 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (emailAddress != null)
             {
+                ValidateText(emailAddress.Address, nameof(emailAddress));
                 _emailAddress = emailAddress;
                 _flags |= CertificateProfileFlags.EmailAddress;
             }
 
             if (website != null)
             {
-                _website = website;
+                _website = ValidateWebsite(website, nameof(website));
                 _flags |= CertificateProfileFlags.Website;
             }
 
             if (phoneNumber != null)
             {
-                _phoneNumber = phoneNumber;
+                _phoneNumber = ValidateText(phoneNumber, nameof(phoneNumber));
                 _flags |= CertificateProfileFlags.PhoneNumber;
             }
 
             if (streetAddress != null)
             {
-                _streetAddress = streetAddress;
+                _streetAddress = ValidateText(streetAddress, nameof(streetAddress));
                 _flags |= CertificateProfileFlags.StreetAddress;
             }
 
             if (city != null)
             {
-                _city = city;
+                _city = ValidateText(city, nameof(city));
                 _flags |= CertificateProfileFlags.City;
             }
 
             if (state != null)
             {
-                _state = state;
+                _state = ValidateText(state, nameof(state));
                 _flags |= CertificateProfileFlags.State;
             }
 
             if (country != null)
             {
-                _country = country;
+                _country = ValidateText(country, nameof(country));
                 _flags |= CertificateProfileFlags.Country;
             }
 
             if (postalCode != null)
             {
-                _postalCode = postalCode;
+                _postalCode = ValidateText(postalCode, nameof(postalCode));
                 _flags |= CertificateProfileFlags.PostalCode;
             }
 
@@ -147,7 +149,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "CP")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "CP")
                 throw new CryptoException("Invalid CertificateProfile format.");
 
             _version = bR.ReadByte();
@@ -155,42 +157,116 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 case 1:
                     _flags = (CertificateProfileFlags)bR.ReadUInt32();
-                    _verified = (CertificateProfileFlags)bR.ReadUInt32();
+                    _verified = (CertificateProfileFlags)bR.ReadUInt32() & _flags; //a verified bit is meaningless without its field
 
                     if ((_flags & CertificateProfileFlags.Name) > 0)
-                        _name = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _name = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.Type) > 0)
                         _type = (CertificateProfileType)bR.ReadByte();
 
                     if ((_flags & CertificateProfileFlags.EmailAddress) > 0)
-                        _emailAddress = new MailAddress(Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte())));
+                        _emailAddress = ReadEmailAddress(bR);
 
                     if ((_flags & CertificateProfileFlags.Website) > 0)
-                        _website = new Uri(Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte())));
+                        _website = ReadWebsite(bR);
 
                     if ((_flags & CertificateProfileFlags.PhoneNumber) > 0)
-                        _phoneNumber = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _phoneNumber = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.StreetAddress) > 0)
-                        _streetAddress = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _streetAddress = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.City) > 0)
-                        _city = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _city = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.State) > 0)
-                        _state = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _state = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.Country) > 0)
-                        _country = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _country = ReadText(bR);
 
                     if ((_flags & CertificateProfileFlags.PostalCode) > 0)
-                        _postalCode = Encoding.UTF8.GetString(bR.ReadBytes(bR.ReadByte()));
+                        _postalCode = ReadText(bR);
 
                     break;
 
                 default:
                     throw new CryptoException("CertificateProfile format version not supported.");
+            }
+        }
+
+        #endregion
+
+        #region private
+
+        static bool ContainsControlCharacter(string value)
+        {
+            foreach (char c in value)
+            {
+                //CR/LF and other control characters (and Unicode line/paragraph separators) can forge extra lines when a field is rendered by ToString()
+                if (char.IsControl(c) || (c == '\u2028') || (c == '\u2029'))
+                    return true;
+            }
+
+            return false;
+        }
+
+        static string ValidateText(string value, string paramName)
+        {
+            if (ContainsControlCharacter(value))
+                throw new ArgumentException("Certificate profile fields cannot contain control characters.", paramName);
+
+            return value;
+        }
+
+        static Uri ValidateWebsite(Uri website, string paramName)
+        {
+            if (!website.IsAbsoluteUri || ((website.Scheme != Uri.UriSchemeHttp) && (website.Scheme != Uri.UriSchemeHttps)))
+                throw new ArgumentException("Certificate profile website must be an absolute http or https URL.", paramName);
+
+            ValidateText(website.AbsoluteUri, paramName);
+            return website;
+        }
+
+        static string ReadText(BinaryReader bR)
+        {
+            string value = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
+
+            if (ContainsControlCharacter(value))
+                throw new CryptoException("Invalid CertificateProfile format: field contains control characters.");
+
+            return value;
+        }
+
+        static MailAddress ReadEmailAddress(BinaryReader bR)
+        {
+            string value = ReadText(bR);
+
+            try
+            {
+                return new MailAddress(value);
+            }
+            catch (Exception ex) when ((ex is FormatException) || (ex is ArgumentException))
+            {
+                throw new InvalidCertificateException("Invalid CertificateProfile format: email address is not valid.", ex);
+            }
+        }
+
+        static Uri ReadWebsite(BinaryReader bR)
+        {
+            string value = ReadText(bR);
+
+            try
+            {
+                if (!Uri.TryCreate(value, UriKind.Absolute, out Uri website) || ((website.Scheme != Uri.UriSchemeHttp) && (website.Scheme != Uri.UriSchemeHttps)))
+                    throw new CryptoException("Invalid CertificateProfile format: website must be an absolute http or https URL.");
+
+                return website;
+            }
+            catch (UriFormatException ex)
+            {
+                throw new InvalidCertificateException("Invalid CertificateProfile format: website is not a valid URL.", ex);
             }
         }
 

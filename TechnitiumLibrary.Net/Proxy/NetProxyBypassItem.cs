@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2023  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -40,9 +40,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly NetProxyBypassItemType _type;
 
-        readonly IPAddress _ipAddress;
-        readonly NetworkAddress _networkAddress;
-        readonly string _domainName;
+        readonly IPAddress? _ipAddress;
+        readonly NetworkAddress? _networkAddress;
+        readonly string? _domainName;
 
         #endregion
 
@@ -52,11 +52,8 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             _originalValue = value;
 
-            if (IPAddress.TryParse(value, out _ipAddress))
-            {
-                _type = NetProxyBypassItemType.IpAddress;
-            }
-            else if (NetworkAddress.TryParse(value, out _networkAddress))
+            // NetworkAddress.TryParse is strict (four decimal octets, no leading zeros); raw IPAddress.TryParse would accept shorthand such as "10", "127.1" or "010.0.0.1".
+            if (NetworkAddress.TryParse(value, out _networkAddress))
             {
                 switch (_networkAddress.AddressFamily)
                 {
@@ -85,6 +82,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 _type = NetProxyBypassItemType.NetworkAddress;
             }
+            else if (IsIPAddressLiteral(value))
+            {
+                // looks like an IP address to the platform parser but is not a strict address: never treat it as a host name or guess which address it means
+                throw new NetProxyException("Invalid proxy bypass value: " + value);
+            }
             else if (DnsClient.IsDomainNameValid(value))
             {
                 _type = NetProxyBypassItemType.DomainName;
@@ -98,6 +100,24 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        #region private
+
+        private static bool IsIPAddressLiteral(string value)
+        {
+            int slash = value.IndexOf('/');
+            string host = (slash < 0) ? value : value.Substring(0, slash);
+
+            return IPAddress.TryParse(host, out _);
+        }
+
+        // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is the same host as the IPv4 address a.b.c.d; map it back before matching so a bypass rule cannot be sidestepped, or missed, by the address form.
+        private static IPAddress NormalizeAddress(IPAddress address)
+        {
+            return address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        }
+
+        #endregion
+
         #region public
 
         public bool IsMatching(EndPoint ep)
@@ -106,13 +126,13 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 case NetProxyBypassItemType.IpAddress:
                     if (ep is IPEndPoint ipep1)
-                        return _ipAddress.Equals(ipep1.Address);
+                        return NormalizeAddress(_ipAddress!).Equals(NormalizeAddress(ipep1.Address));
 
                     return false;
 
                 case NetProxyBypassItemType.NetworkAddress:
                     if (ep is IPEndPoint ipep2)
-                        return _networkAddress.Contains(ipep2.Address);
+                        return _networkAddress!.Contains(NormalizeAddress(ipep2.Address));
 
                     return false;
 

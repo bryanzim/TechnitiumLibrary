@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2020  Shreyas Zare (shreyas@technitium.com)
 
@@ -24,7 +24,10 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Xml;
+using TechnitiumLibrary.Net;
 
 namespace TechnitiumLibrary.Net.UPnP.Networking
 {
@@ -39,7 +42,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                                                 "MAN:\"ssdp:discover\"\r\n" +
                                                                 "MX:3\r\n\r\n");
 
-        readonly static HttpClient _httpClient = new HttpClient();
+        readonly static HttpClient _httpClient = CreateHttpClient();
+
+        internal const int MaxResponseLength = 2 * 1024 * 1024;
+        internal const int ResponseBodyTimeoutMilliseconds = 30000;
 
         readonly IPAddress _deviceIP;
         readonly IPAddress _localIP;
@@ -62,10 +68,17 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         #region public static
 
+        internal const int DiscoverOverallTimeoutMilliseconds = 30000;
+
         public static InternetGatewayDevice[] Discover(IPAddress localIP, IPAddress expectedDeviceIP = null, int timeout = 2000, int maxTries = 3)
         {
             Dictionary<IPAddress, InternetGatewayDevice> devices = new Dictionary<IPAddress, InternetGatewayDevice>();
             Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            long deadlineTicks = Environment.TickCount64 + DiscoverOverallTimeoutMilliseconds;
+
+            // Cancels the description fetches at the same deadline as the receive loop, so a slow device cannot extend Discover.
+            using CancellationTokenSource deadline = new CancellationTokenSource(DiscoverOverallTimeoutMilliseconds);
+            int ignoredReceiveErrors = 0;
 
             try
             {
@@ -80,12 +93,18 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 for (int i = 0; i < maxTries; i++)
                 {
+                    if (Environment.TickCount64 >= deadlineTicks)
+                        break;
+
                     //send request
                     socket.SendTo(uPnPRequest, uPnPMulticastEP);
 
                     //read all responses
                     while (true)
                     {
+                        if (Environment.TickCount64 >= deadlineTicks)
+                            break;
+
                         try
                         {
                             bytesRecv = socket.ReceiveFrom(buffer, 0, buffer.Length, SocketFlags.None, ref remoteEP);
@@ -111,24 +130,41 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 }
                             }
 
-                            if (isRootDevice)
+                            if (isRootDevice && (descriptionUri != null))
                             {
-                                //find service URL
-                                XmlDocument desc = new XmlDocument();
+                                IPAddress deviceIP = (remoteEP as IPEndPoint).Address;
 
-                                using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null))
+                                // Fail closed: only fetch Location when its host is the SSDP sender.
+                                if (!IsTrustedDeviceUri(descriptionUri, deviceIP, localIP, expectedDeviceIP))
+                                    continue;
+
+                                // A specific device was requested: do not fetch descriptions from any other sender.
+                                if ((expectedDeviceIP is not null) && !deviceIP.Equals(expectedDeviceIP))
+                                    continue;
+
+                                // Skip description fetch when this sender was already accepted.
+                                if ((expectedDeviceIP is null) && devices.ContainsKey(deviceIP))
+                                    continue;
+
+                                if (Environment.TickCount64 >= deadlineTicks)
+                                    break;
+
+                                //find service URL
+                                XmlDocument desc;
+
+                                using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null, deadline.Token))
                                 {
                                     if (descResponse.StatusCode != 200)
-                                        throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + descResponse.StatusDescription);
+                                        throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + SanitizeHttpStatusText(descResponse.StatusDescription));
 
-                                    desc.Load(descResponse.GetResponseStream());
+                                    desc = LoadXmlDocument(descResponse.GetResponseStream());
                                 }
 
                                 XmlNamespaceManager nsMgr = new XmlNamespaceManager(desc.NameTable);
                                 nsMgr.AddNamespace("tns", "urn:schemas-upnp-org:device-1-0");
 
                                 XmlNode typen = desc.SelectSingleNode("//tns:device/tns:deviceType/text()", nsMgr);
-                                if (typen.Value.Contains("InternetGatewayDevice"))
+                                if ((typen != null) && typen.Value.Contains("InternetGatewayDevice"))
                                 {
                                     Uri controlUrlWanIP = null;
                                     Uri controlUrlWanPPP = null;
@@ -136,26 +172,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANIPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                    {
-                                        if (node.Value.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
-                                            controlUrlWanIP = new Uri(node.Value);
-                                        else
-                                            controlUrlWanIP = new Uri(descriptionUri, node.Value);
-                                    }
+                                        controlUrlWanIP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP, localIP, expectedDeviceIP);
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANPPPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                    {
-                                        if (node.Value.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
-                                            controlUrlWanPPP = new Uri(node.Value);
-                                        else
-                                            controlUrlWanPPP = new Uri(descriptionUri, node.Value);
-                                    }
+                                        controlUrlWanPPP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP, localIP, expectedDeviceIP);
 
                                     if ((controlUrlWanIP != null) || (controlUrlWanPPP != null))
                                     {
-                                        IPAddress deviceIP = (remoteEP as IPEndPoint).Address;
-
                                         if (deviceIP.Equals(expectedDeviceIP))
                                             return new InternetGatewayDevice[] { new InternetGatewayDevice(deviceIP, localIP, controlUrlWanIP, controlUrlWanPPP) };
 
@@ -164,6 +188,11 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                     }
                                 }
                             }
+                        }
+                        catch (SocketException ex) when (IsIgnorableReceiveError(ex.SocketErrorCode) && (++ignoredReceiveErrors <= MaxIgnoredReceiveErrors))
+                        {
+                            // An oversized datagram or an ICMP port-unreachable for the multicast send must not end discovery; keep reading.
+                            continue;
                         }
                         catch (SocketException)
                         {
@@ -186,18 +215,247 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 InternetGatewayDevice[] igDevices = new InternetGatewayDevice[devices.Count];
                 devices.Values.CopyTo(igDevices, 0);
 
+                // Prefer the OS default gateway when the caller did not name a specific device.
+                if (expectedDeviceIP is null)
+                    PreferDefaultGateway(igDevices, localIP);
+
                 return igDevices;
             }
 
             return Array.Empty<InternetGatewayDevice>();
         }
 
+        internal static void PreferDefaultGateway(InternetGatewayDevice[] devices, IPAddress localIP, IPAddress preferredGateway = null)
+        {
+            if ((devices is null) || (devices.Length < 2))
+                return;
+
+            IPAddress preferred = preferredGateway ?? TryGetDefaultGatewayAddress(localIP);
+            if (preferred is null)
+                return;
+
+            int preferredIndex = -1;
+            for (int i = 0; i < devices.Length; i++)
+            {
+                if (devices[i].DeviceIP.Equals(preferred))
+                {
+                    preferredIndex = i;
+                    break;
+                }
+            }
+
+            if (preferredIndex <= 0)
+                return;
+
+            InternetGatewayDevice first = devices[0];
+            devices[0] = devices[preferredIndex];
+            devices[preferredIndex] = first;
+        }
+
+        internal static IPAddress TryGetDefaultGatewayAddress(IPAddress localIP)
+        {
+            if (localIP is null)
+                return null;
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface networkInterface in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (networkInterface.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up)
+                        continue;
+
+                    System.Net.NetworkInformation.IPInterfaceProperties properties = networkInterface.GetIPProperties();
+                    bool hasLocal = false;
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in properties.UnicastAddresses)
+                    {
+                        if (unicast.Address.Equals(localIP))
+                        {
+                            hasLocal = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasLocal)
+                        continue;
+
+                    foreach (System.Net.NetworkInformation.GatewayIPAddressInformation gateway in properties.GatewayAddresses)
+                    {
+                        if ((gateway.Address is not null) && (gateway.Address.AddressFamily == localIP.AddressFamily) && IsUsableUnicast(gateway.Address))
+                            return gateway.Address;
+                    }
+                }
+            }
+            catch
+            {
+                // Interface enumeration is best effort.
+            }
+
+            return null;
+        }
+
         #endregion
 
         #region private
 
+        internal const int MaxIgnoredReceiveErrors = 64;
+
+        internal static bool IsIgnorableReceiveError(SocketError error)
+        {
+            return (error == SocketError.MessageSize) || (error == SocketError.ConnectionReset);
+        }
+
+        internal static string DescriptionOrEmpty(string value)
+        {
+            return value ?? "";
+        }
+
+        // A device may omit a required SOAP element; report that as a protocol error instead of a NullReferenceException.
+        internal static string RequireNodeValue(XmlNode node, string elementName)
+        {
+            if ((node is null) || (node.Value is null))
+                throw new InternetGatewayDeviceException("UPnP device response is missing the " + elementName + " value.");
+
+            return node.Value;
+        }
+
+        internal static int ParseInt32Node(XmlNode node, string elementName)
+        {
+            string value = RequireNodeValue(node, elementName);
+
+            if (!int.TryParse(value.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int result))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return result;
+        }
+
+        internal static IPAddress ParseExternalAddress(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                throw new InternetGatewayDeviceException("UPnP device did not return an external IP address.");
+
+            IPAddress address = ParseIPAddress(value, "NewExternalIPAddress");
+            if (NetUtilities.IsPrivateIP(address) || IPAddress.IsLoopback(address))
+                throw new InternetGatewayDeviceException("UPnP device returned a non-public external IP address.");
+
+            return address;
+        }
+
+        internal static string SanitizeHttpStatusText(string statusDescription)
+        {
+            if (string.IsNullOrEmpty(statusDescription))
+                return string.Empty;
+
+            Span<char> buffer = stackalloc char[Math.Min(statusDescription.Length, 120)];
+            int n = 0;
+            foreach (char c in statusDescription)
+            {
+                if (n >= buffer.Length)
+                    break;
+
+                if ((c < 32) || (c == 127))
+                    continue;
+
+                buffer[n++] = c;
+            }
+
+            return new string(buffer.Slice(0, n));
+        }
+
+        internal static IPAddress ParseIPAddress(string value, string elementName)
+        {
+            if ((value is null) || !TryParseStrictIPAddress(value.Trim(), out IPAddress address))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return address;
+        }
+
+        // IPAddress.TryParse accepts inet_aton shorthand ("127.1", "2130706433", "0x7f.1", octal "0177.0.0.1"), bracketed IPv6 and scope ids.
+        // A device-supplied address is used to pick forwarding targets, so only canonical dotted-quad IPv4 or plain IPv6 text is accepted.
+        internal static bool TryParseStrictIPAddress(string value, out IPAddress address)
+        {
+            address = null;
+
+            if (string.IsNullOrEmpty(value))
+                return false;
+
+            if (value.IndexOf(':') >= 0)
+            {
+                foreach (char c in value)
+                {
+                    bool ok = ((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f')) || ((c >= 'A') && (c <= 'F')) || (c == ':') || (c == '.');
+                    if (!ok)
+                        return false;
+                }
+
+                if (!IPAddress.TryParse(value, out IPAddress parsed) || (parsed.AddressFamily != AddressFamily.InterNetworkV6))
+                    return false;
+
+                address = parsed;
+                return true;
+            }
+
+            string[] parts = value.Split('.');
+            if (parts.Length != 4)
+                return false;
+
+            byte[] bytes = new byte[4];
+
+            for (int i = 0; i < 4; i++)
+            {
+                // digits only, and no leading zeros that inet_aton-style parsers read as octal
+                if ((parts[i].Length > 1) && (parts[i][0] == '0'))
+                    return false;
+
+                if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out bytes[i]))
+                    return false;
+            }
+
+            address = new IPAddress(bytes);
+            return true;
+        }
+
+        internal static IPAddress ParseIPAddressNode(XmlNode node, string elementName)
+        {
+            return ParseIPAddress(RequireNodeValue(node, elementName), elementName);
+        }
+
+        internal static ProtocolType ParseProtocolNode(XmlNode node, string elementName)
+        {
+            string value = RequireNodeValue(node, elementName).Trim();
+
+            if (!Enum.TryParse(value, true, out ProtocolType protocol) || !Enum.IsDefined(protocol))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return protocol;
+        }
+
+        internal enum PortForwardDecision
+        {
+            Keep = 0,
+            Refuse = 1,
+            Replace = 2
+        }
+
+        internal static PortForwardDecision DecidePortForward(bool mappingExists, bool sameTarget, bool enabled, int existingLease, uint requestedLease, bool force)
+        {
+            if (!mappingExists)
+                return PortForwardDecision.Replace;
+
+            // A requested permanent lease replaces a mapping that still has an expiry.
+            if (sameTarget && enabled && (requestedLease == 0) && (existingLease == 0))
+                return PortForwardDecision.Keep;
+
+            if (!sameTarget && !force)
+                return PortForwardDecision.Refuse;
+
+            return PortForwardDecision.Replace;
+        }
+
         internal static bool ParseBoolean(string value)
         {
+            if (value == null)
+                throw new InternetGatewayDeviceException("UPnP boolean is missing.");
+
             switch (value.Trim().ToLowerInvariant())
             {
                 case "1":
@@ -211,8 +469,247 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     return false;
 
                 default:
-                    throw new FormatException("UPnP boolean is invalid: " + value);
+                    throw new InternetGatewayDeviceException("UPnP boolean is invalid: " + value);
             }
+        }
+
+        internal static HttpClientHandler CreateHandler()
+        {
+            return new HttpClientHandler()
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false // LAN device traffic must not leave via a system/environment proxy
+            };
+        }
+
+        internal static HttpClient CreateHttpClient(HttpMessageHandler handler = null)
+        {
+            HttpClient client = (handler == null) ? new HttpClient(CreateHandler()) : new HttpClient(handler, disposeHandler: false);
+            client.MaxResponseContentBufferSize = MaxResponseLength;
+            client.Timeout = TimeSpan.FromSeconds(15);
+            return client;
+        }
+
+        internal const int MaxXmlDepth = 64;
+
+        // UPnP description and SOAP XML must not expand DTDs (billion laughs from a LAN device).
+        internal static XmlDocument LoadXmlDocument(Stream stream)
+        {
+            if (stream is null)
+                throw new ArgumentNullException(nameof(stream));
+
+            MemoryStream buffer;
+            bool disposeBuffer = false;
+            if ((stream is MemoryStream memoryStream) && memoryStream.CanSeek)
+            {
+                buffer = memoryStream;
+            }
+            else
+            {
+                buffer = new MemoryStream();
+                disposeBuffer = true;
+                stream.CopyTo(buffer);
+                buffer.Position = 0;
+            }
+
+            try
+            {
+                XmlReaderSettings settings = new XmlReaderSettings();
+                settings.DtdProcessing = DtdProcessing.Prohibit;
+                settings.XmlResolver = null;
+                settings.MaxCharactersFromEntities = 0;
+
+                long start = buffer.Position;
+                using (XmlReader depthReader = XmlReader.Create(buffer, settings))
+                {
+                    while (depthReader.Read())
+                    {
+                        if (depthReader.Depth > MaxXmlDepth)
+                            throw new InternetGatewayDeviceException("UPnP XML nesting depth exceeds the allowed maximum.");
+                    }
+                }
+
+                buffer.Position = start;
+                using (XmlReader loadReader = XmlReader.Create(buffer, settings))
+                {
+                    XmlDocument document = new XmlDocument();
+                    document.Load(loadReader);
+                    return document;
+                }
+            }
+            finally
+            {
+                if (disposeBuffer)
+                    buffer.Dispose();
+            }
+        }
+
+        // Prefer direct text children over InnerText so a hostile deep tree cannot recurse the stack.
+        internal static string ReadXmlNodeText(XmlNode node)
+        {
+            if (node is null)
+                return "";
+
+            if (!node.HasChildNodes)
+                return node.Value ?? "";
+
+            StringBuilder text = new StringBuilder();
+            foreach (XmlNode child in node.ChildNodes)
+            {
+                if ((child.NodeType == XmlNodeType.Text) || (child.NodeType == XmlNodeType.CDATA))
+                    text.Append(child.Value);
+            }
+
+            return text.ToString();
+        }
+
+        internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
+        {
+            return IsTrustedDeviceUri(uri, deviceIP, null, null);
+        }
+
+        internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
+        {
+            if ((uri is null) || (deviceIP is null) || !uri.IsAbsoluteUri)
+                return false;
+
+            if ((uri.Scheme != Uri.UriSchemeHttp) && (uri.Scheme != Uri.UriSchemeHttps))
+                return false;
+
+            // Only accept SSDP responders on RFC1918/link-local space (or the explicitly expected device); loopback is refused unless the test seam is enabled.
+            if (!IsTrustedSsdpSender(deviceIP, localIP, expectedDeviceIP))
+                return false;
+
+            if (!IPAddress.TryParse(uri.Host, out IPAddress hostIP))
+                return false;
+
+            return hostIP.Equals(deviceIP);
+        }
+
+        // Test seam only (internal; visible to the test assembly through InternalsVisibleTo). Production never sets it, so a local process cannot pose as the gateway.
+        internal static volatile bool AllowLoopbackSsdpSender;
+
+        internal static bool IsTrustedSsdpSender(IPAddress deviceIP)
+        {
+            if (deviceIP is null)
+                return false;
+
+            if (IPAddress.IsLoopback(deviceIP))
+                return AllowLoopbackSsdpSender;
+
+            if (deviceIP.IsIPv4MappedToIPv6)
+                deviceIP = deviceIP.MapToIPv4();
+
+            switch (deviceIP.AddressFamily)
+            {
+                case AddressFamily.InterNetwork:
+                    byte[] ip = deviceIP.GetAddressBytes();
+
+                    // RFC 1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+                    if (ip[0] == 10)
+                        return true;
+
+                    if ((ip[0] == 172) && ((ip[1] & 0xF0) == 16))
+                        return true;
+
+                    if ((ip[0] == 192) && (ip[1] == 168))
+                        return true;
+
+                    // 169.254.0.0/16 link-local
+                    return (ip[0] == 169) && (ip[1] == 254);
+
+                case AddressFamily.InterNetworkV6:
+                    return deviceIP.IsIPv6LinkLocal;
+
+                default:
+                    return false;
+            }
+        }
+
+        // Besides the RFC1918/link-local set, an explicitly requested device address is trusted even on other unicast space (e.g. CGNAT),
+        // while this host's own addresses are never accepted as a gateway so a local process cannot answer for it.
+        internal static bool IsTrustedSsdpSender(IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
+        {
+            if (deviceIP is null)
+                return false;
+
+            // Loopback is only ever accepted through the test seam, and is by definition an own-interface address.
+            if (IPAddress.IsLoopback(deviceIP))
+                return AllowLoopbackSsdpSender;
+
+            if (IsTrustedSsdpSender(deviceIP))
+                return !IsOwnInterfaceAddress(deviceIP, localIP) || deviceIP.Equals(expectedDeviceIP);
+
+            if (expectedDeviceIP is null)
+                return false;
+
+            if (IPAddress.IsLoopback(deviceIP) || !deviceIP.Equals(expectedDeviceIP))
+                return false;
+
+            return IsUsableUnicast(deviceIP);
+        }
+
+        static bool IsUsableUnicast(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] ip = address.GetAddressBytes();
+
+                // 0.0.0.0/8, multicast 224.0.0.0/4, reserved 240.0.0.0/4 (includes broadcast)
+                return (ip[0] != 0) && (ip[0] < 224);
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                return !address.Equals(IPAddress.IPv6Any) && !address.IsIPv6Multicast;
+
+            return false;
+        }
+
+        internal static bool IsOwnInterfaceAddress(IPAddress address, IPAddress localIP)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if ((localIP is not null) && address.Equals(localIP))
+                return true;
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface networkInterface in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in networkInterface.GetIPProperties().UnicastAddresses)
+                    {
+                        if (address.Equals(unicast.Address))
+                            return true;
+                    }
+                }
+            }
+            catch
+            {
+                // Interface enumeration is best effort; the localIP comparison above still applies.
+            }
+
+            return false;
+        }
+
+        static Uri TryCreateTrustedControlUri(Uri descriptionUri, string controlUrl, IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
+        {
+            if (string.IsNullOrWhiteSpace(controlUrl))
+                return null;
+
+            Uri controlUri;
+            if (Uri.TryCreate(controlUrl, UriKind.Absolute, out Uri absoluteUri))
+                controlUri = absoluteUri;
+            else
+                controlUri = new Uri(descriptionUri, controlUrl);
+
+            if (!IsTrustedDeviceUri(controlUri, deviceIP, localIP, expectedDeviceIP))
+                return null;
+
+            return controlUri;
         }
 
         static string XmlEscape(string value)
@@ -225,32 +722,49 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         private UpnpResponse SOAPRequest(string SOAP, string functionName)
         {
-            Exception exPPP = null;
+            return SOAPRequestWithFallback(_controlUrlWanPPP, _controlUrlWanIP, SOAP, functionName, SOAPRequest);
+        }
 
-            if (_controlUrlWanPPP != null)
+        // UPnP error codes where the device gave a definitive answer about the requested entry; trying the other WAN service cannot improve on it.
+        internal static bool IsDefinitiveErrorCode(int errorCode)
+        {
+            return (errorCode == 713) || (errorCode == 714);
+        }
+
+        internal static UpnpResponse SOAPRequestWithFallback(Uri controlUrlWanPPP, Uri controlUrlWanIP, string SOAP, string functionName, Func<Uri, string, string, string, UpnpResponse> request)
+        {
+            InternetGatewayDeviceException exPPP = null;
+
+            if (controlUrlWanPPP != null)
             {
                 try
                 {
-                    return SOAPRequest(_controlUrlWanPPP, SOAP, functionName, "WANPPPConnection");
+                    return request(controlUrlWanPPP, SOAP, functionName, "WANPPPConnection");
                 }
                 catch (InternetGatewayDeviceException ex)
                 {
+                    if (IsDefinitiveErrorCode(ex.ErrorCode))
+                        throw; //do not fall through to the other service after a definitive answer
+
                     exPPP = ex;
                 }
             }
 
-            if (_controlUrlWanIP != null)
+            if (controlUrlWanIP != null)
             {
                 try
                 {
-                    return SOAPRequest(_controlUrlWanIP, SOAP.Replace("service:WANPPPConnection:1", "service:WANIPConnection:1"), functionName, "WANIPConnection");
+                    return request(controlUrlWanIP, SOAP.Replace("service:WANPPPConnection:1", "service:WANIPConnection:1"), functionName, "WANIPConnection");
                 }
                 catch (InternetGatewayDeviceException ex)
                 {
-                    if (exPPP != null)
-                        throw new InternetGatewayDeviceException("Server returned an error.", exPPP);
-                    else
-                        throw new InternetGatewayDeviceException("Server returned an error.", ex);
+                    // keep the device error code so callers can still react to it (e.g. 713/714)
+                    int errorCode = ex.ErrorCode;
+
+                    if ((errorCode == 0) && (exPPP != null))
+                        errorCode = exPPP.ErrorCode;
+
+                    throw new InternetGatewayDeviceException(errorCode, "Server returned an error.", exPPP ?? ex);
                 }
             }
 
@@ -282,13 +796,12 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 case 402:
                 case 404:
                 case 501:
-                    throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
 
                 case 500:
                     try
                     {
-                        XmlDocument xResp = new XmlDocument();
-                        xResp.Load(response.GetResponseStream());
+                        XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                         XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                         nsMgr.AddNamespace("s", "http://schemas.xmlsoap.org/soap/envelope/");
@@ -309,11 +822,12 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                     switch (nodeChild.LocalName)
                                     {
                                         case "errorCode":
-                                            errorCode = int.Parse(nodeChild.InnerText);
+                                            if (!int.TryParse(ReadXmlNodeText(nodeChild).Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out errorCode))
+                                                errorCode = -1;
                                             break;
 
                                         case "errorDescription":
-                                            errorDescription = nodeChild.InnerText;
+                                            errorDescription = ReadXmlNodeText(nodeChild);
                                             break;
                                     }
                                 }
@@ -389,7 +903,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") ExternalPort must be a wildcard and cannot be a specific port value.");
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -414,7 +928,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") The specified value does not exists in the array.");
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -430,16 +944,15 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                     XmlNode node = xResp.SelectSingleNode("//NewExternalIPAddress/text()", nsMgr);
 
-                    return IPAddress.Parse(node.Value);
+                    return ParseExternalAddress(node == null ? null : node.Value);
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -478,8 +991,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
 
@@ -489,14 +1001,14 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node4 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node5 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new PortMappingEntry(Convert.ToInt32(node1.Value), IPAddress.Parse(node2.Value), ParseBoolean(node3.Value), node4.Value, Convert.ToInt32(node5.Value));
+                    return new PortMappingEntry(ParseInt32Node(node1, "NewInternalPort"), ParseIPAddressNode(node2, "NewInternalClient"), ParseBoolean(RequireNodeValue(node3, "NewEnabled")), DescriptionOrEmpty(node4 == null ? null : node4.Value), ParseInt32Node(node5, "NewLeaseDuration"));
 
                 case 714:
                     //The specified value does not exists in the array
                     return null;
 
                 default:
-                    throw new InternetGatewayDeviceException(statusCode, "UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException(statusCode, "UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
             }
         }
@@ -534,17 +1046,16 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             {
                 case 200:
                     //success
-                    XmlDocument xResp = new XmlDocument();
-                    xResp.Load(response.GetResponseStream());
+                    XmlDocument xResp = LoadXmlDocument(response.GetResponseStream());
 
                     XmlNamespaceManager nsMgr = new XmlNamespaceManager(xResp.NameTable);
                     XmlNode node1 = xResp.SelectSingleNode("//NewRemoteHost/text()", nsMgr);
 
                     IPAddress RemoteHost;
-                    if (node1 == null)
+                    if ((node1 == null) || string.IsNullOrWhiteSpace(node1.Value))
                         RemoteHost = IPAddress.Any;
                     else
-                        RemoteHost = IPAddress.Parse(node1.Value);
+                        RemoteHost = ParseIPAddressNode(node1, "NewRemoteHost");
 
                     XmlNode node2 = xResp.SelectSingleNode("//NewExternalPort/text()", nsMgr);
                     XmlNode node3 = xResp.SelectSingleNode("//NewProtocol/text()", nsMgr);
@@ -554,38 +1065,52 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node7 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node8 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new GenericPortMappingEntry(RemoteHost, Convert.ToInt32(node2.Value), (ProtocolType)Enum.Parse(typeof(ProtocolType), node3.Value, true), Convert.ToInt32(node4.Value), IPAddress.Parse(node5.Value), ParseBoolean(node6.Value), node7.Value, Convert.ToInt32(node8.Value));
+                    return new GenericPortMappingEntry(RemoteHost, ParseInt32Node(node2, "NewExternalPort"), ParseProtocolNode(node3, "NewProtocol"), ParseInt32Node(node4, "NewInternalPort"), ParseIPAddressNode(node5, "NewInternalClient"), ParseBoolean(RequireNodeValue(node6, "NewEnabled")), DescriptionOrEmpty(node7 == null ? null : node7.Value), ParseInt32Node(node8, "NewLeaseDuration"));
 
                 case 713:
                     //The specified array index is out of bound
                     return null;
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
             }
         }
 
         public bool ForwardPort(ProtocolType protocol, int externalPort, IPEndPoint internalEP, string description = "", bool force = false, uint leaseDuration = 0)
         {
+            PortMappingEntry portMap;
+
             try
             {
-                PortMappingEntry portMap = GetSpecificPortMappingEntry(protocol, externalPort);
-
-                if (portMap != null)
-                {
-                    bool sameTarget = portMap.InternalEP.Equals(internalEP);
-                    if (sameTarget && portMap.Enabled && (leaseDuration == 0))
-                        return true;
-
-                    if (!sameTarget && !force)
-                        return false;
-
-                    DeletePortMapping(protocol, externalPort);
-                }
+                portMap = GetSpecificPortMappingEntry(protocol, externalPort);
+            }
+            catch (InternetGatewayDeviceException ex) when (ex.ErrorCode == 714)
+            {
+                portMap = null;
             }
             catch
-            { }
+            {
+                // Lookup failed for a reason other than "not found". Do not overwrite an existing mapping.
+                if (!force)
+                    return false;
+
+                portMap = null;
+            }
+
+            if (portMap != null)
+            {
+                bool sameTarget = portMap.InternalEP.Equals(internalEP);
+                PortForwardDecision decision = DecidePortForward(true, sameTarget, portMap.Enabled, portMap.LeaseDuration, leaseDuration, force);
+
+                if (decision == PortForwardDecision.Keep)
+                    return true;
+
+                if (decision == PortForwardDecision.Refuse)
+                    return false;
+
+                DeletePortMapping(protocol, externalPort);
+            }
 
             try
             {
@@ -610,7 +1135,68 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         #endregion
 
-        static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction)
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength)
+        {
+            CopyResponseBody(source, destination, maxLength, ResponseBodyTimeoutMilliseconds, default);
+        }
+
+        internal static void CopyResponseBody(Stream source, Stream destination, int maxLength, int readTimeoutMilliseconds, CancellationToken cancellationToken = default)
+        {
+            if (maxLength < 1)
+                throw new ArgumentOutOfRangeException(nameof(maxLength));
+
+            ApplyReadTimeout(source, readTimeoutMilliseconds);
+
+            // HttpClient response streams often report CanTimeout=false, so ReadTimeout is a no-op.
+            // Enforce a deadline with ReadAsync + CancellationToken instead.
+            using (CancellationTokenSource timeout = CreateBodyReadTimeout(readTimeoutMilliseconds, cancellationToken))
+            {
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int read;
+
+                try
+                {
+                    while ((read = source.ReadAsync(buffer.AsMemory(0, buffer.Length), timeout.Token).AsTask().GetAwaiter().GetResult()) > 0)
+                    {
+                        total += read;
+                        if (total > maxLength)
+                            throw new InternetGatewayDeviceException("UPnP response exceeds the allowed maximum.");
+
+                        destination.Write(buffer, 0, read);
+                    }
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    throw new InternetGatewayDeviceException("UPnP response body read timed out.");
+                }
+            }
+        }
+
+        internal static CancellationTokenSource CreateBodyReadTimeout(int readTimeoutMilliseconds, CancellationToken cancellationToken = default)
+        {
+            CancellationTokenSource source = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource();
+
+            if (readTimeoutMilliseconds >= 1)
+                source.CancelAfter(readTimeoutMilliseconds);
+
+            return source;
+        }
+
+        internal static void ApplyReadTimeout(Stream stream, int readTimeoutMilliseconds)
+        {
+            if ((stream == null) || (readTimeoutMilliseconds < 1) || !stream.CanTimeout)
+                return;
+
+            try
+            {
+                stream.ReadTimeout = readTimeoutMilliseconds;
+            }
+            catch (InvalidOperationException)
+            { }
+        }
+
+        internal static UpnpResponse Send(HttpMethod method, Uri uri, byte[] body, string contentType, string soapAction, CancellationToken cancellationToken = default)
         {
             using (HttpRequestMessage request = new HttpRequestMessage(method, uri))
             {
@@ -627,13 +1213,13 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                 try
                 {
-                    using (HttpResponseMessage response = _httpClient.Send(request))
+                    using (HttpResponseMessage response = _httpClient.Send(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
                     {
                         using (Stream stream = response.Content.ReadAsStream())
                         {
                             using (MemoryStream copy = new MemoryStream())
                             {
-                                stream.CopyTo(copy);
+                                CopyResponseBody(stream, copy, MaxResponseLength, ResponseBodyTimeoutMilliseconds, cancellationToken);
                                 return new UpnpResponse((int)response.StatusCode, response.ReasonPhrase ?? "", copy.ToArray());
                             }
                         }
@@ -650,7 +1236,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             }
         }
 
-        sealed class UpnpResponse : IDisposable
+        internal sealed class UpnpResponse : IDisposable
         {
             readonly MemoryStream _body;
 

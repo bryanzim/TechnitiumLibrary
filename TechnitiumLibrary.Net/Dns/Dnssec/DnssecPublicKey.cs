@@ -34,8 +34,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         protected DnssecPublicKey()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         protected DnssecPublicKey(byte[] rawPublicKey)
         {
@@ -51,6 +53,9 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             switch (algorithm)
             {
                 case DnssecAlgorithm.RSAMD5:
+                    // RFC 8624: MUST NOT validate RSAMD5 signatures.
+                    return new DnssecPublicKey(rawPublicKey);
+
                 case DnssecAlgorithm.RSASHA1:
                 case DnssecAlgorithm.RSASHA256:
                 case DnssecAlgorithm.RSASHA512:
@@ -84,7 +89,7 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             s.Write(_rawPublicKey);
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

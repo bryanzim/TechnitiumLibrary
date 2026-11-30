@@ -30,7 +30,8 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void KeyUriEncodesSpacesAndRejectsAMissingValue()
         {
-            AuthenticatorKeyUri uri = new AuthenticatorKeyUri("totp", "Foo Bar", "user", "AAAA");
+            string secret = Base32.ToBase32String(Encoding.ASCII.GetBytes("12345678901234567890"), true);
+            AuthenticatorKeyUri uri = new AuthenticatorKeyUri("totp", "Foo Bar", "user", secret);
 
             Assert.Contains("Foo%20Bar", uri.ToString(), StringComparison.Ordinal);
             Assert.DoesNotContain("Foo+Bar", uri.ToString(), StringComparison.Ordinal);
@@ -39,8 +40,53 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("Foo Bar", parsed.Issuer);
             Assert.Equal("user", parsed.AccountName);
 
-            Assert.Throws<ArgumentOutOfRangeException>(() => new AuthenticatorKeyUri("totp", "Example", "alice", "AAAA", period: 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new AuthenticatorKeyUri("totp", "Example", "alice", secret, period: 0));
             Assert.Throws<ArgumentException>(() => AuthenticatorKeyUri.Parse("otpauth://totp/Example:alice@google.com?secret=JBSWY3DPEHPK3PXP&issuer"));
+        }
+
+        [Fact]
+        public void TotpValidationCapsTheFudgeWindow()
+        {
+            Assert.Equal(2, Authenticator.MaxTotpFudge);
+
+            Authenticator authenticator = Create(6);
+            string current = authenticator.GetTOTP();
+#pragma warning disable CS0618 // IsTOTPValid is obsolete; still exercised for compatibility.
+            Assert.True(authenticator.IsTOTPValid(current));
+            Assert.False(authenticator.IsTOTPValid(current)); // consumes the step like TryValidateTOTP
+
+            string farFuture = authenticator.GetTOTP(DateTime.UtcNow.AddSeconds(authenticator.KeyUri.Period * 10));
+            Assert.False(authenticator.IsTOTPValid(farFuture, 255));
+#pragma warning restore CS0618
+        }
+
+        [Fact]
+        public void TryValidateTotpRejectsReplayOfTheSameStep()
+        {
+            using (Authenticator authenticator = Create(8))
+            {
+                string current = authenticator.GetTOTP();
+                Assert.True(authenticator.TryValidateTOTP(current, out long step));
+                Assert.True(step >= 0);
+                Assert.False(authenticator.TryValidateTOTP(current, out _));
+                Assert.Equal(step, authenticator.LastAcceptedStep);
+            }
+        }
+
+        [Fact]
+        public void SecretsMustBeAtLeastOneHundredTwentyEightBits()
+        {
+            Assert.Equal(16, AuthenticatorKeyUri.MinSecretBytes);
+            Assert.Equal(20, AuthenticatorKeyUri.DefaultSecretBytes);
+
+            Assert.Throws<ArgumentException>(() => new AuthenticatorKeyUri("totp", "Example", "user", "AAAA"));
+            Assert.Throws<ArgumentException>(() => AuthenticatorKeyUri.Parse("otpauth://totp/Example:user?secret=&issuer=Example"));
+            Assert.Throws<ArgumentOutOfRangeException>(() => AuthenticatorKeyUri.Generate("Example", "user", keySize: 8));
+            string strongSecret = Base32.ToBase32String(Encoding.ASCII.GetBytes("12345678901234567890"), true);
+            Assert.Throws<NotSupportedException>(() => new AuthenticatorKeyUri("totp", "Example", "user", strongSecret, algorithm: "MD5"));
+
+            AuthenticatorKeyUri generated = AuthenticatorKeyUri.Generate("Example", "user");
+            Assert.True(Base32.FromBase32String(generated.Secret).Length >= AuthenticatorKeyUri.MinSecretBytes);
         }
 
         static Authenticator Create(int digits)

@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2022  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
+using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
 
 namespace TechnitiumLibrary.Net.Dns.Dnssec
@@ -37,6 +38,9 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
         public DnssecEcdsaPublicKey(ECParameters ecdsaPublicKey)
         {
             _ecdsaPublicKey = ecdsaPublicKey;
+
+            if ((_ecdsaPublicKey.Q.X is null) || (_ecdsaPublicKey.Q.Y is null))
+                throw new InvalidOperationException();
 
             if (_ecdsaPublicKey.Curve.Oid.Value == ECCurve.NamedCurves.nistP256.Oid.Value)
             {
@@ -65,6 +69,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
             {
                 case DnssecAlgorithm.ECDSAP256SHA256:
                     {
+                        //RFC 6605 section 4: Q is exactly 64 octets for P-256.
+                        if ((rawPublicKey is null) || (rawPublicKey.Length != 64))
+                            throw new DnsClientException("DNSSEC ECDSA P-256 public key must be exactly 64 octets.");
+
                         byte[] x = new byte[32];
                         byte[] y = new byte[32];
 
@@ -78,6 +86,10 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
                 case DnssecAlgorithm.ECDSAP384SHA384:
                     {
+                        //RFC 6605 section 4: Q is exactly 96 octets for P-384.
+                        if ((rawPublicKey is null) || (rawPublicKey.Length != 96))
+                            throw new DnsClientException("DNSSEC ECDSA P-384 public key must be exactly 96 octets.");
+
                         byte[] x = new byte[48];
                         byte[] y = new byte[48];
 
@@ -100,9 +112,17 @@ namespace TechnitiumLibrary.Net.Dns.Dnssec
 
         public override bool IsSignatureValid(byte[] hash, byte[] signature, HashAlgorithmName hashAlgorithm)
         {
-            using (ECDsa ecdsa = ECDsa.Create(_ecdsaPublicKey))
+            try
             {
-                return ecdsa.VerifyHash(hash, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                using (ECDsa ecdsa = ECDsa.Create(_ecdsaPublicKey))
+                {
+                    return ecdsa.VerifyHash(hash, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                }
+            }
+            catch (CryptographicException)
+            {
+                //A wrong-length signature is invalid. Callers treat false as Bogus.
+                return false;
             }
         }
 

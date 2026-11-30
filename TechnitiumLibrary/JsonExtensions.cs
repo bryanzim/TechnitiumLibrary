@@ -121,7 +121,7 @@ namespace TechnitiumLibrary
             }
         }
 
-        private static Dictionary<TKey, TValue>? ReadArrayAsMap<TKey, TValue>(JsonElement jsonArray, Func<JsonElement, Tuple<TKey, TValue>> getObject) where TKey : notnull
+        private static Dictionary<TKey, TValue>? ReadArrayAsMap<TKey, TValue>(JsonElement jsonArray, Func<JsonElement, Tuple<TKey, TValue>?> getObject) where TKey : notnull
         {
             switch (jsonArray.ValueKind)
             {
@@ -130,7 +130,7 @@ namespace TechnitiumLibrary
 
                     foreach (JsonElement jsonItem in jsonArray.EnumerateArray())
                     {
-                        Tuple<TKey, TValue> item = getObject(jsonItem);
+                        Tuple<TKey, TValue>? item = getObject(jsonItem);
                         if (item is not null)
                             map.Add(item.Item1, item.Item2);
                     }
@@ -145,7 +145,7 @@ namespace TechnitiumLibrary
             }
         }
 
-        private static Dictionary<TKey, TValue>? ReadObjectAsMap<TKey, TValue>(JsonElement jsonMap, Func<string, JsonElement, Tuple<TKey, TValue>> getObject) where TKey : notnull
+        private static Dictionary<TKey, TValue>? ReadObjectAsMap<TKey, TValue>(JsonElement jsonMap, Func<string, JsonElement, Tuple<TKey, TValue>?> getObject) where TKey : notnull
         {
             switch (jsonMap.ValueKind)
             {
@@ -154,7 +154,7 @@ namespace TechnitiumLibrary
 
                     foreach (JsonProperty jsonProperty in jsonMap.EnumerateObject())
                     {
-                        Tuple<TKey, TValue> item = getObject(jsonProperty.Name, jsonProperty.Value);
+                        Tuple<TKey, TValue>? item = getObject(jsonProperty.Name, jsonProperty.Value);
                         if (item is not null)
                             map.Add(item.Item1, item.Item2);
                     }
@@ -327,8 +327,21 @@ namespace TechnitiumLibrary
 
         public static T? GetPropertyValue<T>(this JsonElement jsonElement, string propertyName, Func<string, T> parse, T? defaultValue)
         {
-            if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue) && (jsonValue.ValueKind == JsonValueKind.String))
-                return parse(jsonValue.ToString());
+            if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue))
+            {
+                switch (jsonValue.ValueKind)
+                {
+                    case JsonValueKind.String:
+                        return parse(jsonValue.ToString());
+
+                    case JsonValueKind.Null:
+                        return defaultValue; //explicit null is treated as not set
+
+                    default:
+                        // same failure type as GetBoolean/GetInt32 for a mistyped property; do not silently apply the default
+                        throw new InvalidOperationException("The JSON property '" + propertyName + "' must be a string but was " + jsonValue.ValueKind + ".");
+                }
+            }
 
             return defaultValue;
         }
@@ -336,12 +349,39 @@ namespace TechnitiumLibrary
         public static T GetPropertyEnumValue<T>(this JsonElement jsonElement, string propertyName, T defaultValue) where T : struct
         {
             if (jsonElement.TryGetProperty(propertyName, out JsonElement jsonValue))
-                return Enum.Parse<T>(jsonValue.ToString(), true);
+            {
+                string text = jsonValue.ToString();
+                if (string.IsNullOrWhiteSpace(text))
+                    return defaultValue;
+
+                // Reject numeric and comma-combined values that Enum.Parse would otherwise accept.
+                if (IsNumericOrCombinedEnumText(text))
+                    throw new FormatException("JSON property '" + propertyName + "' is not a valid " + typeof(T).Name + " value.");
+
+                if (!Enum.TryParse(text, true, out T parsed) || !Enum.IsDefined(typeof(T), parsed))
+                    throw new FormatException("JSON property '" + propertyName + "' is not a valid " + typeof(T).Name + " value.");
+
+                return parsed;
+            }
 
             return defaultValue;
         }
 
-        public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T> values)
+        // Enum names may legitimately contain digits (Tls13, Http2); only a leading digit or sign (numeric form) or any comma (flag combination) is rejected.
+        static bool IsNumericOrCombinedEnumText(string text)
+        {
+            string trimmed = text.Trim();
+            if (trimmed.Length == 0)
+                return false;
+
+            if (text.Contains(','))
+                return true;
+
+            char first = trimmed[0];
+            return char.IsDigit(first) || (first == '+') || (first == '-');
+        }
+
+        public static void WriteStringArray<T>(this Utf8JsonWriter jsonWriter, string propertyName, IReadOnlyCollection<T>? values)
         {
             jsonWriter.WritePropertyName(propertyName);
             jsonWriter.WriteStartArray();

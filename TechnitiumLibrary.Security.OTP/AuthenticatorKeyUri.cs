@@ -52,11 +52,15 @@ namespace TechnitiumLibrary.Security.OTP
             if (algorithm is null)
                 algorithm = "SHA1";
 
+            EnsureSupportedAlgorithm(algorithm);
+
             if ((digits < 6) || (digits > 8))
                 throw new ArgumentOutOfRangeException(nameof(digits), "The digits value must be in 6-8 range.");
 
-            if (period < 1)
-                throw new ArgumentOutOfRangeException(nameof(period), "The period value must be a positive integer.");
+            if ((period < 1) || (period > 86400))
+                throw new ArgumentOutOfRangeException(nameof(period), "The period value must be in 1-86400 range.");
+
+            EnsureSecretStrength(secret);
 
             _type = type;
             _issuer = issuer;
@@ -71,14 +75,45 @@ namespace TechnitiumLibrary.Security.OTP
 
         #region static
 
-        public static AuthenticatorKeyUri Generate(string issuer, string accountName, int keySize = 10, string algorithm = "SHA1", int digits = 6, int period = 30)
+        // RFC 4226 recommends at least 128 bits of secret key material.
+        public const int MinSecretBytes = 16;
+        public const int DefaultSecretBytes = 20;
+
+        public static AuthenticatorKeyUri Generate(string issuer, string accountName, int keySize = DefaultSecretBytes, string algorithm = "SHA1", int digits = 6, int period = 30)
         {
+            if ((keySize < MinSecretBytes) || (keySize > 64))
+                throw new ArgumentOutOfRangeException(nameof(keySize), "The key size must be between " + MinSecretBytes + " and 64 bytes.");
+
             Span<byte> key = stackalloc byte[keySize];
             RandomNumberGenerator.Fill(key);
 
             string secret = Base32.ToBase32String(key, true);
 
             return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+        }
+
+        internal static void EnsureSupportedAlgorithm(string algorithm)
+        {
+            switch (algorithm.ToUpperInvariant())
+            {
+                case "SHA1":
+                case "SHA256":
+                case "SHA512":
+                    return;
+
+                default:
+                    throw new NotSupportedException("OTP algorithm is not supported: " + algorithm);
+            }
+        }
+
+        internal static void EnsureSecretStrength(string secret)
+        {
+            if (string.IsNullOrWhiteSpace(secret))
+                throw new ArgumentException("The authenticator secret must not be empty.", nameof(secret));
+
+            byte[] key = Base32.FromBase32String(secret);
+            if ((key is null) || (key.Length < MinSecretBytes))
+                throw new ArgumentException("The authenticator secret must decode to at least " + MinSecretBytes + " bytes.", nameof(secret));
         }
 
         public static AuthenticatorKeyUri Parse(string keyUri)
@@ -99,20 +134,24 @@ namespace TechnitiumLibrary.Security.OTP
             int digits = 6;
             int period = 30;
 
-            string[] pathParts = keyUri.AbsolutePath.Split('/');
-            if (pathParts.Length != 2)
+            // Split the label on the first literal ':' before decoding so an issuer that
+            // contains an encoded colon (%3A) is not mis-split into account name pieces.
+            string escapedPath = keyUri.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
+            if (escapedPath.StartsWith('/'))
+                escapedPath = escapedPath.Substring(1);
+
+            if ((escapedPath.Length == 0) || escapedPath.Contains('/'))
                 throw new ArgumentException("Failed to generate OTP: the key URI format is invalid.");
 
-            string label = HttpUtility.UrlDecode(pathParts[1]);
-            string[] labelParts = label.Split(':', 2);
-            if (labelParts.Length == 1)
+            int separator = escapedPath.IndexOf(':');
+            if (separator < 0)
             {
-                accountName = labelParts[0];
+                accountName = HttpUtility.UrlDecode(escapedPath);
             }
             else
             {
-                issuer = labelParts[0];
-                accountName = labelParts[1];
+                issuer = HttpUtility.UrlDecode(escapedPath.Substring(0, separator));
+                accountName = HttpUtility.UrlDecode(escapedPath.Substring(separator + 1));
             }
 
             string[] queryParts = keyUri.Query.TrimStart('?').Split('&');

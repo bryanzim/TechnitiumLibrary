@@ -47,8 +47,10 @@ namespace TechnitiumLibrary.Net.Http
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private HttpResponse()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         #endregion
 
@@ -66,65 +68,95 @@ namespace TechnitiumLibrary.Net.Http
                 byte[] buffer = new byte[BUFFER_SIZE];
                 int offset = 0;
                 int length = 0;
-                int crlfCount = 0;
+                int headerState = 0;
 
-                while (crlfCount != 4)
+                while (true)
                 {
                     length = await readStream.ReadAsync(buffer, cancellationToken);
                     if (length < 1)
                         throw new EndOfStreamException();
 
+                    bool completed = false;
+
                     for (offset = 0; offset < length; offset++)
                     {
-                        switch (buffer[offset])
-                        {
-                            case 13: //CR
-                            case 10: //LF
-                                crlfCount++;
-                                break;
-
-                            default:
-                                crlfCount = 0;
-                                continue;
-                        }
-
-                        if (crlfCount == 4)
+                        if (HttpHeaderBlock.Advance(ref headerState, buffer[offset]))
                         {
                             offset++;
-                            break; //http request completed
+                            completed = true;
+                            break; //http response completed
                         }
                     }
 
                     headerBuffer.Write(buffer, 0, offset);
+                    HttpHeaderBlock.EnsureFits((int)headerBuffer.Length);
+
+                    if (completed)
+                        break;
                 }
 
                 //parse http header data from memory stream
-                headerBuffer.Position = 0;
-                StreamReader sR = new StreamReader(headerBuffer);
+                byte[] headerBytes = headerBuffer.GetBuffer();
+                int headerCount = (int)headerBuffer.Length;
+                int lineOffset = 0;
 
-                string[] requestParts = sR.ReadLine().Split(spaceSeparator, 3);
+                if (!HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string statusLine))
+                    throw new InvalidDataException("Invalid HTTP response.");
+
+                string[] requestParts = statusLine.Split(spaceSeparator, 3);
 
                 if (requestParts.Length != 3)
-                    throw new InvalidDataException("Invalid HTTP request.");
+                    throw new InvalidDataException("Invalid HTTP response.");
 
                 httpResponse._protocol = requestParts[0];
-                httpResponse._statusCode = int.Parse(requestParts[1]);
+                if (!int.TryParse(requestParts[1], out int statusCode) || (statusCode < 100) || (statusCode > 599))
+                    throw new InvalidDataException("Invalid HTTP response status code.");
+
+                httpResponse._statusCode = statusCode;
                 httpResponse._statusMessage = requestParts[2];
 
-                while (true)
+                bool sawBlankLine = false;
+
+                while (HttpHeaderBlock.TryReadLine(headerBytes, headerCount, ref lineOffset, out string line))
                 {
-                    string line = sR.ReadLine();
-                    if (string.IsNullOrEmpty(line))
+                    if (line.Length == 0)
+                    {
+                        sawBlankLine = true;
                         break;
+                    }
 
                     string[] parts = line.Split(colonSeparator, 2);
                     if (parts.Length != 2)
                         throw new InvalidDataException("Invalid HTTP response.");
 
-                    httpResponse._headers.Add(parts[0], parts[1]);
+                    try
+                    {
+                        httpResponse._headers.Add(parts[0], parts[1]);
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        throw new InvalidDataException("Invalid HTTP response header.", ex);
+                    }
                 }
 
-                string strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
+                if (!sawBlankLine)
+                    throw new InvalidDataException("Invalid HTTP response.");
+
+                // 1xx, 204, and 304 never carry a body. Length headers must not consume the next message.
+                bool hasBody = (httpResponse._statusCode >= 200) && (httpResponse._statusCode != 204) && (httpResponse._statusCode != 304);
+                if (!hasBody)
+                {
+                    if (length > offset)
+                        readStream.Unread(buffer, offset, length - offset);
+
+                    return httpResponse;
+                }
+
+                string? strTransferEncoding = httpResponse._headers[HttpRequestHeader.TransferEncoding];
+                string strContentLength = httpResponse._headers[HttpRequestHeader.ContentLength];
+                if (!string.IsNullOrEmpty(strTransferEncoding) && !string.IsNullOrEmpty(strContentLength))
+                    throw new HttpRequestException("Messages must not include both Transfer-Encoding and Content-Length.");
+
                 if (!string.IsNullOrEmpty(strTransferEncoding))
                 {
                     if (!strTransferEncoding.Trim().Equals("chunked", StringComparison.OrdinalIgnoreCase))
@@ -134,7 +166,6 @@ namespace TechnitiumLibrary.Net.Http
                     return httpResponse;
                 }
 
-                string strContentLength = httpResponse._headers[HttpRequestHeader.ContentLength];
                 if (!string.IsNullOrEmpty(strContentLength))
                 {
                     if (!HttpRequest.TryParseContentLength(strContentLength, out int contentLength))
@@ -151,15 +182,7 @@ namespace TechnitiumLibrary.Net.Http
                     return httpResponse;
                 }
 
-                bool hasBody = (httpResponse._statusCode >= 200) && (httpResponse._statusCode != 204) && (httpResponse._statusCode != 304);
-                if (hasBody)
-                {
-                    httpResponse._outputStream = new HttpContentStream(readStream, buffer, offset, length);
-                    return httpResponse;
-                }
-
-                if (length > offset)
-                    readStream.Unread(buffer, offset, length - offset);
+                httpResponse._outputStream = new HttpContentStream(readStream, buffer, offset, length);
             }
 
             return httpResponse;

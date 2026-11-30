@@ -36,29 +36,32 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
     {
         #region variables
 
-        readonly HttpClient _httpClient;
-        UdpTunnelProxy _udpTunnelProxy;
+        internal const int MaxDnsMessageLength = 65535;
 
-        bool _pooled;
-        DateTime _lastQueried;
+        readonly HttpClient _httpClient;
+        UdpTunnelProxy? _udpTunnelProxy;
+        readonly SemaphoreSlim _udpTunnelSemaphore = new SemaphoreSlim(1, 1);
 
         #endregion
 
         #region constructor
 
-        public HttpsClientConnection(NameServerAddress server, NetProxy proxy)
+        public HttpsClientConnection(NameServerAddress server, NetProxy? proxy)
             : base(server, proxy)
         {
             if (server.Protocol != DnsTransportProtocol.Https)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
 
+            ValidateDohScheme(server);
+
             SocketsHttpHandler handler = new SocketsHttpHandler();
             handler.EnableMultipleHttp2Connections = true;
             handler.UseProxy = false;
+            handler.AllowAutoRedirect = false; //DoH must not follow redirects to an untrusted Location
 
             if (DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Scheme, "h3"))
             {
-                handler.AllowAutoRedirect = false; //disable redirect since next call may bypass proxy tunnel
+                handler.SslOptions.TargetHost = Http3SslTargetHost(_server.DoHEndPoint);
             }
             else
             {
@@ -69,8 +72,30 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             }
 
             _httpClient = new HttpClient(handler);
+            _httpClient.MaxResponseContentBufferSize = MaxDnsMessageLength;
             _httpClient.DefaultRequestHeaders.Add("accept", "application/dns-message");
             _httpClient.DefaultRequestHeaders.Add("user-agent", "DoH client");
+        }
+
+        // Defence in depth: refuse to send DNS queries in cleartext unless the address was explicitly opted in.
+        internal static void ValidateDohScheme(NameServerAddress server)
+        {
+            Uri? dohEndPoint = server.DoHEndPoint;
+            if (dohEndPoint is null)
+                throw new ArgumentException("Name server does not have a DoH endpoint.", nameof(server));
+
+            NameServerAddress.ValidateDohScheme(dohEndPoint, server.AllowInsecureHttp);
+        }
+
+        internal static string Http3SslTargetHost(Uri dohEndPoint)
+        {
+            string host = dohEndPoint.Host;
+
+            // h3 is not a known Uri scheme, so an IPv6 host keeps its brackets.
+            if ((host.Length > 2) && (host[0] == '[') && (host[host.Length - 1] == ']'))
+                return host.Substring(1, host.Length - 2);
+
+            return host;
         }
 
         #endregion
@@ -79,7 +104,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && !_pooled)
+            if (disposing && !Pooled)
             {
                 _httpClient?.Dispose();
                 _udpTunnelProxy?.Dispose();
@@ -88,7 +113,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected override ValueTask DisposeAsyncCore()
         {
-            if (!_pooled)
+            if (!Pooled)
             {
                 _httpClient?.Dispose();
                 _udpTunnelProxy?.Dispose();
@@ -110,7 +135,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (_server.IsIPEndPointStale)
                     await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
 
-                if (_server.IPEndPoint.Port == context.DnsEndPoint.Port)
+                if (_server.IPEndPoint!.Port == context.DnsEndPoint.Port)
                     remoteEP = _server.IPEndPoint;
                 else
                     remoteEP = new IPEndPoint(_server.IPEndPoint.Address, context.DnsEndPoint.Port);
@@ -122,59 +147,67 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             Socket socket = new Socket(remoteEP.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            switch (remoteEP.AddressFamily)
-            {
-                case AddressFamily.InterNetwork:
-                    Tuple<IPEndPoint, byte[]> ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
-                    if (ipv4SourceEP is not null)
-                    {
-                        if (ipv4SourceEP.Item2 is not null)
-                            socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv4SourceEP.Item2);
-
-                        //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
-                        if (OperatingSystem.IsLinux())
-                            socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
-
-                        socket.Bind(ipv4SourceEP.Item1);
-                    }
-
-                    break;
-
-                case AddressFamily.InterNetworkV6:
-                    Tuple<IPEndPoint, byte[]> ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
-                    if (ipv6SourceEP is not null)
-                    {
-                        if (ipv6SourceEP.Item2 is not null)
-                            socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv6SourceEP.Item2);
-
-                        //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
-                        if (OperatingSystem.IsLinux())
-                            socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
-
-                        socket.Bind(ipv6SourceEP.Item1);
-                    }
-
-                    break;
-            }
-
-            await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken1)
-            {
-                await socket.ConnectAsync(remoteEP, cancellationToken1);
-            }, 30000, cancellationToken);
-
-            socket.NoDelay = true;
-
             try
             {
-                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 2);
-                socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3); //IPPROTO_TCP.TCP_KEEPCNT - supported with Windows 10, version 1703 and above
+                switch (remoteEP.AddressFamily)
+                {
+                    case AddressFamily.InterNetwork:
+                        Tuple<IPEndPoint, byte[]?>? ipv4SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv4SourceEP();
+                        if (ipv4SourceEP is not null)
+                        {
+                            if (ipv4SourceEP.Item2 is not null)
+                                socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv4SourceEP.Item2);
+
+                            //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
+                            if (OperatingSystem.IsLinux())
+                                socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
+
+                            socket.Bind(ipv4SourceEP.Item1);
+                        }
+
+                        break;
+
+                    case AddressFamily.InterNetworkV6:
+                        Tuple<IPEndPoint, byte[]?>? ipv6SourceEP = IPAddress.IsLoopback(remoteEP.Address) ? null : GetIPv6SourceEP();
+                        if (ipv6SourceEP is not null)
+                        {
+                            if (ipv6SourceEP.Item2 is not null)
+                                socket.SetRawSocketOption(SOL_SOCKET, SO_BINDTODEVICE, ipv6SourceEP.Item2);
+
+                            //Inform the kernel to not reserve an ephemeral port when using bind(2) with a port number of 0.  The port will later be automatically chosen at connect(2) time, in a way that allows sharing a source port as long as the 4-tuple is unique.
+                            if (OperatingSystem.IsLinux())
+                                socket.SetRawSocketOption(IPPROTO_IP, IP_BIND_ADDRESS_NO_PORT, [1, 0, 0, 0]);
+
+                            socket.Bind(ipv6SourceEP.Item1);
+                        }
+
+                        break;
+                }
+
+                await TaskExtensions.TimeoutAsync(async delegate (CancellationToken cancellationToken1)
+                {
+                    await socket.ConnectAsync(remoteEP, cancellationToken1);
+                }, 30000, cancellationToken);
+
+                socket.NoDelay = true;
+
+                try
+                {
+                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 10);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 2);
+                    socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3); //IPPROTO_TCP.TCP_KEEPCNT - supported with Windows 10, version 1703 and above
+                }
+                catch
+                { }
+
+                return new NetworkStream(socket, true);
             }
             catch
-            { }
-
-            return new NetworkStream(socket, true);
+            {
+                socket.Dispose();
+                throw;
+            }
         }
 
         private async ValueTask<Stream> ProxyConnectCallback(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
@@ -183,7 +216,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             if (!_server.IsIPEndPointStale && DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Host, context.DnsEndPoint.Host))
             {
-                if (_server.IPEndPoint.Port == context.DnsEndPoint.Port)
+                if (_server.IPEndPoint!.Port == context.DnsEndPoint.Port)
                     remoteEP = _server.IPEndPoint;
                 else
                     remoteEP = new IPEndPoint(_server.IPEndPoint.Address, context.DnsEndPoint.Port);
@@ -195,10 +228,35 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             Socket socket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
             {
-                return _proxy.ConnectAsync(remoteEP, cancellationToken1);
+                return _proxy!.ConnectAsync(remoteEP, cancellationToken1);
             }, 30000, cancellationToken);
 
             return new NetworkStream(socket, true);
+        }
+
+        // Concurrent queries on a pooled h3 connection must share one UDP tunnel: without serialization each caller sees it missing/broken, creates its own and orphans the others.
+        internal async Task<UdpTunnelProxy> GetUdpTunnelProxyAsync(Func<CancellationToken, Task<UdpTunnelProxy>> createTunnelProxyAsync, CancellationToken cancellationToken)
+        {
+            UdpTunnelProxy? udpTunnelProxy = Volatile.Read(ref _udpTunnelProxy);
+            if ((udpTunnelProxy is not null) && !udpTunnelProxy.IsBroken)
+                return udpTunnelProxy;
+
+            await _udpTunnelSemaphore.WaitAsync(cancellationToken);
+            try
+            {
+                udpTunnelProxy = _udpTunnelProxy;
+                if ((udpTunnelProxy is not null) && !udpTunnelProxy.IsBroken)
+                    return udpTunnelProxy;
+
+                udpTunnelProxy = await createTunnelProxyAsync(cancellationToken);
+                Volatile.Write(ref _udpTunnelProxy, udpTunnelProxy);
+
+                return udpTunnelProxy;
+            }
+            finally
+            {
+                _udpTunnelSemaphore.Release();
+            }
         }
 
         private async Task<HttpRequestMessage> GetHttpRequestAsync(byte[] requestBuffer, CancellationToken cancellationToken)
@@ -215,22 +273,33 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (_server.IsIPEndPointStale)
                         await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
 
-                    if ((_udpTunnelProxy is null) || _udpTunnelProxy.IsBroken)
+                    IPEndPoint serverEP = _server.IPEndPoint!;
+
+                    UdpTunnelProxy udpTunnelProxy = await GetUdpTunnelProxyAsync(delegate (CancellationToken cancellationToken1)
                     {
                         IPEndPoint bindEP;
 
-                        if (_server.IPEndPoint.AddressFamily == AddressFamily.InterNetworkV6)
+                        if (serverEP.AddressFamily == AddressFamily.InterNetworkV6)
                             bindEP = new IPEndPoint(IPAddress.IPv6Any, 0);
                         else
                             bindEP = new IPEndPoint(IPAddress.Any, 0);
 
                         Socket remoteSocket = new Socket(bindEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                        remoteSocket.Bind(bindEP);
 
-                        _udpTunnelProxy = new UdpTunnelProxy(remoteSocket, _server.IPEndPoint);
-                    }
+                        try
+                        {
+                            remoteSocket.Bind(bindEP);
+                        }
+                        catch
+                        {
+                            remoteSocket.Dispose();
+                            throw;
+                        }
 
-                    queryUri = new Uri("https://" + _udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
+                        return Task.FromResult(new UdpTunnelProxy(remoteSocket, serverEP));
+                    }, cancellationToken);
+
+                    queryUri = new Uri("https://" + udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
                     httpVersion = HttpVersion.Version30;
                     httpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
                 }
@@ -248,10 +317,14 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (!await _proxy.IsUdpAvailableAsync(cancellationToken))
                         throw new DnsClientException("Unable to connect: The configured proxy server does not support UDP transport required by HTTP/3 protocol.");
 
-                    if ((_udpTunnelProxy is null) || _udpTunnelProxy.IsBroken)
-                        _udpTunnelProxy = await _proxy.CreateUdpTunnelProxyAsync(_server.EndPoint, cancellationToken);
+                    NetProxy proxy = _proxy;
 
-                    queryUri = new Uri("https://" + _udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
+                    UdpTunnelProxy udpTunnelProxy = await GetUdpTunnelProxyAsync(delegate (CancellationToken cancellationToken1)
+                    {
+                        return proxy.CreateUdpTunnelProxyAsync(_server.EndPoint, cancellationToken1);
+                    }, cancellationToken);
+
+                    queryUri = new Uri("https://" + udpTunnelProxy.TunnelEndPoint + _server.DoHEndPoint.PathAndQuery);
                     httpVersion = HttpVersion.Version30;
                     httpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
                 }
@@ -281,14 +354,17 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region public
 
-        public override async Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        public override Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
         {
-            _lastQueried = DateTime.UtcNow;
+            return TrackQueryAsync(delegate () { return QueryCoreAsync(request, timeout, retries, cancellationToken); });
+        }
 
+        private async Task<DnsDatagram> QueryCoreAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
+        {
             //serialize request
             byte[] requestBuffer;
 
-            using (MemoryStream mS = new MemoryStream(32))
+            using (MemoryStream mS = new MemoryStream(512))
             {
                 request.WriteTo(mS);
                 requestBuffer = mS.ToArray();
@@ -403,15 +479,6 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         #endregion
 
         #region properties
-
-        internal DateTime LastQueried
-        { get { return _lastQueried; } }
-
-        internal bool Pooled
-        {
-            get { return _pooled; }
-            set { _pooled = value; }
-        }
 
         #endregion
     }

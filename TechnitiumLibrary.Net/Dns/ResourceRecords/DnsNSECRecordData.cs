@@ -49,13 +49,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
     {
         #region variables
 
-        string _nextDomainName;
-        IReadOnlyList<DnsResourceRecordType> _types;
+        string _nextDomainName = null!;
+        IReadOnlyList<DnsResourceRecordType> _types = null!;
 
         bool _isInsecureDelegation;
         bool _isAncestorDelegation;
 
-        byte[] _rData;
+        byte[] _rData = null!;
 
         #endregion
 
@@ -79,7 +79,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public static string GetWildcardFor(DnsResourceRecord nsecRecord, string nxDomain)
         {
-            DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
+            DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
 
             string w1 = GetWildcardFor(nsecRecord.Name, nxDomain);
             string w2 = GetWildcardFor(nsec._nextDomainName, nxDomain);
@@ -107,8 +107,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public static int CanonicalComparison(string domain1, string domain2)
         {
-            string[] labels1 = DnsDatagram.ToLowerInvariantAscii(domain1).Split('.');
-            string[] labels2 = DnsDatagram.ToLowerInvariantAscii(domain2).Split('.');
+            string[] labels1 = GetCanonicalLabels(domain1);
+            string[] labels2 = GetCanonicalLabels(domain2);
 
             int minLength = labels1.Length;
 
@@ -129,6 +129,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 return 1;
 
             return 0;
+        }
+
+        static string[] GetCanonicalLabels(string domain)
+        {
+            if (string.IsNullOrEmpty(domain))
+                return [];
+
+            return DnsDatagram.ToLowerInvariantAscii(domain).Split('.');
         }
 
         public static int CanonicalComparison(byte[] x, byte[] y)
@@ -160,17 +168,30 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region private
 
-        internal static DnssecProofOfNonExistence GetValidatedProofOfNonExistence(IReadOnlyList<DnsResourceRecord> nsecRecords, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation)
+        internal static DnssecProofOfNonExistence GetValidatedProofOfNonExistence(IReadOnlyList<DnsResourceRecord> nsecRecords, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation, string wildcardNextCloserName = null)
         {
+            if (wildcardAnswerValidation)
+            {
+                // RFC 4035 §5.3.4: prove the next closer name is absent. Covering the expanded owner is not enough.
+                return GetValidatedWildcardExpansionProof(nsecRecords, wildcardNextCloserName, type);
+            }
+
             bool foundProofOfCover = false;
-            string wildcardDomain = null;
+            string wildcardDomain = null!;
 
             foreach (DnsResourceRecord nsecRecord in nsecRecords)
             {
                 if (nsecRecord.Type != DnsResourceRecordType.NSEC)
                     continue;
 
-                DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
+                // Only Secure NSECs may prove denial. An Insecure NSEC at a cut is not a parent-zone proof.
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
+                    continue;
+
+                DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
+
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, domain))
+                    continue;
 
                 if (DnsDatagram.EqualsIgnoreCaseAscii(nsecRecord.Name, domain))
                 {
@@ -184,13 +205,16 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 }
                 else if (IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, domain))
                 {
+                    // A parent NSEC at a zone cut (NS, no SOA) covers every name in the child
+                    // zone, but it cannot prove denial for names strictly below that cut.
+                    // Keep looking: a later NSEC may still prove a name that this span does not.
+                    if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, domain, type))
+                        continue;
+
                     //found proof of cover
 
                     if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + domain))
                         return DnssecProofOfNonExistence.NoData; //domain is empty non-terminal (ENT) so proves NO DATA
-
-                    if (wildcardAnswerValidation)
-                        return DnssecProofOfNonExistence.NxDomain; //since wildcard was already validated; the domain does not exists
 
                     foundProofOfCover = true;
                     wildcardDomain = GetWildcardFor(nsecRecord, domain);
@@ -209,7 +233,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (nsecRecord.Type != DnsResourceRecordType.NSEC)
                     continue;
 
-                DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
+                    continue;
+
+                DnsNSECRecordData nsec = (nsecRecord.RDATA as DnsNSECRecordData)!;
+
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, wildcardDomain))
+                    continue;
 
                 if (DnsDatagram.EqualsIgnoreCaseAscii(nsecRecord.Name, wildcardDomain))
                 {
@@ -224,6 +254,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 }
                 else if (IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, wildcardDomain))
                 {
+                    // Same zone-cut rule as the original name: do not stop on the first
+                    // ancestor-delegation span that happens to cover the wildcard.
+                    if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, wildcardDomain, type))
+                        continue;
+
                     //found proof of cover for wildcard domain
 
                     if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + wildcardDomain))
@@ -238,10 +273,216 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return DnssecProofOfNonExistence.NoProof;
         }
 
+        private static DnssecProofOfNonExistence GetValidatedWildcardExpansionProof(IReadOnlyList<DnsResourceRecord> nsecRecords, string nextCloserName, DnsResourceRecordType type)
+        {
+            // RFC 4035 §5.3.4: a wildcard expansion is authentic only when an NSEC covers the next closer name.
+            if (string.IsNullOrEmpty(nextCloserName))
+                return DnssecProofOfNonExistence.NoProof;
+
+            foreach (DnsResourceRecord nsecRecord in nsecRecords)
+            {
+                if (nsecRecord.Type != DnsResourceRecordType.NSEC)
+                    continue;
+
+                if (!IsAuthenticatedDenialRecord(nsecRecord))
+                    continue;
+
+                DnsNSECRecordData nsec = nsecRecord.RDATA as DnsNSECRecordData;
+
+                if (!NsecZoneContainsName(nsecRecords, nsecRecord, nsec, nextCloserName))
+                    continue;
+
+                // A parent NSEC at a zone cut covers names below the cut, but it cannot prove them.
+                if (AncestorDelegationCoversChildName(nsec, nsecRecord.Name, nextCloserName, type))
+                    continue;
+
+                if (!IsDomainCovered(nsecRecord.Name, nsec._nextDomainName, nextCloserName))
+                    continue;
+
+                // The next domain is a child of the next closer name, so that name exists as an empty non-terminal.
+                if (DnsDatagram.EndsWithIgnoreCaseAscii(nsec._nextDomainName, "." + nextCloserName))
+                    return DnssecProofOfNonExistence.NoProof;
+
+                return DnssecProofOfNonExistence.NxDomain;
+            }
+
+            return DnssecProofOfNonExistence.NoProof;
+        }
+
+        // An NSEC proves names only in its own zone. A signed NSEC uses the RRSIG signer.
+        // A secure signer wins over an extra bogus signer. With no signature, a span whose
+        // owner and next name sit in two different deeper branches is only a common parent,
+        // not one zone.
+        private static bool NsecZoneContainsName(IReadOnlyList<DnsResourceRecord> records, DnsResourceRecord nsecRecord, DnsNSECRecordData nsec, string name)
+        {
+            if ((nsecRecord is null) || (nsec is null) || (name is null))
+                return false;
+
+            bool sawSigner = false;
+            bool sawSecureSigner = false;
+            bool secureSignerContainsName = false;
+            bool unsignedSignerExcludesName = false;
+
+            if (records is not null)
+            {
+                foreach (DnsResourceRecord record in records)
+                {
+                    if (record.Type != DnsResourceRecordType.RRSIG)
+                        continue;
+
+                    if (!DnsDatagram.EqualsIgnoreCaseAscii(record.Name, nsecRecord.Name))
+                        continue;
+
+                    if (record.RDATA is not DnsRRSIGRecordData rrsig)
+                        continue;
+
+                    if (rrsig.TypeCovered != DnsResourceRecordType.NSEC)
+                        continue;
+
+                    // Empty SignersName is the root zone (""), not "no signer".
+                    string signerZone = rrsig.SignersName ?? "";
+
+                    bool containsName = NameIsInZone(name, signerZone)
+                        && NameIsInZone(nsecRecord.Name, signerZone)
+                        && NameIsInZone(nsec._nextDomainName, signerZone);
+
+                    if (record.DnssecStatus == DnssecStatus.Secure)
+                    {
+                        sawSecureSigner = true;
+                        if (containsName)
+                            secureSignerContainsName = true;
+                    }
+                    else if ((record.DnssecStatus == DnssecStatus.Unknown) || (record.DnssecStatus == DnssecStatus.Disabled))
+                    {
+                        sawSigner = true;
+                        if (!containsName)
+                            unsignedSignerExcludesName = true;
+                    }
+                }
+            }
+
+            if (sawSecureSigner)
+                return secureSignerContainsName;
+
+            if (sawSigner)
+                return !unsignedSignerExcludesName;
+
+            return UnsignedSpanCanProve(nsecRecord.Name, nsec._nextDomainName, name);
+        }
+
+        // Denial proofs must use cryptographically validated NSEC/NSEC3 RRsets only.
+        internal static bool IsAuthenticatedDenialRecord(DnsResourceRecord record)
+        {
+            return (record is not null) && (record.DnssecStatus == DnssecStatus.Secure);
+        }
+
+        private static bool UnsignedSpanCanProve(string owner, string next, string name)
+        {
+            string zone = ClosestZone(owner, next);
+            // zone "" is the root; NameIsInZone already treats it as containing every name.
+            if ((zone is null) || !NameIsInZone(name, zone))
+                return false;
+
+            if (!TryChildLabel(owner, zone, out string ownerChild) || !TryChildLabel(next, zone, out string nextChild))
+                return true;
+
+            if (DnsDatagram.EqualsIgnoreCaseAscii(ownerChild, nextChild))
+                return true;
+
+            // Different children of the common parent. Same-zone sibling NSECs are only the
+            // direct children (a.example.com → c.example.com). An apex in one branch with a
+            // next name under another (evil.com → z.victim.com) is not one zone.
+            bool ownerDirect = !HasLabelBelowChild(owner, zone, ownerChild);
+            bool nextDirect = !HasLabelBelowChild(next, zone, nextChild);
+            return ownerDirect && nextDirect;
+        }
+
+        private static bool TryChildLabel(string name, string zone, out string child)
+        {
+            child = null;
+
+            if (string.IsNullOrEmpty(name) || DnsDatagram.EqualsIgnoreCaseAscii(name, zone))
+                return false;
+
+            if (string.IsNullOrEmpty(zone))
+            {
+                // Root zone: the child label is the leftmost label.
+                int rootDot = name.IndexOf('.');
+                child = rootDot < 0 ? name : name.Substring(0, rootDot);
+                return child.Length > 0;
+            }
+
+            string suffix = "." + zone;
+            if (!DnsDatagram.EndsWithIgnoreCaseAscii(name, suffix))
+                return false;
+
+            string head = name.Substring(0, name.Length - suffix.Length);
+            int dot = head.LastIndexOf('.');
+            child = dot < 0 ? head : head.Substring(dot + 1);
+            return child.Length > 0;
+        }
+
+        private static bool HasLabelBelowChild(string name, string zone, string child)
+        {
+            string parent = string.IsNullOrEmpty(zone) ? child : (child + "." + zone);
+            return DnsDatagram.IsNameUnder(name, parent);
+        }
+
+        private static string ClosestZone(string owner, string next)
+        {
+            string zone = owner ?? "";
+
+            while (true)
+            {
+                if (NameIsInZone(next, zone))
+                    return zone;
+
+                int dot = zone.IndexOf('.');
+                if (dot < 0)
+                    return "";
+
+                zone = zone.Substring(dot + 1);
+            }
+        }
+
+        private static bool NameIsInZone(string name, string zone)
+        {
+            if (name is null)
+                return false;
+
+            if (string.IsNullOrEmpty(zone))
+                return true;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(name, zone) || DnsDatagram.IsNameUnder(name, zone);
+        }
+
+        private static bool AncestorDelegationCoversChildName(DnsNSECRecordData nsec, string nsecOwner, string name, DnsResourceRecordType type)
+        {
+            if (!nsec._isAncestorDelegation || (name is null))
+                return false;
+
+            // DS at the delegation owner is proved by this parent NSEC (exact match).
+            if ((type == DnsResourceRecordType.DS) && DnsDatagram.EqualsIgnoreCaseAscii(name, nsecOwner))
+                return false;
+
+            return DnsDatagram.IsNameUnder(name, nsecOwner);
+        }
+
         private DnssecProofOfNonExistence GetProofOfNonExistenceFromRecordTypes(DnsResourceRecordType checkType)
         {
             if ((checkType == DnsResourceRecordType.DS) && _isInsecureDelegation)
                 return DnssecProofOfNonExistence.InsecureDelegation;
+
+            // RFC 4035 §5.2 / RFC 6840 §4.4: an NSEC with the SOA bit is from the child and
+            // must not prove DS absence at the cut.
+            if ((checkType == DnsResourceRecordType.DS) && !_isAncestorDelegation && !_isInsecureDelegation)
+            {
+                foreach (DnsResourceRecordType type in _types)
+                {
+                    if (type == DnsResourceRecordType.SOA)
+                        return DnssecProofOfNonExistence.NoProof;
+                }
+            }
 
             //find if record set exists
             foreach (DnsResourceRecordType type in _types)
@@ -269,7 +510,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             else
                 minCount = labels2.Length;
 
-            string wildcard = null;
+            string? wildcard = null;
 
             for (int i = 0; i < minCount; i++)
             {
@@ -301,12 +542,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         {
             List<DnsResourceRecordType> types = new List<DnsResourceRecordType>();
             int bytesRead = 0;
+            int previousWindowBlockNumber = -1;
 
             while (bytesRead < length)
             {
                 int windowBlockNumber = s.ReadByte();
                 if (windowBlockNumber < 0)
                     throw new EndOfStreamException();
+
+                if (windowBlockNumber <= previousWindowBlockNumber)
+                    throw new DnsClientException("NSEC type bitmap window blocks must be in strictly increasing order.");
+
+                previousWindowBlockNumber = windowBlockNumber;
 
                 int bitmapLength = s.ReadByte();
                 if (bitmapLength < 0)
@@ -316,6 +563,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     throw new DnsClientException("NSEC type bitmap length must be between 1 and 32.");
 
                 byte[] bitmap = s.ReadExactly(bitmapLength);
+
+                // RFC 4034: trailing zero octets MUST be omitted from each window bitmap.
+                if (bitmap[bitmapLength - 1] == 0)
+                    throw new DnsClientException("NSEC type bitmap must not end with a zero octet.");
 
                 windowBlockNumber <<= 8;
 
@@ -434,14 +685,15 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             using (MemoryStream mS = new MemoryStream(_rData))
             {
-                _nextDomainName = DnsDatagram.DeserializeDomainName(mS);
+                //RFC 4034 section 4.1.1: Next Domain Name MUST NOT be compressed.
+                _nextDomainName = DnsDatagram.DeserializeDomainName(mS, allowCompression: false);
                 _types = ReadTypeBitMapsFrom(mS, (int)(mS.Length - mS.Position));
             }
 
             CheckForDelegation();
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             s.Write(_rData);
         }
@@ -452,7 +704,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsNSECRecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsNSECRecordData(rdata);
 
@@ -462,7 +714,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             do
             {
-                string type = await zoneFile.PopItemAsync();
+                string? type = await zoneFile.PopItemAsync();
                 if (type is null)
                     break;
 
@@ -473,7 +725,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return new DnsNSECRecordData(nextDomainName, types);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             string str = DnsResourceRecord.GetRelativeDomainName(_nextDomainName, originDomain);
 
@@ -487,7 +739,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region public
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

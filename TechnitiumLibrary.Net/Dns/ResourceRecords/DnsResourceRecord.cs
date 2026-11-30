@@ -127,6 +127,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         APP = 65282, //private use - application
         CHILD_NS = 65283, //private use - cached child side NS records to support https://datatracker.ietf.org/doc/draft-fujiwara-dnsop-resolver-update/
         PARENT_NS = 65284, //private use - cached parent side NS records to allow querying them explicitly
+        ANY_RFC_8482 = 65285, //private use - signal to use Minimal Responses for ANY Queries
         ALIAS = 65357 //private use - SimpleDNS ALIAS
     }
 
@@ -169,14 +170,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         DateTime _ttlExpires;
         DateTime _serveStaleTtlExpires;
         uint _serveStaleAnswerTtl;
+        bool _dnssecTtlCapped;
         DnssecStatus _dnssecStatus;
 
         #endregion
 
         #region constructor
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private DnsResourceRecord()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
         public DnsResourceRecord(string name, DnsResourceRecordType type, DnsClass @class, uint ttl, DnsResourceRecordData rData)
         {
@@ -192,7 +196,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _rData = rData;
         }
 
-        public DnsResourceRecord(Stream s)
+        public DnsResourceRecord(Stream s, bool allowEmptyUpdateRData = false)
         {
             _datagramOffset = Convert.ToInt32(s.Position);
 
@@ -200,7 +204,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _type = (DnsResourceRecordType)DnsDatagram.ReadUInt16NetworkOrder(s);
             _class = (DnsClass)DnsDatagram.ReadUInt16NetworkOrder(s);
             _ttl = DnsDatagram.ReadUInt32NetworkOrder(s);
-            _rData = ReadRecordDataFrom(s, _type, _class);
+            _rData = ReadRecordDataFrom(s, _type, _class, allowEmptyUpdateRData);
         }
 
         #endregion
@@ -214,6 +218,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             {
                 case 1:
                 case 2:
+                case 3:
                     DnsResourceRecord record = new DnsResourceRecord();
 
                     record._name = bR.ReadString();
@@ -236,6 +241,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     else
                         record._serveStaleAnswerTtl = 30;
 
+                    if (version >= 3)
+                        record._dnssecTtlCapped = bR.ReadBoolean();
+                    else
+                        record._dnssecTtlCapped = false;
+
                     record._dnssecStatus = (DnssecStatus)bR.ReadByte();
 
                     readTagInfo(record);
@@ -255,13 +265,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             {
                 string recordName = DnsDatagram.ToLowerInvariantAscii(record.Name);
 
-                if (!groupedByDomainRecords.TryGetValue(recordName, out Dictionary<DnsResourceRecordType, List<DnsResourceRecord>> groupedByTypeRecords))
+                if (!groupedByDomainRecords.TryGetValue(recordName, out Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>? groupedByTypeRecords))
                 {
                     groupedByTypeRecords = new Dictionary<DnsResourceRecordType, List<DnsResourceRecord>>();
                     groupedByDomainRecords.Add(recordName, groupedByTypeRecords);
                 }
 
-                if (!groupedByTypeRecords.TryGetValue(record.Type, out List<DnsResourceRecord> groupedRecords))
+                if (!groupedByTypeRecords.TryGetValue(record.Type, out List<DnsResourceRecord>? groupedRecords))
                 {
                     groupedRecords = new List<DnsResourceRecord>();
                     groupedByTypeRecords.Add(record.Type, groupedRecords);
@@ -321,13 +331,19 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type)
         {
-            return ReadRecordDataFrom(s, type, DnsClass.IN);
+            return ReadRecordDataFrom(s, type, DnsClass.IN, false);
         }
 
-        private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type, DnsClass @class)
+        private static DnsResourceRecordData ReadRecordDataFrom(Stream s, DnsResourceRecordType type, DnsClass @class, bool allowEmptyUpdateRData = false)
         {
             //RFC 2136 section 2.5: class ANY and class NONE carry empty RDATA for prerequisites and RRset deletion.
-            if (((@class == DnsClass.ANY) || (@class == DnsClass.NONE)) && s.CanSeek)
+            //Only apply this shortcut for DNS UPDATE messages. In responses, class ANY/NONE with empty RDATA
+            //must go through the typed parser so invalid wire fails closed instead of becoming Unknown RDATA
+            //that later typed casts dereference as null. TSIG (RFC 8945) and OPT (RFC 6891) never use it.
+            if (allowEmptyUpdateRData
+                && ((@class == DnsClass.ANY) || (@class == DnsClass.NONE))
+                && (type != DnsResourceRecordType.OPT) && (type != DnsResourceRecordType.TSIG)
+                && s.CanSeek)
             {
                 long position = s.Position;
                 ushort rdLength = DnsDatagram.ReadUInt16NetworkOrder(s);
@@ -458,6 +474,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 _dnssecStatus = dnssecStatus;
         }
 
+        //RFC 4035 §5.3.3: after validation, never keep a TTL above the RRSIG Original TTL or remaining signature lifetime
+        internal void CapTtl(uint maxTtl)
+        {
+            //SetExpiry must not raise this TTL back up to the cache minimum.
+            _dnssecTtlCapped = true;
+
+            if (_ttl > maxTtl)
+                _ttl = maxTtl;
+        }
+
+
         internal void FixNameForNSEC(string wildcardName)
         {
             if (_type != DnsResourceRecordType.NSEC)
@@ -466,7 +493,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             _name = wildcardName;
         }
 
-        internal static string GetRelativeDomainName(string domain, string originDomain = null)
+        internal static string GetRelativeDomainName(string domain, string? originDomain = null)
         {
             string value;
 
@@ -501,6 +528,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             newRecord._ttlExpires = _ttlExpires;
             newRecord._serveStaleTtlExpires = _serveStaleTtlExpires;
             newRecord._serveStaleAnswerTtl = _serveStaleAnswerTtl;
+            newRecord._dnssecTtlCapped = _dnssecTtlCapped;
             newRecord._dnssecStatus = _dnssecStatus;
 
             newRecord.Tag = Tag;
@@ -510,7 +538,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public void SetExpiry(uint minimumTtl, uint maximumTtl, uint serveStaleTtl, uint serveStaleAnswerTtl)
         {
-            if (_ttl < minimumTtl)
+            //RFC 2181 section 8: TTLs with the high bit set must be treated as zero.
+            if (_ttl > (uint)int.MaxValue)
+                _ttl = 0;
+
+            if (!_dnssecTtlCapped && (_ttl < minimumTtl))
                 _ttl = minimumTtl; //to help keep record in cache for a minimum time
             else if (_ttl > maximumTtl)
                 _ttl = maximumTtl; //to help remove record from cache early
@@ -549,7 +581,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             WriteTo(s, null);
         }
 
-        public void WriteTo(Stream s, List<DnsDomainOffset> domainEntries)
+        public void WriteTo(Stream s, List<DnsDomainOffset>? domainEntries)
         {
             DnsDatagram.SerializeDomainName(_name, s, domainEntries);
             DnsDatagram.WriteUInt16NetworkOrder((ushort)_type, s);
@@ -561,7 +593,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public void WriteCacheRecordTo(BinaryWriter bW, Action writeTagInfo)
         {
-            bW.Write((byte)2); //version
+            bW.Write((byte)3); //version
 
             bW.Write(_name);
             bW.Write((ushort)_type);
@@ -584,12 +616,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             bW.Write(Convert.ToInt64((_ttlExpires - DateTime.UnixEpoch).TotalSeconds));
             bW.Write(Convert.ToInt64((_serveStaleTtlExpires - DateTime.UnixEpoch).TotalSeconds));
             bW.Write(_serveStaleAnswerTtl);
+            bW.Write(_dnssecTtlCapped);
             bW.Write((byte)_dnssecStatus);
 
             writeTagInfo();
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -622,8 +655,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return HashCode.Combine(DnsDatagram.GetHashCodeIgnoreCaseAscii(_name), _type, _class, _ttl, _rData);
         }
 
-        public int CompareTo(DnsResourceRecord other)
+        public int CompareTo(DnsResourceRecord? other)
         {
+            if (other is null)
+                return 1;
+
             int value;
 
             value = DnsNSECRecordData.CanonicalComparison(_name, other._name);
@@ -642,7 +678,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return ToZoneFileEntry();
         }
 
-        public string ToZoneFileEntry(string originDomain = null)
+        public string ToZoneFileEntry(string? originDomain = null)
         {
             string value = GetRelativeDomainName(_name, originDomain).PadRight(20) + "  " + _ttl.ToString().PadRight(8);
 
@@ -667,7 +703,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             jsonWriter.WriteString("Name", _name);
 
-            if (DnsClient.TryConvertDomainNameToUnicode(_name, out string nameIDN))
+            if (DnsClient.TryConvertDomainNameToUnicode(_name, out string? nameIDN))
                 jsonWriter.WriteString("NameIDN", nameIDN);
 
             jsonWriter.WriteString("Type", _type.ToString());
@@ -743,7 +779,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         public int UncompressedLength
         { get { return DnsDatagram.GetSerializeDomainNameLength(_name) + 2 + 2 + 4 + 2 + _rData.UncompressedLength; } }
 
-        public object Tag { get; set; }
+        public object? Tag { get; set; }
 
         public DnssecStatus DnssecStatus
         { get { return _dnssecStatus; } }

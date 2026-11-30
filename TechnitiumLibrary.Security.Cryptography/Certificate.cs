@@ -21,6 +21,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using TechnitiumLibrary.IO;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Proxy;
 
@@ -47,9 +48,14 @@ namespace TechnitiumLibrary.Security.Cryptography
     {
         #region variables
 
+        const int MaxNestingDepth = 8;
+        const byte FormatVersion1 = 1;
+        const byte FormatVersion2 = 2;
+        const int MaxIssuerDigestLength = 64;
+
         static readonly DateTime _epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        readonly byte _version;
+        byte _version;
         readonly CertificateType _type;
 
         readonly string _serialNumber;
@@ -63,6 +69,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         readonly string _publicKeyXML;
 
         Uri _revocationUri;
+
+        // Digest of the issuer certificate's canonical encoding. Empty input for a self-signed certificate.
+        // Present only in format version 2, which is what Sign and SelfSign emit.
+        byte[] _issuerDigest;
 
         Signature _issuerSignature;
 
@@ -78,7 +88,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (issuedOnUTC > expiresOnUTC)
                 throw new CryptoException("Invalid issue or expiry date. Issue date is greater than expiry date.");
 
-            _version = 1;
+            _version = FormatVersion1;
             _type = type;
 
             _serialNumber = serialNumber;
@@ -93,19 +103,27 @@ namespace TechnitiumLibrary.Security.Cryptography
         }
 
         public Certificate(Stream s)
+            : this(s, 0)
+        { }
+
+        internal Certificate(Stream s, int depth)
         {
+            if (depth > MaxNestingDepth)
+                throw new InvalidCertificateException("Certificate nesting exceeds the maximum depth.");
+
             BinaryReader bR = new BinaryReader(s);
 
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "CE")
+            if (Encoding.ASCII.GetString(bR.ReadExactBytes(2)) != "CE")
                 throw new InvalidCertificateException("Invalid certificate format.");
 
             _version = bR.ReadByte();
             switch (_version)
             {
-                case 1:
+                case FormatVersion1:
+                case FormatVersion2:
                     _type = (CertificateType)bR.ReadByte();
 
-                    _serialNumber = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadByte()));
+                    _serialNumber = Encoding.UTF8.GetString(bR.ReadExactBytes(bR.ReadByte()));
                     _issuedTo = new CertificateProfile(s);
                     _capability = (CertificateCapability)bR.ReadByte();
 
@@ -113,14 +131,40 @@ namespace TechnitiumLibrary.Security.Cryptography
                     _expiresOnUTC = bR.ReadUInt64();
 
                     _publicKeyEncryptionAlgorithm = (AsymmetricEncryptionAlgorithm)bR.ReadByte();
-                    _publicKeyXML = Encoding.ASCII.GetString(bR.ReadBytes(bR.ReadUInt16()));
+                    _publicKeyXML = Encoding.ASCII.GetString(bR.ReadExactBytes(bR.ReadUInt16()));
 
                     byte rUriLen = bR.ReadByte();
                     if (rUriLen > 0)
-                        _revocationUri = new Uri(Encoding.UTF8.GetString(bR.ReadBytes(rUriLen)));
+                    {
+                        string revocationUri = Encoding.UTF8.GetString(bR.ReadExactBytes(rUriLen));
 
-                    if (s.ReadByte() == 1)
-                        _issuerSignature = new Signature(s);
+                        try
+                        {
+                            _revocationUri = new Uri(revocationUri);
+                        }
+                        catch (UriFormatException ex)
+                        {
+                            throw new InvalidCertificateException("Invalid certificate revocation URL.", ex);
+                        }
+                    }
+
+                    if (_version == FormatVersion2)
+                    {
+                        int digestLength = bR.ReadUInt16();
+                        if ((digestLength < 1) || (digestLength > MaxIssuerDigestLength))
+                            throw new InvalidCertificateException("Invalid certificate issuer digest.");
+
+                        _issuerDigest = bR.ReadExactBytes(digestLength);
+                    }
+
+                    int signatureFlag = s.ReadByte();
+                    if (signatureFlag < 0)
+                        throw new EndOfStreamException();
+
+                    if (signatureFlag == 1)
+                        _issuerSignature = new Signature(s, depth + 1);
+                    else if (signatureFlag != 0)
+                        throw new InvalidCertificateException("Invalid certificate signature flag.");
 
                     break;
 
@@ -133,6 +177,50 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region private
 
+        static void EnsureEmailDomainsMatch(CertificateProfile issuer, CertificateProfile issuedTo, string message)
+        {
+            if (!issuedTo.FieldExists(CertificateProfileFlags.EmailAddress)
+                || !issuer.FieldExists(CertificateProfileFlags.EmailAddress)
+                || !DnsDatagram.EqualsIgnoreCaseAscii(issuer.EmailAddress.Host, issuedTo.EmailAddress.Host))
+            {
+                throw new CryptoException(message);
+            }
+        }
+
+        internal static byte[] ComputeIssuerDigest(Certificate issuer, string hashAlgorithm)
+        {
+            using (MemoryStream canonical = new MemoryStream())
+            {
+                if (issuer != null)
+                    issuer.WriteTo(canonical);
+
+                canonical.Position = 0;
+
+                using (HashAlgorithm hash = HashAlgorithms.Create(hashAlgorithm))
+                    return hash.ComputeHash(canonical);
+            }
+        }
+
+        static bool DigestEquals(byte[] left, byte[] right)
+        {
+            if (ReferenceEquals(left, right))
+                return true;
+
+            if ((left == null) || (right == null) || (left.Length != right.Length))
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(left, right);
+        }
+
+        void EnsureAttachedIssuerDigestMatches(Certificate issuerCert)
+        {
+            // Recompute from the attached issuer (empty encoding for a self-signed certificate) before trusting it.
+            byte[] recomputed = ComputeIssuerDigest(issuerCert, _issuerSignature.HashAlgorithm);
+
+            if ((_issuerDigest == null) || !DigestEquals(_issuerDigest, recomputed))
+                throw new InvalidCertificateException("Attached issuer certificate does not match the signed issuer digest.");
+        }
+
         private void WriteCertificateTo(Stream s)
         {
             s.Write(Encoding.ASCII.GetBytes("CE"), 0, 2);
@@ -140,8 +228,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             s.WriteByte((byte)_type);
 
-            s.WriteByte(Convert.ToByte(_serialNumber.Length));
-            s.Write(Encoding.ASCII.GetBytes(_serialNumber), 0, _serialNumber.Length);
+            byte[] serialNumber = Encoding.UTF8.GetBytes(_serialNumber);
+            s.WriteByte(Convert.ToByte(serialNumber.Length));
+            s.Write(serialNumber, 0, serialNumber.Length);
 
             _issuedTo.WriteTo(s);
 
@@ -162,6 +251,15 @@ namespace TechnitiumLibrary.Security.Cryptography
                 byte[] buffer = Encoding.UTF8.GetBytes(_revocationUri.AbsoluteUri);
                 s.WriteByte(Convert.ToByte(buffer.Length));
                 s.Write(buffer, 0, buffer.Length);
+            }
+
+            if (_version >= FormatVersion2)
+            {
+                if ((_issuerDigest == null) || (_issuerDigest.Length < 1) || (_issuerDigest.Length > MaxIssuerDigestLength))
+                    throw new InvalidCertificateException("Invalid certificate issuer digest.");
+
+                s.Write(BitConverter.GetBytes(Convert.ToUInt16(_issuerDigest.Length)), 0, 2);
+                s.Write(_issuerDigest, 0, _issuerDigest.Length);
             }
         }
 
@@ -204,8 +302,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         case CertificateCapability.SignDomainUserCertificate:
                             //check if issuer email domain matches with user email domain
 
-                            if (!_issuedTo.FieldExists(CertificateProfileFlags.EmailAddress) || !DnsDatagram.EqualsIgnoreCaseAscii(signingCert.IssuedTo.EmailAddress.Host, _issuedTo.EmailAddress.Host))
-                                throw new CryptoException("Signing certificate domain must match with user certificate email address domain.");
+                            EnsureEmailDomainsMatch(signingCert.IssuedTo, _issuedTo, "Signing certificate domain must match with user certificate email address domain.");
 
                             break;
 
@@ -216,6 +313,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
 
             _revocationUri = revocationUri;
+            _version = FormatVersion2;
+            _issuerDigest = ComputeIssuerDigest(signingCert, hashAlgo);
             _lastHashAlgo = null;
             _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, signingCert, privateKey);
         }
@@ -223,30 +322,58 @@ namespace TechnitiumLibrary.Security.Cryptography
         public void SelfSign(string hashAlgo, AsymmetricCryptoKey privateKey, Uri revocationUri)
         {
             _revocationUri = revocationUri;
+            _version = FormatVersion2;
+            _issuerDigest = ComputeIssuerDigest(null, hashAlgo);
             _lastHashAlgo = null;
             _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, null, privateKey);
         }
 
         public void Verify(Certificate[] trustedRootCAs)
         {
+            Verify(trustedRootCAs, allowVersion1: false);
+        }
+
+        // Version 1 does not bind the attached issuer; reject it unless the caller opts into legacy verification.
+        public void Verify(Certificate[] trustedRootCAs, bool allowVersion1)
+        {
+            if (_issuerSignature == null)
+                throw new InvalidCertificateException("Certificate is not signed.");
+
+            if ((_version < FormatVersion2) && !allowVersion1)
+                throw new InvalidCertificateException("Version 1 certificates are not accepted.");
+
             Certificate issuerCert = _issuerSignature.SigningCertificate;
+
+            if ((_type != CertificateType.RootCA) && (issuerCert == null))
+                throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' is missing a signing certificate.");
+
+            HashAlgorithms.EnsureAllowedForVerification(_issuerSignature.HashAlgorithm);
+            // Enforce strength on the key that verifies the signature (root self or issuer).
+            if (_type == CertificateType.RootCA)
+                AsymmetricCryptoKey.EnsurePublicKeyStrength(_publicKeyEncryptionAlgorithm, _publicKeyXML);
+            else if (issuerCert != null)
+                AsymmetricCryptoKey.EnsurePublicKeyStrength(issuerCert._publicKeyEncryptionAlgorithm, issuerCert._publicKeyXML);
+
+            // Version 1 covers the certificate body only. Its attached issuer cannot be bound after the fact.
+            if (_version >= FormatVersion2)
+                EnsureAttachedIssuerDigestMatches(issuerCert);
 
             #region verify signature
 
             switch (_type)
             {
                 case CertificateType.RootCA:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), this))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), this))
                         throw new InvalidCertificateException("Root CA certificate issued to '" + _issuedTo.Name + "' by self has invalid signature.");
                     break;
 
                 case CertificateType.CA:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
                         throw new InvalidCertificateException("CA certificate issued to '" + _issuedTo.Name + "' by issuer '" + issuerCert._issuedTo.Name + "' has invalid signature.");
                     break;
 
                 default:
-                    if (!_issuerSignature.Verify(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
+                    if (!_issuerSignature.VerifyIssuerSignature(GetHash(_issuerSignature.HashAlgorithm), trustedRootCAs))
                         throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' by issuer '" + issuerCert._issuedTo.Name + "' has invalid signature.");
                     break;
             }
@@ -302,8 +429,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         case CertificateCapability.SignDomainUserCertificate:
                             //check if issuer email domain matches with user email domain
 
-                            if (!_issuedTo.FieldExists(CertificateProfileFlags.EmailAddress) || !DnsDatagram.EqualsIgnoreCaseAscii(issuerCert.IssuedTo.EmailAddress.Host, _issuedTo.EmailAddress.Host))
-                                throw new CryptoException("Certificate issuer '" + issuerCert._issuedTo.Name + "' domain must match with user certificate email address domain.");
+                            EnsureEmailDomainsMatch(issuerCert.IssuedTo, _issuedTo, "Certificate issuer '" + issuerCert._issuedTo.Name + "' domain must match with user certificate email address domain.");
 
                             break;
 
@@ -357,38 +483,61 @@ namespace TechnitiumLibrary.Security.Cryptography
             #endregion
         }
 
-        public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000)
+        static bool IsRevocationTransportFailure(Exception ex)
         {
+            return (ex is System.Net.Http.HttpRequestException) || (ex is IOException) || (ex is System.Threading.Tasks.TaskCanceledException) || (ex is TimeoutException);
+        }
+
+        /// <summary>
+        /// Checks the certificate and its issuer chain against their revocation URLs. A certificate with a revocation URL is
+        /// accepted only when the issuer returns a fresh signed not-revoked assertion (<see cref="RevocationGoodResponse"/>).
+        /// With <paramref name="softFail"/> = false (default) any failure to obtain an authenticated answer throws
+        /// <see cref="InvalidCertificateException"/>. With <paramref name="softFail"/> = true a transport failure or non-success
+        /// HTTP status is treated as "not revoked" without authentication, so a network attacker who blocks the request can
+        /// hide a revocation; only enable it when availability matters more than revocation guarantees.
+        /// </summary>
+        public void VerifyRevocationList(NetProxy proxy = null, int timeout = 10000, bool softFail = false)
+        {
+            bool revoked = false;
+            RevocationCertificate revokeCert = null;
+
             if (_revocationUri != null)
             {
-                bool revoked = false;
-                RevocationCertificate revokeCert = null;
-
                 try
                 {
-                    revoked = RevocationCertificate.IsRevoked(this, out revokeCert, proxy, timeout);
-
-                    if (_issuerSignature.SigningCertificate != null)
-                        _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout);
+                    revoked = RevocationCertificate.IsRevoked(this, out revokeCert, proxy, timeout, softFail);
                 }
                 catch (InvalidCertificateException)
                 {
                     throw;
                 }
+                catch (CryptoException)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (softFail && IsRevocationTransportFailure(ex))
+                {
+                    //soft-fail only covers transport failures; parse, signature, and other errors are never ignored
+                    revoked = false;
+                }
                 catch (Exception ex)
                 {
                     throw new InvalidCertificateException("Failed to verify the revocation list for certificate issued to '" + _issuedTo.Name + "'.", ex);
                 }
-
-                if (revoked)
-                    throw new InvalidCertificateException("Certificate serial number '" + _serialNumber + "' issued to '" + _issuedTo.Name + "' has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
             }
+
+            //Always walk the issuer chain even when this certificate has no revocation URI.
+            if ((_issuerSignature is not null) && (_issuerSignature.SigningCertificate is not null))
+                _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout, softFail);
+
+            if (revoked)
+                throw new InvalidCertificateException("Certificate has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
         }
 
         public bool HasExpired()
         {
             ulong currDate = Convert.ToUInt64((DateTime.UtcNow - _epoch).TotalSeconds);
-            return (((currDate + 7200) < _issuedOnUTC) || (currDate > _expiresOnUTC)); //adding 7200 sec (2 hr) margin to allow clients with out of sync system clocks to verify recently created cert.
+            return (((currDate + 300) < _issuedOnUTC) || (currDate > _expiresOnUTC)); // 5 minute margin for clock skew; avoid accepting long-not-yet-valid certificates.
         }
 
         public bool IsSigned()
@@ -436,6 +585,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (_publicKeyXML != cert._publicKeyXML)
                 return false;
 
+            if (!DigestEquals(_issuerDigest, cert._issuerDigest))
+                return false;
+
             if (_issuerSignature == cert._issuerSignature)
                 return true;
 
@@ -457,26 +609,37 @@ namespace TechnitiumLibrary.Security.Cryptography
             hash.Add(_expiresOnUTC);
             hash.Add(_publicKeyEncryptionAlgorithm);
             hash.Add(_publicKeyXML);
+            if (_issuerDigest != null)
+                hash.AddBytes(_issuerDigest);
             hash.Add(_issuerSignature);
             return hash.ToHashCode();
         }
 
         public byte[] GetHash(string hashAlgorithm)
         {
-            if (hashAlgorithm == _lastHashAlgo)
-                return _lastHash;
+            if ((hashAlgorithm == _lastHashAlgo) && (_lastHash != null))
+                return CopyBuffer(_lastHash);
 
             using (MemoryStream mS = new MemoryStream())
             {
                 WriteCertificateTo(mS);
                 mS.Position = 0;
 
-                _lastHashAlgo = hashAlgorithm;
+                byte[] hashBytes;
                 using (HashAlgorithm hash = HashAlgorithms.Create(hashAlgorithm))
-                    _lastHash = hash.ComputeHash(mS);
+                    hashBytes = CopyBuffer(hash.ComputeHash(mS));
 
-                return _lastHash;
+                _lastHash = hashBytes;
+                _lastHashAlgo = hashAlgorithm;
+                return CopyBuffer(hashBytes);
             }
+        }
+
+        static byte[] CopyBuffer(byte[] buffer)
+        {
+            byte[] copy = new byte[buffer.Length];
+            Buffer.BlockCopy(buffer, 0, copy, 0, copy.Length);
+            return copy;
         }
 
         public void WriteTo(Stream s)

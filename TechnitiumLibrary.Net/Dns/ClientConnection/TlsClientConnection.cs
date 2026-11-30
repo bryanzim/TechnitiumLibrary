@@ -1,6 +1,6 @@
 ﻿/*
 Technitium Library
-Copyright (C) 2024  Shreyas Zare (shreyas@technitium.com)
+Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
@@ -36,7 +36,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public TlsClientConnection(NameServerAddress server, NetProxy proxy)
+        public TlsClientConnection(NameServerAddress server, NetProxy? proxy)
             : base(DnsTransportProtocol.Tls, server, proxy)
         { }
 
@@ -48,10 +48,19 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         {
             SslStream tlsStream = new SslStream(new NetworkStream(socket, true));
 
-            await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+            try
             {
-                return tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _server.Host }, cancellationToken1);
-            }, TLS_WAIT_TIMEOUT, cancellationToken);
+                await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                {
+                    return tlsStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _server.Host }, cancellationToken1);
+                }, TLS_WAIT_TIMEOUT, cancellationToken);
+            }
+            catch
+            {
+                //a failed handshake must not leave the connected socket open
+                await tlsStream.DisposeAsync();
+                throw;
+            }
 
             return tlsStream;
         }

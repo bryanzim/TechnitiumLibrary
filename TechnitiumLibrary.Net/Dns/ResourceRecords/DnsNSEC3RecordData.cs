@@ -53,15 +53,15 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         DnssecNSEC3HashAlgorithm _hashAlgorithm;
         DnssecNSEC3Flags _flags;
         ushort _iterations;
-        byte[] _salt;
-        byte[] _nextHashedOwnerNameValue;
-        IReadOnlyList<DnsResourceRecordType> _types;
+        byte[] _salt = null!;
+        byte[] _nextHashedOwnerNameValue = null!;
+        IReadOnlyList<DnsResourceRecordType> _types = null!;
 
-        string _nextHashedOwnerName;
+        string _nextHashedOwnerName = null!;
         bool _isInsecureDelegation;
         bool _isAncestorDelegation;
 
-        byte[] _rData;
+        byte[] _rData = null!;
 
         #endregion
 
@@ -69,6 +69,18 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         public DnsNSEC3RecordData(DnssecNSEC3HashAlgorithm hashAlgorithm, DnssecNSEC3Flags flags, ushort iterations, byte[] salt, byte[] nextHashedOwnerName, IReadOnlyList<DnsResourceRecordType> types)
         {
+            if (salt is null)
+                throw new ArgumentNullException(nameof(salt));
+
+            if (salt.Length > 255)
+                throw new ArgumentException("NSEC3 salt length cannot exceed 255 octets.", nameof(salt));
+
+            if (nextHashedOwnerName is null)
+                throw new ArgumentNullException(nameof(nextHashedOwnerName));
+
+            if ((nextHashedOwnerName.Length < 1) || (nextHashedOwnerName.Length > 255))
+                throw new ArgumentException("NSEC3 next hashed owner name length must be between 1 and 255 octets.", nameof(nextHashedOwnerName));
+
             _hashAlgorithm = hashAlgorithm;
             _flags = flags;
             _iterations = iterations;
@@ -93,7 +105,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 throw new InvalidOperationException();
 
             string[] labels = domain.Split('.');
-            string nextCloserName = null;
+            string? nextCloserName = null;
 
             for (int i = 0; i < labels.Length; i++)
             {
@@ -106,7 +118,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     break;
             }
 
-            return nextCloserName;
+            return nextCloserName!;
         }
 
         public static byte[] GetHashedOwnerNameFrom(string domain)
@@ -118,12 +130,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region private
 
-        internal static async Task<DnssecProofOfNonExistence> GetValidatedProofOfNonExistenceAsync(IReadOnlyList<DnsResourceRecord> nsec3Records, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation, string wildcardNextCloserName, string wildcardZoneName, DnsClient.ResolverContext context = null)
+        internal static async Task<DnssecProofOfNonExistence> GetValidatedProofOfNonExistenceAsync(IReadOnlyList<DnsResourceRecord> nsec3Records, string domain, DnsResourceRecordType type, bool wildcardAnswerValidation, string? wildcardNextCloserName, string? wildcardZoneName, DnsClient.ResolverContext? context = null)
         {
             //find proof for closest encloser
-            string closestEncloser;
-            string nextCloserName;
-            string closestEncloserZoneName;
+            string? closestEncloser;
+            string? nextCloserName;
+            string? closestEncloserZoneName;
             bool foundClosestEncloserProof;
             byte[] closestEncloserSalt = null;
             ushort closestEncloserIterations = 0;
@@ -180,8 +192,14 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (wildcardAnswerValidation)
             {
                 //wildcard answer case
+                if ((wildcardNextCloserName is null) || (wildcardZoneName is null))
+                    throw new InvalidOperationException();
+
                 //rfc5155#section-7.2.6 - It is not necessary to return an NSEC3 RR that matches the closest encloser, as the existence of this closest encloser is proven by the presence of the expanded wildcard in the response.
                 closestEncloser = GetParentZone(wildcardNextCloserName);
+                if (closestEncloser is null)
+                    return DnssecProofOfNonExistence.NoProof; //could not find any proof
+
                 nextCloserName = wildcardNextCloserName;
                 closestEncloserZoneName = wildcardZoneName;
                 foundClosestEncloserProof = true;
@@ -205,7 +223,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                     if (!TryUseSupportedNsec3(nsec3))
                         continue;
 
+                    if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
+                        continue;
+
                     string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                    if (!NameIsInZone(domain, nsec3ZoneName))
+                        continue;
+
                     string hashedClosestEncloser = await HashNsec3NameAsync(nsec3, closestEncloser);
                     if (hashedClosestEncloser is null)
                         return DnssecProofOfNonExistence.TooManyNsec3HashOperations;
@@ -226,6 +250,11 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
                             return nsec3.GetProofOfNonExistenceFromRecordTypes(type);
                         }
+
+                        // A zone-cut NSEC3 is not a closest encloser for names in the child zone.
+                        // Walk further up instead of stopping on this span.
+                        if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, domain, closestEncloser, type))
+                            continue;
 
                         closestEncloserZoneName = nsec3ZoneName;
                         closestEncloserSalt = nsec3.Salt;
@@ -257,7 +286,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (!TryUseSupportedNsec3(nsec3))
                     continue;
 
+                if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
+                    continue;
+
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                if (!NameIsInZone(domain, nsec3ZoneName))
+                    continue;
 
                 if ((closestEncloserZoneName is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(nsec3ZoneName, closestEncloserZoneName))
                     continue;
@@ -285,8 +319,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 {
                     //found proof of cover for hashed next closer name
 
+                    if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, nextCloserName, closestEncloser, type))
+                        continue;
+
                     if (nsec3._flags.HasFlag(DnssecNSEC3Flags.OptOut))
+                    {
+                        //Opt-Out covers insecure delegations only. It does not prove a wildcard expansion's next closer name is absent.
+                        if (wildcardAnswerValidation)
+                            return NoProof();
+
                         return DnssecProofOfNonExistence.OptOut;
+                    }
 
                     if (wildcardAnswerValidation)
                         return DnssecProofOfNonExistence.NxDomain; //since wildcard was already validated; the domain does not exists
@@ -302,8 +345,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             //found next closer name proof; so the domain does not exists but there could be a possibility of wildcard that may exist which also needs to be proved as non-existent
 
             //find proof for wildcard NXDomain
-            string wildcardDomain = closestEncloser.Length > 0 ? "*." + closestEncloser : "*";
-            string hashedWildcardDomainName = null;
+            string wildcardDomain = closestEncloser!.Length > 0 ? "*." + closestEncloser : "*";
+            string? hashedWildcardDomainName = null;
 
             foreach (DnsResourceRecord nsec3Record in nsec3Records)
             {
@@ -314,7 +357,12 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 if (!TryUseSupportedNsec3(nsec3))
                     continue;
 
+                if (!DnsNSECRecordData.IsAuthenticatedDenialRecord(nsec3Record))
+                    continue;
+
                 string nsec3ZoneName = GetHashedOwnerNameZoneNameFrom(nsec3Record.Name);
+                if (!NameIsInZone(domain, nsec3ZoneName))
+                    continue;
 
                 if ((closestEncloserZoneName is not null) && !DnsDatagram.EqualsIgnoreCaseAscii(nsec3ZoneName, closestEncloserZoneName))
                     continue;
@@ -334,7 +382,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 string nextHashedOwnerName = nsec3._nextHashedOwnerName + (nsec3ZoneName.Length > 0 ? "." + nsec3ZoneName : "");
 
                 if (hashedWildcardDomainName is null)
-                    hashedWildcardDomainName = nsec3.ComputeHashedOwnerName(wildcardDomain) + (closestEncloserZoneName.Length > 0 ? "." + closestEncloserZoneName : "");
+                    hashedWildcardDomainName = nsec3.ComputeHashedOwnerName(wildcardDomain) + (closestEncloserZoneName!.Length > 0 ? "." + closestEncloserZoneName : "");
 
                 if (DnsDatagram.EqualsIgnoreCaseAscii(nsec3Record.Name, hashedWildcardDomainName))
                 {
@@ -350,6 +398,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 else if (DnsNSECRecordData.IsDomainCovered(nsec3Record.Name, nextHashedOwnerName, hashedWildcardDomainName))
                 {
                     //found proof of cover for wildcard domain
+
+                    if (AncestorDelegationCannotProveName(nsec3, nsec3Record.Name, nsec3ZoneName, wildcardDomain, closestEncloser, type))
+                        continue;
 
                     if (nsec3._flags.HasFlag(DnssecNSEC3Flags.OptOut))
                     {
@@ -368,10 +419,43 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return NoProof();
         }
 
+        private static bool AncestorDelegationCannotProveName(DnsNSEC3RecordData nsec3, string nsec3OwnerName, string nsec3ZoneName, string provedName, string closestEncloser, DnsResourceRecordType type)
+        {
+            if (!nsec3._isAncestorDelegation || (provedName is null))
+                return false;
+
+            // DS at the delegation owner is proved by this parent NSEC3.
+            if ((type == DnsResourceRecordType.DS) && (closestEncloser is not null) && DnsDatagram.EqualsIgnoreCaseAscii(provedName, closestEncloser))
+                return false;
+
+            // Hashed owner names rarely sit above the query, but a literal parent name must not prove the child.
+            if (DnsDatagram.IsNameUnder(provedName, nsec3OwnerName))
+                return true;
+
+            // The span that starts at a zone-cut closest encloser covers child names only by hash order.
+            if ((closestEncloser is null) || !DnsDatagram.IsNameUnder(provedName, closestEncloser))
+                return false;
+
+            string hashedClosestEncloser = nsec3.ComputeHashedOwnerName(closestEncloser);
+            string hashedClosestEncloserDomain = hashedClosestEncloser + (nsec3ZoneName.Length > 0 ? "." + nsec3ZoneName : "");
+            return DnsDatagram.EqualsIgnoreCaseAscii(nsec3OwnerName, hashedClosestEncloserDomain);
+        }
+
         private DnssecProofOfNonExistence GetProofOfNonExistenceFromRecordTypes(DnsResourceRecordType checkType)
         {
             if ((checkType == DnsResourceRecordType.DS) && _isInsecureDelegation)
                 return DnssecProofOfNonExistence.InsecureDelegation;
+
+            // RFC 4035 §5.2 / RFC 6840 §4.4: an NSEC3 with the SOA bit is from the child and
+            // must not prove DS absence at the cut.
+            if ((checkType == DnsResourceRecordType.DS) && !_isAncestorDelegation && !_isInsecureDelegation)
+            {
+                foreach (DnsResourceRecordType type in _types)
+                {
+                    if (type == DnsResourceRecordType.SOA)
+                        return DnssecProofOfNonExistence.NoProof;
+                }
+            }
 
             //find if record set exists
             foreach (DnsResourceRecordType type in _types)
@@ -393,6 +477,17 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return domain.Substring(0, i);
         }
 
+        private static bool NameIsInZone(string name, string zone)
+        {
+            if (name is null)
+                return false;
+
+            if (string.IsNullOrEmpty(zone))
+                return true;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(name, zone) || DnsDatagram.IsNameUnder(name, zone);
+        }
+
         private static string GetHashedOwnerNameZoneNameFrom(string domain)
         {
             int i = domain.IndexOf('.');
@@ -402,7 +497,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return domain.Substring(i + 1);
         }
 
-        private static string GetParentZone(string domain)
+        private static string? GetParentZone(string domain)
         {
             if (domain.Length == 0)
                 return null; //no parent for root
@@ -504,6 +599,10 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void ReadRecordData(Stream s)
         {
+            // hash(1) + flags(1) + iterations(2) + salt length(1) + hash length(1) + at least 1 next-hash octet
+            if (_rdLength < 7)
+                throw new InvalidDataException("NSEC3 RDATA must be at least 7 bytes.");
+
             _rData = s.ReadExactly(_rdLength);
 
             using (MemoryStream mS = new MemoryStream(_rData))
@@ -513,6 +612,9 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 _iterations = DnsDatagram.ReadUInt16NetworkOrder(mS);
                 _salt = mS.ReadExactly(mS.ReadByteValue());
                 _nextHashedOwnerNameValue = mS.ReadExactly(mS.ReadByteValue());
+                if (_nextHashedOwnerNameValue.Length < 1)
+                    throw new InvalidDataException("NSEC3 next hashed owner name length must be at least 1 octet.");
+
                 _types = DnsNSECRecordData.ReadTypeBitMapsFrom(mS, (int)(mS.Length - mS.Position));
             }
 
@@ -521,7 +623,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             CheckForDelegation();
         }
 
-        protected override void WriteRecordData(Stream s, List<DnsDomainOffset> domainEntries, bool canonicalForm)
+        protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
             s.Write(_rData);
         }
@@ -532,29 +634,29 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal static async Task<DnsNSEC3RecordData> FromZoneFileEntryAsync(ZoneFile zoneFile)
         {
-            Stream rdata = await zoneFile.GetRData();
+            Stream? rdata = await zoneFile.GetRData();
             if (rdata is not null)
                 return new DnsNSEC3RecordData(rdata);
 
-            DnssecNSEC3HashAlgorithm hashAlgorithm = (DnssecNSEC3HashAlgorithm)byte.Parse(await zoneFile.PopItemAsync());
-            DnssecNSEC3Flags flags = (DnssecNSEC3Flags)byte.Parse(await zoneFile.PopItemAsync());
-            ushort iterations = ushort.Parse(await zoneFile.PopItemAsync());
+            DnssecNSEC3HashAlgorithm hashAlgorithm = (DnssecNSEC3HashAlgorithm)byte.Parse(await zoneFile.PopFieldAsync());
+            DnssecNSEC3Flags flags = (DnssecNSEC3Flags)byte.Parse(await zoneFile.PopFieldAsync());
+            ushort iterations = ushort.Parse(await zoneFile.PopFieldAsync());
             byte[] salt;
             {
-                string value = await zoneFile.PopItemAsync();
+                string value = await zoneFile.PopFieldAsync();
                 if (value == "-")
                     salt = Array.Empty<byte>();
                 else
                     salt = Convert.FromHexString(value);
             }
 
-            byte[] nextHashedOwnerName = Base32.FromBase32HexString(await zoneFile.PopItemAsync());
+            byte[] nextHashedOwnerName = Base32.FromBase32HexString(await zoneFile.PopFieldAsync());
 
             List<DnsResourceRecordType> types = new List<DnsResourceRecordType>();
 
             do
             {
-                string type = await zoneFile.PopItemAsync();
+                string? type = await zoneFile.PopItemAsync();
                 if (type is null)
                     break;
 
@@ -565,7 +667,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return new DnsNSEC3RecordData(hashAlgorithm, flags, iterations, salt, nextHashedOwnerName, types);
         }
 
-        internal override string ToZoneFileEntry(string originDomain = null)
+        internal override string ToZoneFileEntry(string? originDomain = null)
         {
             string str = (byte)_hashAlgorithm + " " + (byte)_flags + " " + _iterations + " " + (_salt.Length == 0 ? "-" : Convert.ToHexString(_salt)) + " " + Base32.ToBase32HexString(_nextHashedOwnerNameValue);
 
@@ -584,7 +686,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             return Base32.ToBase32HexString(ComputeHashedOwnerName(ownerName, _hashAlgorithm, _iterations, _salt));
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;

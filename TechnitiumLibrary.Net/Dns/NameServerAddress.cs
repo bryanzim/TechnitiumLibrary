@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -35,39 +35,63 @@ namespace TechnitiumLibrary.Net.Dns
         #region variables
 
         DnsTransportProtocol _protocol;
-        string _originalAddress;
+        string _originalAddress = null!;
 
-        Uri _dohEndPoint;
-        DomainEndPoint _domainEndPoint;
-        IPEndPoint _ipEndPoint;
+        Uri? _dohEndPoint;
+        bool _allowInsecureHttp;
+        DomainEndPoint? _domainEndPoint;
+        IPEndPoint? _ipEndPoint;
+        DomainEndPoint? _identityDomainEndPoint; //private copies taken at construction; Equals/GetHashCode use these so identity cannot drift
+        IPEndPoint? _identityIPEndPoint; //IP supplied at construction (e.g. glue); unlike _ipEndPoint, resolve calls never overwrite it
+        string? _ptrDomainName; //reverse lookup result for display only; never used as TLS host/SNI or identity
 
         bool _ipEndPointExpires;
         DateTime _ipEndPointExpiresOn;
         const uint IP_ENDPOINT_DEFAULT_TTL = 300;
+        internal const uint IP_ENDPOINT_MIN_TTL = 30;
+        internal const uint IP_ENDPOINT_MAX_TTL = 3600;
 
-        NameServerMetadata _metadata;
+        NameServerMetadata? _metadata;
 
         #endregion
 
         #region constructors
 
+#pragma warning disable CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
         private NameServerAddress()
         { }
+#pragma warning restore CS8618 // Non-nullable field must contain a non-null value when exiting constructor. Consider adding the 'required' modifier or declaring as nullable.
 
+        // DoH over cleartext http:// exposes every query and lets an on-path attacker forge answers, so it needs explicit opt-in.
         public NameServerAddress(Uri dohEndPoint)
-        {
-            _dohEndPoint = dohEndPoint;
+            : this(dohEndPoint, allowInsecureHttp: false)
+        { }
 
-            if (IPAddress.TryParse(_dohEndPoint.Host, out IPAddress address))
+        public NameServerAddress(Uri dohEndPoint, bool allowInsecureHttp)
+        {
+            ValidateDohScheme(dohEndPoint, allowInsecureHttp);
+
+            _dohEndPoint = dohEndPoint;
+            _allowInsecureHttp = allowInsecureHttp;
+
+            if (IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                 _ipEndPoint = new IPEndPoint(address, GetDoHPort());
 
             _protocol = DnsTransportProtocol.Https;
             _originalAddress = _dohEndPoint.AbsoluteUri;
+            CaptureIdentity();
         }
 
         public NameServerAddress(Uri dohEndPoint, IPAddress address)
+            : this(dohEndPoint, address, allowInsecureHttp: false)
+        { }
+
+        public NameServerAddress(Uri dohEndPoint, IPAddress address, bool allowInsecureHttp)
         {
+            ValidateDohScheme(dohEndPoint, allowInsecureHttp);
+
             _dohEndPoint = dohEndPoint;
+            _allowInsecureHttp = allowInsecureHttp;
             _ipEndPoint = new IPEndPoint(address, GetDoHPort());
 
             _protocol = DnsTransportProtocol.Https;
@@ -76,6 +100,8 @@ namespace TechnitiumLibrary.Net.Dns
                 _originalAddress = _dohEndPoint.AbsoluteUri + " ([" + address.ToString() + "])";
             else
                 _originalAddress = _dohEndPoint.AbsoluteUri + " (" + address.ToString() + ")";
+
+            CaptureIdentity();
         }
 
         public NameServerAddress(IPAddress address, DnsTransportProtocol protocol = DnsTransportProtocol.Udp)
@@ -84,6 +110,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             _protocol = protocol;
             _originalAddress = address.ToString();
+            CaptureIdentity();
 
             ValidateProtocol();
         }
@@ -100,6 +127,8 @@ namespace TechnitiumLibrary.Net.Dns
             else
                 _originalAddress = domain + " (" + address.ToString() + ")";
 
+            CaptureIdentity();
+
             ValidateProtocol();
         }
 
@@ -115,6 +144,8 @@ namespace TechnitiumLibrary.Net.Dns
             else
                 _originalAddress = domain + " (" + ipEndPoint.ToString() + ")";
 
+            CaptureIdentity();
+
             ValidateProtocol();
         }
 
@@ -124,11 +155,13 @@ namespace TechnitiumLibrary.Net.Dns
             {
                 case AddressFamily.InterNetwork:
                 case AddressFamily.InterNetworkV6:
-                    _ipEndPoint = endPoint as IPEndPoint;
+                    _ipEndPoint = (endPoint as IPEndPoint)!;
+                    _originalAddress = _ipEndPoint.ToString();
                     break;
 
                 case AddressFamily.Unspecified:
-                    _domainEndPoint = endPoint as DomainEndPoint;
+                    _domainEndPoint = (endPoint as DomainEndPoint)!;
+                    _originalAddress = _domainEndPoint.ToString();
                     break;
 
                 default:
@@ -136,22 +169,26 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             _protocol = protocol;
-
-            if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
-                _originalAddress = "[" + (endPoint as IPEndPoint).Address.ToString() + "]:" + (endPoint as IPEndPoint).Port;
-            else
-                _originalAddress = endPoint.ToString();
+            CaptureIdentity();
 
             ValidateProtocol();
         }
 
         public NameServerAddress(BinaryReader bR)
+            : this(bR, allowInsecureHttp: false)
+        { }
+
+        public NameServerAddress(BinaryReader bR, bool allowInsecureHttp)
         {
             switch (bR.ReadByte())
             {
                 case 1:
                     if (bR.ReadBoolean())
+                    {
                         _dohEndPoint = new Uri(bR.BaseStream.ReadShortString());
+                        ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                        _allowInsecureHttp = allowInsecureHttp;
+                    }
 
                     if (bR.ReadBoolean())
                         _domainEndPoint = EndPointExtensions.ReadFrom(bR) as DomainEndPoint;
@@ -170,23 +207,33 @@ namespace TechnitiumLibrary.Net.Dns
                     break;
 
                 case 2:
-                    InternalParse(bR.BaseStream.ReadShortString());
+                    InternalParse(bR.BaseStream.ReadShortString(), allowInsecureHttp);
                     GuessProtocol();
                     break;
 
                 case 3:
                     _protocol = (DnsTransportProtocol)bR.ReadByte();
-                    InternalParse(bR.BaseStream.ReadShortString());
+                    InternalParse(bR.BaseStream.ReadShortString(), allowInsecureHttp);
                     break;
 
                 default:
                     throw new InvalidDataException("NameServerAddress version not supported");
             }
+
+            CaptureIdentity();
         }
 
         #endregion
 
         #region private
+
+        // Snapshots the identity (as constructed) used by Equals/GetHashCode. The IP is copied so that later ResolveIPAddressAsync calls
+        // (or a caller mutating the instance it passed in) cannot change the hash code of an instance already used as a dictionary key.
+        private void CaptureIdentity()
+        {
+            _identityDomainEndPoint = _domainEndPoint is null ? null : new DomainEndPoint(_domainEndPoint.Address, _domainEndPoint.Port);
+            _identityIPEndPoint = _ipEndPoint is null ? null : new IPEndPoint(_ipEndPoint.Address, _ipEndPoint.Port);
+        }
 
         private void ValidateProtocol()
         {
@@ -264,14 +311,14 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        private void InternalParse(string address)
+        private void InternalParse(string address, bool allowInsecureHttp = false)
         {
             _originalAddress = address;
 
             //parse
-            string domainName = null;
+            string? domainName = null;
             int domainPort = 0;
-            string host = null;
+            string? host = null;
             int port = 0;
             bool ipv6Host = false;
 
@@ -288,6 +335,8 @@ namespace TechnitiumLibrary.Net.Dns
                     if (strDomainPart.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("h3://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
                     {
                         _dohEndPoint = new Uri(strDomainPart);
+                        ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                        _allowInsecureHttp = allowInsecureHttp;
                     }
                     else if (strDomainPart.StartsWith("udp://", StringComparison.OrdinalIgnoreCase) || strDomainPart.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
                     {
@@ -328,6 +377,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (address.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("h3://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
             {
                 _dohEndPoint = new Uri(address);
+                ValidateDohScheme(_dohEndPoint, allowInsecureHttp);
+                _allowInsecureHttp = allowInsecureHttp;
             }
             else if (address.StartsWith("udp://", StringComparison.OrdinalIgnoreCase) || address.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase))
             {
@@ -410,12 +461,12 @@ namespace TechnitiumLibrary.Net.Dns
                 if (domainName is not null)
                     _domainEndPoint = new DomainEndPoint(domainName, domainPort);
 
-                if (IPAddress.TryParse(host, out IPAddress ipAddress))
+                if (IPAddress.TryParse(host, out IPAddress? ipAddress))
                     _ipEndPoint = new IPEndPoint(ipAddress, port);
                 else if ((_domainEndPoint is not null) || ipv6Host)
                     throw new ArgumentException("Invalid name server address was encountered: " + _originalAddress);
                 else
-                    _domainEndPoint = new DomainEndPoint(host, port);
+                    _domainEndPoint = new DomainEndPoint(host!, port);
             }
             else if (host is not null)
             {
@@ -424,7 +475,7 @@ namespace TechnitiumLibrary.Net.Dns
                 else if (GetDoHPort() != port)
                     throw new ArgumentException("Invalid name server address was encountered: " + _originalAddress);
 
-                if (IPAddress.TryParse(host, out IPAddress ipAddress))
+                if (IPAddress.TryParse(host, out IPAddress? ipAddress))
                     _ipEndPoint = new IPEndPoint(ipAddress, port);
                 else
                     throw new ArgumentException("Invalid name server address was encountered: " + _originalAddress);
@@ -451,6 +502,22 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        internal static bool IsSecureDohScheme(Uri dohEndPoint)
+        {
+            return DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "https") || DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "h3");
+        }
+
+        internal static void ValidateDohScheme(Uri dohEndPoint, bool allowInsecureHttp)
+        {
+            if (IsSecureDohScheme(dohEndPoint))
+                return;
+
+            if (allowInsecureHttp && DnsDatagram.EqualsIgnoreCaseAscii(dohEndPoint.Scheme, "http"))
+                return;
+
+            throw new ArgumentException("DNS-over-HTTPS requires an https:// or h3:// endpoint; cleartext http:// must be explicitly allowed: " + dohEndPoint.AbsoluteUri);
+        }
+
         private int GetDoHPort()
         {
             if ((_dohEndPoint.Port == -1) && DnsDatagram.EqualsIgnoreCaseAscii(_dohEndPoint.Scheme, "h3"))
@@ -465,10 +532,16 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static NameServerAddress Parse(string address, DnsTransportProtocol protocol)
         {
+            return Parse(address, protocol, allowInsecureHttp: false);
+        }
+
+        public static NameServerAddress Parse(string address, DnsTransportProtocol protocol, bool allowInsecureHttp)
+        {
             NameServerAddress nameServerAddress = new NameServerAddress();
 
             nameServerAddress._protocol = protocol;
-            nameServerAddress.InternalParse(address.Trim());
+            nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
+            nameServerAddress.CaptureIdentity();
             nameServerAddress.ValidateProtocol();
 
             return nameServerAddress;
@@ -476,15 +549,41 @@ namespace TechnitiumLibrary.Net.Dns
 
         public static NameServerAddress Parse(string address)
         {
+            return Parse(address, allowInsecureHttp: false);
+        }
+
+        public static NameServerAddress Parse(string address, bool allowInsecureHttp)
+        {
             NameServerAddress nameServerAddress = new NameServerAddress();
 
-            nameServerAddress.InternalParse(address.Trim());
+            nameServerAddress.InternalParse(address.Trim(), allowInsecureHttp);
+            nameServerAddress.CaptureIdentity();
             nameServerAddress.GuessProtocol();
 
             return nameServerAddress;
         }
 
-        internal static List<NameServerAddress> GetNameServersFromResponse(DnsDatagram response, IPv6Mode ipv6Mode, bool filterLoopbackAddresses)
+        // Name server addresses learned from DNS data (glue, A/AAAA answers, cache) must not point at
+        // loopback, unspecified, private, link-local, metadata, or other special-use addresses unless the
+        // caller explicitly opted in to resolving private zones.
+        internal static bool IsAllowedNameServerAddress(IPAddress address, bool allowPrivateNameServers)
+        {
+            if (allowPrivateNameServers)
+                return true;
+
+            if (address is null)
+                return false;
+
+            if (address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+                return false;
+
+            return !NetUtilities.IsPrivateIP(address);
+        }
+
+        // Upper bound on the NS records followed from one referral/NS response.
+        internal const int MaxReferralNameServers = 64;
+
+        internal static List<NameServerAddress> GetNameServersFromResponse(DnsDatagram response, IPv6Mode ipv6Mode, bool filterPrivateAddresses)
         {
             if (response.Question.Count != 1)
                 return [];
@@ -515,7 +614,12 @@ namespace TechnitiumLibrary.Net.Dns
                 authorityRecords = response.Authority;
             }
 
-            List<NameServerAddress> nameServers = new List<NameServerAddress>(authorityRecords.Count);
+            List<NameServerAddress> nameServers = new List<NameServerAddress>(Math.Min(authorityRecords.Count, MaxReferralNameServers));
+
+            //index the glue by name once so each NS record only looks at the records for its own name instead of scanning the whole Additional section
+            Dictionary<string, List<DnsResourceRecord>>? glueByName = null;
+            HashSet<string>? seenNameServers = null;
+            int nameServerRecords = 0;
 
             foreach (DnsResourceRecord authorityRecord in authorityRecords)
             {
@@ -525,44 +629,72 @@ namespace TechnitiumLibrary.Net.Dns
                     {
                         DnsNSRecordData nsRecord = (DnsNSRecordData)authorityRecord.RDATA;
 
-                        if (IPAddress.TryParse(nsRecord.NameServer, out _) || !DnsClient.IsDomainNameValid(nsRecord.NameServer) || (nsRecord.NameServer.Length == 0))
+                        if (IPAddress.TryParse(nsRecord.NameServer, out _) || !DomainEndPoint.IsNetworkHostNameValid(nsRecord.NameServer) || (nsRecord.NameServer.Length == 0))
                             continue; //skip misconfigured NS record
+
+                        seenNameServers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        if (!seenNameServers.Add(authorityRecord.Name + "|" + nsRecord.NameServer))
+                            continue; //repeated NS record
+
+                        if (++nameServerRecords > MaxReferralNameServers)
+                            break; //a legitimate delegation has a handful of name servers; ignore the rest of an oversized referral
+
+                        if (glueByName is null)
+                        {
+                            glueByName = new Dictionary<string, List<DnsResourceRecord>>(StringComparer.OrdinalIgnoreCase);
+
+                            foreach (DnsResourceRecord rr in response.Additional)
+                            {
+                                if ((rr.Type != DnsResourceRecordType.A) && (rr.Type != DnsResourceRecordType.AAAA))
+                                    continue;
+
+                                if (!glueByName.TryGetValue(rr.Name, out List<DnsResourceRecord>? list))
+                                {
+                                    list = new List<DnsResourceRecord>(2);
+                                    glueByName.Add(rr.Name, list);
+                                }
+
+                                list.Add(rr);
+                            }
+                        }
 
                         bool ipv4GlueFound = false;
                         bool ipv6GlueFound = false;
 
                         //find ip address of authoritative name server from additional records
-                        foreach (DnsResourceRecord rr in response.Additional)
+                        glueByName.TryGetValue(nsRecord.NameServer, out List<DnsResourceRecord>? nameServerGlue);
+
+                        foreach (DnsResourceRecord rr in (IEnumerable<DnsResourceRecord>?)nameServerGlue ?? Array.Empty<DnsResourceRecord>())
                         {
-                            if (DnsDatagram.EqualsIgnoreCaseAscii(nsRecord.NameServer, rr.Name))
+                            if (!IsUsableReferralGlue(rr, nsRecord.NameServer, authorityRecord.Name))
+                                continue;
+
+                            switch (rr.Type)
                             {
-                                switch (rr.Type)
-                                {
-                                    case DnsResourceRecordType.A:
-                                        {
-                                            IPEndPoint endPoint = new IPEndPoint(((DnsARecordData)rr.RDATA).Address, 53);
+                                case DnsResourceRecordType.A:
+                                    {
+                                        IPEndPoint endPoint = new IPEndPoint(((DnsARecordData)rr.RDATA).Address, 53);
 
-                                            if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
-                                                continue;
+                                        if (!IsAllowedNameServerAddress(endPoint.Address, !filterPrivateAddresses))
+                                            continue;
 
-                                            nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
-                                            ipv4GlueFound = true;
-                                        }
-                                        break;
+                                        nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
+                                        ipv4GlueFound = true;
+                                    }
+                                    break;
 
-                                    case DnsResourceRecordType.AAAA:
-                                        if (ipv6Mode != IPv6Mode.Disabled)
-                                        {
-                                            IPEndPoint endPoint = new IPEndPoint(((DnsAAAARecordData)rr.RDATA).Address, 53);
+                                case DnsResourceRecordType.AAAA:
+                                    if (ipv6Mode != IPv6Mode.Disabled)
+                                    {
+                                        IPEndPoint endPoint = new IPEndPoint(((DnsAAAARecordData)rr.RDATA).Address, 53);
 
-                                            if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
-                                                continue;
+                                        if (!IsAllowedNameServerAddress(endPoint.Address, !filterPrivateAddresses))
+                                            continue;
 
-                                            nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
-                                            ipv6GlueFound = true;
-                                        }
-                                        break;
-                                }
+                                        nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
+                                        ipv6GlueFound = true;
+                                    }
+                                    break;
                             }
                         }
 
@@ -583,6 +715,28 @@ namespace TechnitiumLibrary.Net.Dns
             return nameServers;
         }
 
+        // Glue is only followed when it names the NS host, sits in the NS owner's bailiwick,
+        // and was not marked Bogus by DNSSEC validation.
+        internal static bool IsUsableReferralGlue(DnsResourceRecord glue, string nameServerHost, string nsOwnerName)
+        {
+            if ((glue is null) || (nameServerHost is null) || (nsOwnerName is null))
+                return false;
+
+            if ((glue.Type != DnsResourceRecordType.A) && (glue.Type != DnsResourceRecordType.AAAA))
+                return false;
+
+            if (glue.DnssecStatus == DnssecStatus.Bogus)
+                return false;
+
+            if (!DnsDatagram.EqualsIgnoreCaseAscii(nameServerHost, glue.Name))
+                return false;
+
+            if (nsOwnerName.Length == 0)
+                return true; //root delegation may place glue anywhere under the root
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(glue.Name, nsOwnerName) || DnsDatagram.IsNameUnder(glue.Name, nsOwnerName);
+        }
+
         #endregion
 
         #region public
@@ -598,8 +752,11 @@ namespace TechnitiumLibrary.Net.Dns
 
             nameServer._protocol = _protocol;
             nameServer._dohEndPoint = _dohEndPoint;
+            nameServer._allowInsecureHttp = _allowInsecureHttp;
             nameServer._domainEndPoint = _domainEndPoint;
             nameServer._ipEndPoint = ep;
+            nameServer._identityDomainEndPoint = _identityDomainEndPoint;
+            nameServer._identityIPEndPoint = new IPEndPoint(ep.Address, ep.Port);
             nameServer._originalAddress = nameServer.ToString();
             nameServer._metadata = _metadata;
 
@@ -637,7 +794,7 @@ namespace TechnitiumLibrary.Net.Dns
                         else if (_domainEndPoint is not null)
                             nsAddress._domainEndPoint = new DomainEndPoint(_domainEndPoint.Address, port);
 
-                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress address))
+                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                             nsAddress._ipEndPoint = new IPEndPoint(address, port);
                         else if (_ipEndPoint is not null)
                             nsAddress._ipEndPoint = new IPEndPoint(_ipEndPoint.Address, port);
@@ -659,7 +816,7 @@ namespace TechnitiumLibrary.Net.Dns
                         else if (_domainEndPoint is not null)
                             nsAddress._domainEndPoint = new DomainEndPoint(_domainEndPoint.Address, port);
 
-                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress address))
+                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                             nsAddress._ipEndPoint = new IPEndPoint(address, port);
                         else if (_ipEndPoint is not null)
                             nsAddress._ipEndPoint = new IPEndPoint(_ipEndPoint.Address, port);
@@ -676,13 +833,16 @@ namespace TechnitiumLibrary.Net.Dns
                             port = 443;
 
                         if (_dohEndPoint is not null)
+                        {
                             nsAddress._dohEndPoint = _dohEndPoint;
+                            nsAddress._allowInsecureHttp = _allowInsecureHttp;
+                        }
                         else if (_domainEndPoint is not null)
                             nsAddress._dohEndPoint = new Uri("https://" + _domainEndPoint.Address + (port == 443 ? "" : ":" + port) + "/dns-query");
                         else if (_ipEndPoint is not null)
                             nsAddress._dohEndPoint = new Uri("https://" + (_ipEndPoint.Address.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + _ipEndPoint.Address.ToString() + "]" : _ipEndPoint.Address.ToString()) + (port == 443 ? "" : ":" + port) + "/dns-query");
 
-                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress address))
+                        if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                             nsAddress._ipEndPoint = new IPEndPoint(address, port);
                         else if (_ipEndPoint is not null)
                             nsAddress._ipEndPoint = new IPEndPoint(_ipEndPoint.Address, port);
@@ -698,10 +858,58 @@ namespace TechnitiumLibrary.Net.Dns
             nsAddress._ipEndPointExpires = _ipEndPointExpires;
             nsAddress._ipEndPointExpiresOn = _ipEndPointExpiresOn;
             nsAddress._metadata = _metadata;
+            nsAddress._ptrDomainName = _ptrDomainName;
+
+            nsAddress.CaptureIdentity();
+
+            if (nsAddress._ipEndPoint is not null)
+            {
+                //identity IP is the construction-time IP (never a resolved one); re-derive it for the new port
+                IPAddress? identityAddress = null;
+
+                if ((_dohEndPoint is not null) && IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? dohHostAddress))
+                    identityAddress = dohHostAddress;
+                else if (_identityIPEndPoint is not null)
+                    identityAddress = _identityIPEndPoint.Address;
+
+                nsAddress._identityIPEndPoint = identityAddress is null ? null : new IPEndPoint(identityAddress, nsAddress._ipEndPoint.Port);
+            }
 
             nsAddress.ValidateProtocol();
 
             return nsAddress;
+        }
+
+        // The pinned address must not outlive the shortest-lived address record it came from, so a name server cannot hold a stale pin by publishing one long-TTL record; clamped to a sane window.
+        internal static uint GetIPEndPointTtl(IReadOnlyList<DnsResourceRecord>? answers)
+        {
+            uint? minimum = null;
+
+            if (answers is not null)
+            {
+                foreach (DnsResourceRecord answer in answers)
+                {
+                    switch (answer.Type)
+                    {
+                        case DnsResourceRecordType.A:
+                        case DnsResourceRecordType.AAAA:
+                            if (!minimum.HasValue || (answer.TTL < minimum.Value))
+                                minimum = answer.TTL;
+
+                            break;
+                    }
+                }
+            }
+
+            uint ttl = minimum ?? IP_ENDPOINT_DEFAULT_TTL;
+
+            if (ttl < IP_ENDPOINT_MIN_TTL)
+                return IP_ENDPOINT_MIN_TTL;
+
+            if (ttl > IP_ENDPOINT_MAX_TTL)
+                return IP_ENDPOINT_MAX_TTL;
+
+            return ttl;
         }
 
         public async Task ResolveIPAddressAsync(IDnsClient dnsClient, IPv6Mode ipv6Mode = IPv6Mode.Disabled, CancellationToken cancellationToken = default)
@@ -724,14 +932,14 @@ namespace TechnitiumLibrary.Net.Dns
                 return;
             }
 
-            if (IPAddress.TryParse(domain, out IPAddress address))
+            if (IPAddress.TryParse(domain, out IPAddress? address))
             {
                 _ipEndPoint = new IPEndPoint(address, Port);
                 return;
             }
 
-            DnsDatagram response = null;
-            IReadOnlyList<IPAddress> serverIPs = null;
+            DnsDatagram? response = null;
+            IReadOnlyList<IPAddress>? serverIPs = null;
 
             if (ipv6Mode != IPv6Mode.Disabled)
             {
@@ -748,27 +956,14 @@ namespace TechnitiumLibrary.Net.Dns
             if (serverIPs.Count == 0)
                 throw new DnsClientException("No IP address was found for name server: " + domain);
 
-            uint ttl = IP_ENDPOINT_DEFAULT_TTL;
-
-            foreach (DnsResourceRecord answer in response.Answer)
-            {
-                switch (answer.Type)
-                {
-                    case DnsResourceRecordType.A:
-                    case DnsResourceRecordType.AAAA:
-                        if (answer.TTL > ttl)
-                            ttl = answer.TTL;
-
-                        break;
-                }
-            }
+            uint ttl = GetIPEndPointTtl(response!.Answer);
 
             _ipEndPoint = new IPEndPoint(serverIPs[0], Port);
             _ipEndPointExpires = true;
             _ipEndPointExpiresOn = DateTime.UtcNow.AddSeconds(ttl);
         }
 
-        public async Task RecursiveResolveIPAddressAsync(IDnsCache cache = null, NetProxy proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public async Task RecursiveResolveIPAddressAsync(IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (_ipEndPointExpires && (DateTime.UtcNow < _ipEndPointExpiresOn))
                 return;
@@ -788,44 +983,31 @@ namespace TechnitiumLibrary.Net.Dns
                 return;
             }
 
-            if (IPAddress.TryParse(domain, out IPAddress address))
+            if (IPAddress.TryParse(domain, out IPAddress? address))
             {
                 _ipEndPoint = new IPEndPoint(address, Port);
                 return;
             }
 
-            DnsDatagram response = null;
-            IReadOnlyList<IPAddress> serverIPs = null;
+            DnsDatagram? response = null;
+            IReadOnlyList<IPAddress>? serverIPs = null;
 
             if (ipv6Mode != IPv6Mode.Disabled)
             {
-                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken);
+                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
                 serverIPs = DnsClient.ParseResponseAAAA(response);
             }
 
             if ((serverIPs is null) || (serverIPs.Count == 0))
             {
-                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken);
+                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
                 serverIPs = DnsClient.ParseResponseA(response);
             }
 
             if (serverIPs.Count == 0)
                 throw new DnsClientException("No IP address was found for name server: " + domain);
 
-            uint ttl = IP_ENDPOINT_DEFAULT_TTL;
-
-            foreach (DnsResourceRecord answer in response.Answer)
-            {
-                switch (answer.Type)
-                {
-                    case DnsResourceRecordType.A:
-                    case DnsResourceRecordType.AAAA:
-                        if (answer.TTL > ttl)
-                            ttl = answer.TTL;
-
-                        break;
-                }
-            }
+            uint ttl = GetIPEndPointTtl(response!.Answer);
 
             _ipEndPoint = new IPEndPoint(serverIPs[0], Port);
             _ipEndPointExpires = true;
@@ -840,14 +1022,14 @@ namespace TechnitiumLibrary.Net.Dns
                 {
                     IReadOnlyList<string> ptrDomains = DnsClient.ParseResponsePTR(await dnsClient.ResolveAsync(new DnsQuestionRecord(_ipEndPoint.Address, DnsClass.IN), cancellationToken));
                     if (ptrDomains.Count > 0)
-                        _domainEndPoint = new DomainEndPoint(ptrDomains[0], _ipEndPoint.Port);
+                        _ptrDomainName = ptrDomains[0]; //PTR data is attacker-controlled; keep it out of Host so it never feeds TLS SNI/certificate validation
                 }
                 catch
                 { }
             }
         }
 
-        public async Task RecursiveResolveDomainNameAsync(IDnsCache cache = null, NetProxy proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public async Task RecursiveResolveDomainNameAsync(IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
         {
             if (_ipEndPoint is not null)
             {
@@ -855,7 +1037,7 @@ namespace TechnitiumLibrary.Net.Dns
                 {
                     IReadOnlyList<string> ptrDomains = DnsClient.ParseResponsePTR(await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(_ipEndPoint.Address, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken));
                     if (ptrDomains.Count > 0)
-                        _domainEndPoint = new DomainEndPoint(ptrDomains[0], _ipEndPoint.Port);
+                        _ptrDomainName = ptrDomains[0]; //display only; see ResolveDomainNameAsync
                 }
                 catch
                 { }
@@ -892,7 +1074,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
             else
             {
-                switch (_ipEndPoint.Port)
+                switch (_ipEndPoint!.Port)
                 {
                     case 53:
                         return _ipEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + _ipEndPoint.Address.ToString() + "]" : _ipEndPoint.Address.ToString();
@@ -904,7 +1086,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (!IsIPEndPointStale)
             {
-                string address = _ipEndPoint.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + _ipEndPoint.Address.ToString() + "]" : _ipEndPoint.Address.ToString();
+                string address = _ipEndPoint!.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + _ipEndPoint.Address.ToString() + "]" : _ipEndPoint.Address.ToString();
 
                 if ((_dohEndPoint is null) || (_dohEndPoint.Host != address))
                     value += " (" + address + ")";
@@ -913,7 +1095,7 @@ namespace TechnitiumLibrary.Net.Dns
             return value;
         }
 
-        public override bool Equals(object obj)
+        public override bool Equals(object? obj)
         {
             if (obj is null)
                 return false;
@@ -929,10 +1111,11 @@ namespace TechnitiumLibrary.Net.Dns
                 if (!EqualityComparer<Uri>.Default.Equals(_dohEndPoint, other._dohEndPoint))
                     return false;
 
-                if (!EqualityComparer<DomainEndPoint>.Default.Equals(_domainEndPoint, other._domainEndPoint))
+                if (!EqualityComparer<DomainEndPoint>.Default.Equals(_identityDomainEndPoint, other._identityDomainEndPoint))
                     return false;
 
-                if (!EqualityComparer<IPEndPoint>.Default.Equals(_ipEndPoint, other._ipEndPoint))
+                //identity uses only construction-time fields; resolved IP (_ipEndPoint) and PTR name are mutable and must not affect equality or hash code
+                if (!EqualityComparer<IPEndPoint>.Default.Equals(_identityIPEndPoint, other._identityIPEndPoint))
                     return false;
 
                 return true;
@@ -943,7 +1126,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public override int GetHashCode()
         {
-            return HashCode.Combine(_protocol, _dohEndPoint, _domainEndPoint, _ipEndPoint);
+            return HashCode.Combine(_protocol, _dohEndPoint, _identityDomainEndPoint, _identityIPEndPoint);
         }
 
         #endregion
@@ -989,11 +1172,11 @@ namespace TechnitiumLibrary.Net.Dns
                 {
                     case DnsTransportProtocol.Udp:
                     case DnsTransportProtocol.Tcp:
-                        return _ipEndPoint.Port == 53;
+                        return _ipEndPoint!.Port == 53;
 
                     case DnsTransportProtocol.Tls:
                     case DnsTransportProtocol.Quic:
-                        return _ipEndPoint.Port == 853;
+                        return _ipEndPoint!.Port == 853;
 
                     default:
                         return false;
@@ -1011,7 +1194,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if (_domainEndPoint is not null)
                     return _domainEndPoint.Address;
 
-                return _ipEndPoint.Address.ToString();
+                return _ipEndPoint!.Address.ToString();
             }
         }
 
@@ -1025,18 +1208,25 @@ namespace TechnitiumLibrary.Net.Dns
                 if (_domainEndPoint is not null)
                     return _domainEndPoint.Port;
 
-                return _ipEndPoint.Port;
+                return _ipEndPoint!.Port;
             }
         }
 
-        public Uri DoHEndPoint
+        public Uri? DoHEndPoint
         { get { return _dohEndPoint; } }
 
-        public DomainEndPoint DomainEndPoint
+        public bool AllowInsecureHttp
+        { get { return _allowInsecureHttp; } }
+
+        public DomainEndPoint? DomainEndPoint
         { get { return _domainEndPoint; } }
 
-        public IPEndPoint IPEndPoint
+        public IPEndPoint? IPEndPoint
         { get { return _ipEndPoint; } }
+
+        // Reverse-DNS (PTR) name found by ResolveDomainNameAsync; for display/logging only. It is not Host, not used for SNI/certificate validation, and not part of equality.
+        public string? PtrDomainName
+        { get { return _ptrDomainName; } }
 
         public EndPoint EndPoint
         {
@@ -1047,13 +1237,13 @@ namespace TechnitiumLibrary.Net.Dns
 
                 if (_dohEndPoint is not null)
                 {
-                    if (IPAddress.TryParse(_dohEndPoint.Host, out IPAddress address))
+                    if (IPAddress.TryParse(_dohEndPoint.Host, out IPAddress? address))
                         return new IPEndPoint(address, GetDoHPort());
 
                     return new DomainEndPoint(_dohEndPoint.Host, GetDoHPort());
                 }
 
-                return _domainEndPoint;
+                return _domainEndPoint!;
             }
         }
 
