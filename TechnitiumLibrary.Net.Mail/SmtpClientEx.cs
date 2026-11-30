@@ -41,7 +41,8 @@ namespace TechnitiumLibrary.Net.Mail
 
         readonly static RemoteCertificateValidationCallback _existingServerCertificateValidationCallback;
         readonly static AsyncLocal<SmtpClientEx> _sendingClient = new AsyncLocal<SmtpClientEx>();
-        static bool _ignoreCertificateErrorsForProxy;
+        // Process-wide default for tunnelled (proxy) connections; an instance can override it with IgnoreProxyCertificateErrors.
+        static volatile bool _ignoreCertificateErrorsForProxy;
 
         readonly static FieldInfo _localHostName = typeof(SmtpClient).GetField("_clientDomain", BindingFlags.Instance | BindingFlags.NonPublic)!;
         IDnsClient? _dnsClient;
@@ -50,6 +51,7 @@ namespace TechnitiumLibrary.Net.Mail
         string _host;
         int _port = 25;
         bool _ignoreCertificateErrors;
+        bool? _ignoreProxyCertificateErrors;
         int _directDeliveryPort = 25;
         bool _allowPrivateMailExchangers;
         bool _allowPlaintextAuth;
@@ -133,20 +135,25 @@ namespace TechnitiumLibrary.Net.Mail
                 if (AcceptSmtpCertificate(sslPolicyErrors, allowNameMismatch, smtpClient._smtpTargetHost, certificate))
                     return true;
 
-                if (!currentTunnel || !_ignoreCertificateErrorsForProxy)
-                    return false;
-
-                // Chain errors stay optional. A certificate that does not name the SMTP host does not.
-                if ((sslPolicyErrors == SslPolicyErrors.None) || (sslPolicyErrors == SslPolicyErrors.RemoteCertificateNameMismatch))
-                    return false;
-
-                return CertificateMatchesHost(certificate, smtpClient._smtpTargetHost);
+                return AcceptProxyTunnelChainErrors(currentTunnel, smtpClient._ignoreProxyCertificateErrors, _ignoreCertificateErrorsForProxy, sslPolicyErrors, certificate, smtpClient._smtpTargetHost);
             }
 
             if (_existingServerCertificateValidationCallback != null)
                 return _existingServerCertificateValidationCallback(sender, certificate, chain, sslPolicyErrors);
 
             return sslPolicyErrors == SslPolicyErrors.None;
+        }
+
+        // The per-client setting wins over the process-wide default. Chain errors stay optional; a certificate that does not name the SMTP host never is.
+        internal static bool AcceptProxyTunnelChainErrors(bool currentTunnel, bool? instanceSetting, bool processDefault, SslPolicyErrors errors, X509Certificate cert, string targetHost)
+        {
+            if (!currentTunnel || !(instanceSetting ?? processDefault))
+                return false;
+
+            if ((errors == SslPolicyErrors.None) || (errors == SslPolicyErrors.RemoteCertificateNameMismatch))
+                return false;
+
+            return CertificateMatchesHost(cert, targetHost);
         }
 
         static bool IsCurrentSmtpTunnel(SmtpClientEx smtpClient, object sender)
@@ -907,6 +914,21 @@ namespace TechnitiumLibrary.Net.Mail
             set { _ignoreCertificateErrors = value; }
         }
 
+        /// <summary>
+        /// Instance setting that lets this client accept a certificate chain error (never a certificate that does not name the SMTP host) on its proxy tunnel.
+        /// <c>null</c> (the default) uses the process-wide <see cref="IgnoreCertificateErrorsForProxy"/> value. Prefer this over the static value so one client
+        /// cannot weaken certificate validation for every other client in the process.
+        /// </summary>
+        public bool? IgnoreProxyCertificateErrors
+        {
+            get { return _ignoreProxyCertificateErrors; }
+            set { _ignoreProxyCertificateErrors = value; }
+        }
+
+        /// <summary>
+        /// Process-wide default for <see cref="IgnoreProxyCertificateErrors"/>. It applies to every <see cref="SmtpClientEx"/> in the process that has no instance value,
+        /// so it should stay <c>false</c> unless every client in the process needs it.
+        /// </summary>
         public static bool IgnoreCertificateErrorsForProxy
         {
             get { return _ignoreCertificateErrorsForProxy; }
