@@ -261,7 +261,30 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             if (string.IsNullOrWhiteSpace(value))
                 throw new InternetGatewayDeviceException("UPnP device did not return an external IP address.");
 
-            return IPAddress.Parse(value);
+            return ParseIPAddress(value, "NewExternalIPAddress");
+        }
+
+        internal static IPAddress ParseIPAddress(string value, string elementName)
+        {
+            if ((value is null) || !IPAddress.TryParse(value.Trim(), out IPAddress address))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return address;
+        }
+
+        internal static IPAddress ParseIPAddressNode(XmlNode node, string elementName)
+        {
+            return ParseIPAddress(RequireNodeValue(node, elementName), elementName);
+        }
+
+        internal static ProtocolType ParseProtocolNode(XmlNode node, string elementName)
+        {
+            string value = RequireNodeValue(node, elementName).Trim();
+
+            if (!Enum.TryParse(value, true, out ProtocolType protocol) || !Enum.IsDefined(protocol))
+                throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
+
+            return protocol;
         }
 
         internal enum PortForwardDecision
@@ -637,7 +660,8 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                     switch (nodeChild.LocalName)
                                     {
                                         case "errorCode":
-                                            errorCode = int.Parse(ReadXmlNodeText(nodeChild));
+                                            if (!int.TryParse(ReadXmlNodeText(nodeChild).Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out errorCode))
+                                                errorCode = -1;
                                             break;
 
                                         case "errorDescription":
@@ -815,7 +839,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node4 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node5 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new PortMappingEntry(ParseInt32Node(node1, "NewInternalPort"), IPAddress.Parse(RequireNodeValue(node2, "NewInternalClient")), ParseBoolean(RequireNodeValue(node3, "NewEnabled")), DescriptionOrEmpty(node4 == null ? null : node4.Value), ParseInt32Node(node5, "NewLeaseDuration"));
+                    return new PortMappingEntry(ParseInt32Node(node1, "NewInternalPort"), ParseIPAddressNode(node2, "NewInternalClient"), ParseBoolean(RequireNodeValue(node3, "NewEnabled")), DescriptionOrEmpty(node4 == null ? null : node4.Value), ParseInt32Node(node5, "NewLeaseDuration"));
 
                 case 714:
                     //The specified value does not exists in the array
@@ -866,10 +890,10 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node1 = xResp.SelectSingleNode("//NewRemoteHost/text()", nsMgr);
 
                     IPAddress RemoteHost;
-                    if (node1 == null)
+                    if ((node1 == null) || string.IsNullOrWhiteSpace(node1.Value))
                         RemoteHost = IPAddress.Any;
                     else
-                        RemoteHost = IPAddress.Parse(node1.Value);
+                        RemoteHost = ParseIPAddressNode(node1, "NewRemoteHost");
 
                     XmlNode node2 = xResp.SelectSingleNode("//NewExternalPort/text()", nsMgr);
                     XmlNode node3 = xResp.SelectSingleNode("//NewProtocol/text()", nsMgr);
@@ -879,7 +903,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     XmlNode node7 = xResp.SelectSingleNode("//NewPortMappingDescription/text()", nsMgr);
                     XmlNode node8 = xResp.SelectSingleNode("//NewLeaseDuration/text()", nsMgr);
 
-                    return new GenericPortMappingEntry(RemoteHost, ParseInt32Node(node2, "NewExternalPort"), (ProtocolType)Enum.Parse(typeof(ProtocolType), RequireNodeValue(node3, "NewProtocol"), true), ParseInt32Node(node4, "NewInternalPort"), IPAddress.Parse(RequireNodeValue(node5, "NewInternalClient")), ParseBoolean(RequireNodeValue(node6, "NewEnabled")), DescriptionOrEmpty(node7 == null ? null : node7.Value), ParseInt32Node(node8, "NewLeaseDuration"));
+                    return new GenericPortMappingEntry(RemoteHost, ParseInt32Node(node2, "NewExternalPort"), ParseProtocolNode(node3, "NewProtocol"), ParseInt32Node(node4, "NewInternalPort"), ParseIPAddressNode(node5, "NewInternalClient"), ParseBoolean(RequireNodeValue(node6, "NewEnabled")), DescriptionOrEmpty(node7 == null ? null : node7.Value), ParseInt32Node(node8, "NewLeaseDuration"));
 
                 case 713:
                     //The specified array index is out of bound
