@@ -13,9 +13,9 @@ namespace TechnitiumLibrary.Net.Tests
         public async Task IdenticalGlueIsStoredOnce()
         {
             DnsResourceRecord nameServer = new DnsResourceRecord("example.com", DnsResourceRecordType.NS, DnsClass.IN, 300, new DnsNSRecordData("ns1.example.com"));
-            DnsResourceRecord glue = Glue("192.0.2.1");
-            DnsResourceRecord sameGlue = Glue("192.0.2.1");
-            DnsResourceRecord otherGlue = Glue("192.0.2.2");
+            DnsResourceRecord glue = Glue("8.8.8.8");
+            DnsResourceRecord sameGlue = Glue("8.8.8.8");
+            DnsResourceRecord otherGlue = Glue("8.8.4.4");
             DnsDatagram response = new DnsDatagram(1, true, DnsOpcode.StandardQuery, true, false, true, true, false, false, DnsResponseCode.NoError,
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.NS, DnsClass.IN)],
                 [nameServer],
@@ -29,8 +29,8 @@ namespace TechnitiumLibrary.Net.Tests
             DnsDatagram cached = await cache.QueryAsync(request);
 
             Assert.Equal(2, cached.Additional.Count(record => record.Type == DnsResourceRecordType.A));
-            Assert.Contains(cached.Additional, record => (record.Type == DnsResourceRecordType.A) && ((DnsARecordData)record.RDATA).Address.Equals(IPAddress.Parse("192.0.2.1")));
-            Assert.Contains(cached.Additional, record => (record.Type == DnsResourceRecordType.A) && ((DnsARecordData)record.RDATA).Address.Equals(IPAddress.Parse("192.0.2.2")));
+            Assert.Contains(cached.Additional, record => (record.Type == DnsResourceRecordType.A) && ((DnsARecordData)record.RDATA).Address.Equals(IPAddress.Parse("8.8.8.8")));
+            Assert.Contains(cached.Additional, record => (record.Type == DnsResourceRecordType.A) && ((DnsARecordData)record.RDATA).Address.Equals(IPAddress.Parse("8.8.4.4")));
         }
 
         static DnsResourceRecord Glue(string address)

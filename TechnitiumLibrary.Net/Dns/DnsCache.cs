@@ -63,6 +63,7 @@ namespace TechnitiumLibrary.Net.Dns
         readonly ConcurrentDictionary<string, DnsCacheEntry> _cache = new ConcurrentDictionary<string, DnsCacheEntry>(1, 5);
         readonly object _cacheInsertLock = new object();
         int _maxEntries = DEFAULT_MAX_ENTRIES;
+        bool _allowPrivateGlue;
 
         #endregion
 
@@ -1052,14 +1053,14 @@ namespace TechnitiumLibrary.Net.Dns
                                             switch (additional.Type)
                                             {
                                                 case DnsResourceRecordType.A:
-                                                    if (IPAddress.IsLoopback((additional.RDATA as DnsARecordData)!.Address))
+                                                    if (!NameServerAddress.IsAllowedNameServerAddress((additional.RDATA as DnsARecordData)!.Address, _allowPrivateGlue))
                                                         continue;
 
                                                     GetRecordInfo(nsRecord).AddGlueRecord(additional);
                                                     break;
 
                                                 case DnsResourceRecordType.AAAA:
-                                                    if (IPAddress.IsLoopback((additional.RDATA as DnsAAAARecordData)!.Address))
+                                                    if (!NameServerAddress.IsAllowedNameServerAddress((additional.RDATA as DnsAAAARecordData)!.Address, _allowPrivateGlue))
                                                         continue;
 
                                                     GetRecordInfo(nsRecord).AddGlueRecord(additional);
@@ -1352,15 +1353,15 @@ namespace TechnitiumLibrary.Net.Dns
                                                             switch (additional.Type)
                                                             {
                                                                 case DnsResourceRecordType.A:
-                                                                    if (IPAddress.IsLoopback((additional.RDATA as DnsARecordData)!.Address))
-                                                                        continue; //skip loopback address to avoid creating resolution loops
+                                                                    if (!NameServerAddress.IsAllowedNameServerAddress((additional.RDATA as DnsARecordData)!.Address, _allowPrivateGlue))
+                                                                        continue; //skip loopback/private/special address to avoid resolution loops and SSRF
 
                                                                     GetRecordInfo(authority).AddGlueRecord(additional);
                                                                     break;
 
                                                                 case DnsResourceRecordType.AAAA:
-                                                                    if (IPAddress.IsLoopback((additional.RDATA as DnsAAAARecordData)!.Address))
-                                                                        continue; //skip loopback address to avoid creating resolution loops
+                                                                    if (!NameServerAddress.IsAllowedNameServerAddress((additional.RDATA as DnsAAAARecordData)!.Address, _allowPrivateGlue))
+                                                                        continue; //skip loopback/private/special address to avoid resolution loops and SSRF
 
                                                                     GetRecordInfo(authority).AddGlueRecord(additional);
                                                                     break;
@@ -1428,6 +1429,13 @@ namespace TechnitiumLibrary.Net.Dns
 
                 _maxEntries = value;
             }
+        }
+
+        // When false (default), name server glue pointing at loopback, private, link-local, metadata, or other special-use addresses is not cached.
+        public bool AllowPrivateGlue
+        {
+            get { return _allowPrivateGlue; }
+            set { _allowPrivateGlue = value; }
         }
 
         internal int EntryCount

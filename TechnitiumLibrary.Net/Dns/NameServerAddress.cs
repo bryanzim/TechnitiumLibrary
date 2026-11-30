@@ -563,7 +563,24 @@ namespace TechnitiumLibrary.Net.Dns
             return nameServerAddress;
         }
 
-        internal static List<NameServerAddress> GetNameServersFromResponse(DnsDatagram response, IPv6Mode ipv6Mode, bool filterLoopbackAddresses)
+        // Name server addresses learned from DNS data (glue, A/AAAA answers, cache) must not point at
+        // loopback, unspecified, private, link-local, metadata, or other special-use addresses unless the
+        // caller explicitly opted in to resolving private zones.
+        internal static bool IsAllowedNameServerAddress(IPAddress address, bool allowPrivateNameServers)
+        {
+            if (allowPrivateNameServers)
+                return true;
+
+            if (address is null)
+                return false;
+
+            if (address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+                return false;
+
+            return !NetUtilities.IsPrivateIP(address);
+        }
+
+        internal static List<NameServerAddress> GetNameServersFromResponse(DnsDatagram response, IPv6Mode ipv6Mode, bool filterPrivateAddresses)
         {
             if (response.Question.Count != 1)
                 return [];
@@ -622,7 +639,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         IPEndPoint endPoint = new IPEndPoint(((DnsARecordData)rr.RDATA).Address, 53);
 
-                                        if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
+                                        if (!IsAllowedNameServerAddress(endPoint.Address, !filterPrivateAddresses))
                                             continue;
 
                                         nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
@@ -635,7 +652,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         IPEndPoint endPoint = new IPEndPoint(((DnsAAAARecordData)rr.RDATA).Address, 53);
 
-                                        if (filterLoopbackAddresses && IPAddress.IsLoopback(endPoint.Address))
+                                        if (!IsAllowedNameServerAddress(endPoint.Address, !filterPrivateAddresses))
                                             continue;
 
                                         nameServers.Add(new NameServerAddress(nsRecord.NameServer, endPoint) { _metadata = nsRecord.Metadata });
@@ -910,7 +927,7 @@ namespace TechnitiumLibrary.Net.Dns
             _ipEndPointExpiresOn = DateTime.UtcNow.AddSeconds(ttl);
         }
 
-        public async Task RecursiveResolveIPAddressAsync(IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public async Task RecursiveResolveIPAddressAsync(IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (_ipEndPointExpires && (DateTime.UtcNow < _ipEndPointExpiresOn))
                 return;
@@ -941,13 +958,13 @@ namespace TechnitiumLibrary.Net.Dns
 
             if (ipv6Mode != IPv6Mode.Disabled)
             {
-                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken);
+                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
                 serverIPs = DnsClient.ParseResponseAAAA(response);
             }
 
             if ((serverIPs is null) || (serverIPs.Count == 0))
             {
-                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken);
+                response = await DnsClient.RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, false, false, null, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
                 serverIPs = DnsClient.ParseResponseA(response);
             }
 

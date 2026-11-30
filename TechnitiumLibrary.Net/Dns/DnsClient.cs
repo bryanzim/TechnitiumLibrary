@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -105,6 +105,7 @@ namespace TechnitiumLibrary.Net.Dns
         IPv6Mode _ipv6Mode;
         ushort _udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE;
         bool _randomizeName;
+        bool _allowPrivateNameServers;
         bool _dnssecValidation;
         bool _nameServerIdentifier;
         NetworkAddress? _eDnsClientSubnet;
@@ -448,6 +449,8 @@ namespace TechnitiumLibrary.Net.Dns
             if (context is null)
                 context = new ResolverContext();
 
+            bool allowPrivateNameServers = context.AllowPrivateNameServers;
+
             EDnsOption[]? eDnsClientSubnetOption = eDnsClientSubnet is null ? null : [EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(eDnsClientSubnet)];
 
             if (cache is null)
@@ -613,8 +616,19 @@ namespace TechnitiumLibrary.Net.Dns
                         DnsDatagram? cacheResponse = await cache.QueryAsync(cacheRequest);
                         if ((cacheResponse is not null) && (cacheResponse.Answer.Count > 0) && (cacheResponse.Answer[0].Type == DnsResourceRecordType.AAAA))
                         {
-                            resolved = true;
-                            newNameServers.Add(nameServer.Clone((cacheResponse.Answer[0].RDATA as DnsAAAARecordData)!.Address));
+                            foreach (DnsResourceRecord cachedAnswer in cacheResponse.Answer)
+                            {
+                                if (cachedAnswer.Type != DnsResourceRecordType.AAAA)
+                                    continue;
+
+                                IPAddress cachedAddress = (cachedAnswer.RDATA as DnsAAAARecordData)!.Address;
+                                if (!NameServerAddress.IsAllowedNameServerAddress(cachedAddress, allowPrivateNameServers))
+                                    continue;
+
+                                resolved = true;
+                                newNameServers.Add(nameServer.Clone(cachedAddress));
+                                break;
+                            }
                         }
                     }
 
@@ -623,8 +637,19 @@ namespace TechnitiumLibrary.Net.Dns
                         DnsDatagram? cacheResponse = await cache.QueryAsync(cacheRequest);
                         if ((cacheResponse is not null) && (cacheResponse.Answer.Count > 0) && (cacheResponse.Answer[0].Type == DnsResourceRecordType.A))
                         {
-                            resolved = true;
-                            newNameServers.Add(nameServer.Clone((cacheResponse.Answer[0].RDATA as DnsARecordData)!.Address));
+                            foreach (DnsResourceRecord cachedAnswer in cacheResponse.Answer)
+                            {
+                                if (cachedAnswer.Type != DnsResourceRecordType.A)
+                                    continue;
+
+                                IPAddress cachedAddress = (cachedAnswer.RDATA as DnsARecordData)!.Address;
+                                if (!NameServerAddress.IsAllowedNameServerAddress(cachedAddress, allowPrivateNameServers))
+                                    continue;
+
+                                resolved = true;
+                                newNameServers.Add(nameServer.Clone(cachedAddress));
+                                break;
+                            }
                         }
                     }
 
@@ -690,6 +715,9 @@ namespace TechnitiumLibrary.Net.Dns
                                                 switch (answer.Type)
                                                 {
                                                     case DnsResourceRecordType.AAAA:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         found = true;
                                                         PopStack();
                                                         nameServers![nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address);
@@ -698,7 +726,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                         for (int j = i + 1; j < cacheResponse.Answer.Count; j++)
                                                         {
                                                             answer = cacheResponse.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.AAAA)
+                                                            if ((answer.Type == DnsResourceRecordType.AAAA) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
                                                             {
                                                                 nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address));
 
@@ -710,6 +738,9 @@ namespace TechnitiumLibrary.Net.Dns
                                                         break;
 
                                                     case DnsResourceRecordType.A:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         found = true;
                                                         PopStack();
                                                         nameServers![nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address);
@@ -718,7 +749,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                         for (int j = i + 1; j < cacheResponse.Answer.Count; j++)
                                                         {
                                                             answer = cacheResponse.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.A)
+                                                            if ((answer.Type == DnsResourceRecordType.A) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
                                                             {
                                                                 nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address));
 
@@ -806,7 +837,7 @@ namespace TechnitiumLibrary.Net.Dns
                                             IReadOnlyList<DnsResourceRecord>? nextDSRecords = lastDSRecords;
                                             List<NameServerAddress> nextNameServers;
 
-                                            nextNameServers = NameServerAddress.GetNameServersFromResponse(cacheResponse, ipv6Mode, false);
+                                            nextNameServers = NameServerAddress.GetNameServersFromResponse(cacheResponse, ipv6Mode, !allowPrivateNameServers);
                                             InspectCacheNameServersForLoops(nextNameServers);
 
                                             if (nextNameServers.Count > 0)
@@ -858,7 +889,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                     if (cachedNsResponse is null)
                                                         continue;
 
-                                                    nextNameServers = NameServerAddress.GetNameServersFromResponse(cachedNsResponse, ipv6Mode, false);
+                                                    nextNameServers = NameServerAddress.GetNameServersFromResponse(cachedNsResponse, ipv6Mode, !allowPrivateNameServers);
                                                     InspectCacheNameServersForLoops(nextNameServers);
 
                                                     if (nextNameServers.Count > 0)
@@ -1024,7 +1055,7 @@ namespace TechnitiumLibrary.Net.Dns
                 if ((nameServers is null) || (nameServers.Count == 0))
                 {
                     zoneCut = "";
-                    nameServers = await GetRootServersUsingRootHintsAsync(cache, proxy, ipv6Mode, udpPayloadSize, dnssecValidation, retries, timeout, concurrency, cancellationToken);
+                    nameServers = await GetRootServersUsingRootHintsAsync(cache, proxy, ipv6Mode, udpPayloadSize, dnssecValidation, retries, timeout, concurrency, allowPrivateNameServers, cancellationToken);
                     nameServerIndex = 0;
                     referralLimit = Math.Min(nameServers.Count, MAX_NS_TO_QUERY_PER_REFERRAL);
                     lastResponse = null;
@@ -1427,6 +1458,9 @@ namespace TechnitiumLibrary.Net.Dns
                                                 switch (answer.Type)
                                                 {
                                                     case DnsResourceRecordType.AAAA:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         PopStack();
                                                         nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address);
 
@@ -1434,7 +1468,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                         for (int j = i + 1; j < response.Answer.Count; j++)
                                                         {
                                                             answer = response.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.AAAA)
+                                                            if ((answer.Type == DnsResourceRecordType.AAAA) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsAAAARecordData)!.Address, allowPrivateNameServers))
                                                             {
                                                                 nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsAAAARecordData)!.Address));
 
@@ -1446,6 +1480,9 @@ namespace TechnitiumLibrary.Net.Dns
                                                         goto resolverLoop;
 
                                                     case DnsResourceRecordType.A:
+                                                        if (!NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
+                                                            continue; //skip loopback/private/special address for name server
+
                                                         PopStack();
                                                         nameServers[nameServerIndex] = nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address);
 
@@ -1453,7 +1490,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                         for (int j = i + 1; j < response.Answer.Count; j++)
                                                         {
                                                             answer = response.Answer[j];
-                                                            if (answer.Type == DnsResourceRecordType.A)
+                                                            if ((answer.Type == DnsResourceRecordType.A) && NameServerAddress.IsAllowedNameServerAddress((answer.RDATA as DnsARecordData)!.Address, allowPrivateNameServers))
                                                             {
                                                                 nameServers.Add(nameServers[nameServerIndex].Clone((answer.RDATA as DnsARecordData)!.Address));
 
@@ -1622,8 +1659,8 @@ namespace TechnitiumLibrary.Net.Dns
                                                 }
                                             }
 
-                                            //get next hop name servers with loopback filter to prevent loops in resolution
-                                            List<NameServerAddress> nextNameServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, true);
+                                            //get next hop name servers with private/special address filter to prevent loops and SSRF in resolution
+                                            List<NameServerAddress> nextNameServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, !allowPrivateNameServers);
 
                                             if (nextNameServers.Count > 0)
                                             {
@@ -1984,12 +2021,12 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
-        public static Task<DnsDatagram> RecursiveResolveQueryAsync(DnsQuestionRecord question, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public static Task<DnsDatagram> RecursiveResolveQueryAsync(DnsQuestionRecord question, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (cache is null)
                 cache = new DnsCache();
 
-            ResolverContext context = new ResolverContext();
+            ResolverContext context = new ResolverContext { AllowPrivateNameServers = allowPrivateNameServers };
 
             return ResolveQueryAsync(question, delegate (DnsQuestionRecord q)
             {
@@ -1997,13 +2034,13 @@ namespace TechnitiumLibrary.Net.Dns
             });
         }
 
-        public static async Task<IReadOnlyList<IPAddress>> RecursiveResolveIPAsync(string domain, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default)
+        public static async Task<IReadOnlyList<IPAddress>> RecursiveResolveIPAsync(string domain, IDnsCache? cache = null, NetProxy? proxy = null, IPv6Mode ipv6Mode = IPv6Mode.Disabled, ushort udpPayloadSize = DnsDatagram.EDNS_DEFAULT_UDP_PAYLOAD_SIZE, bool randomizeName = false, bool qnameMinimization = false, bool dnssecValidation = false, NetworkAddress? eDnsClientSubnet = null, int retries = 2, int timeout = 2000, int concurrency = 2, int maxStackCount = 16, CancellationToken cancellationToken = default, bool allowPrivateNameServers = false)
         {
             if (cache is null)
                 cache = new DnsCache();
 
-            Task<DnsDatagram>? ipv6Task = ipv6Mode == IPv6Mode.Disabled ? null : RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken);
-            Task<DnsDatagram> ipv4Task = RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken);
+            Task<DnsDatagram>? ipv6Task = ipv6Mode == IPv6Mode.Disabled ? null : RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.AAAA, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
+            Task<DnsDatagram> ipv4Task = RecursiveResolveQueryAsync(new DnsQuestionRecord(domain, DnsResourceRecordType.A, DnsClass.IN), cache, proxy, ipv6Mode, udpPayloadSize, randomizeName, qnameMinimization, dnssecValidation, eDnsClientSubnet, retries, timeout, concurrency, maxStackCount, cancellationToken, allowPrivateNameServers);
 
             IReadOnlyList<IPAddress>? ipv6Addresses = ipv6Task is null ? null : ParseResponseAAAA(await ipv6Task);
             IReadOnlyList<IPAddress> ipv4Addresses = ParseResponseA(await ipv4Task);
@@ -2832,7 +2869,7 @@ namespace TechnitiumLibrary.Net.Dns
             return nameServersList;
         }
 
-        private static async Task<List<NameServerAddress>> GetRootServersUsingRootHintsAsync(IDnsCache cache, NetProxy? proxy, IPv6Mode ipv6Mode, ushort udpPayloadSize, bool dnssecValidation, int retries, int timeout, int concurrency, CancellationToken cancellationToken = default)
+        private static async Task<List<NameServerAddress>> GetRootServersUsingRootHintsAsync(IDnsCache cache, NetProxy? proxy, IPv6Mode ipv6Mode, ushort udpPayloadSize, bool dnssecValidation, int retries, int timeout, int concurrency, bool allowPrivateNameServers, CancellationToken cancellationToken = default)
         {
             //create copy of root name servers array so that the values in original array are not messed due to shuffling feature
             IReadOnlyList<NameServerAddress> rootHints;
@@ -2900,7 +2937,7 @@ namespace TechnitiumLibrary.Net.Dns
 
             cache.CacheResponse(response);
 
-            List<NameServerAddress> rootServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, true);
+            List<NameServerAddress> rootServers = NameServerAddress.GetNameServersFromResponse(response, ipv6Mode, !allowPrivateNameServers);
             rootServers.Shuffle();
 
             if (ipv6Mode == IPv6Mode.Preferred)
@@ -5087,7 +5124,7 @@ namespace TechnitiumLibrary.Net.Dns
                             //recursive resolve name server only when proxy is null else let proxy resolve it to allow using .onion or private domains
                             try
                             {
-                                await server.RecursiveResolveIPAddressAsync(nsResolveCache, null, _ipv6Mode, _udpPayloadSize, _randomizeName, _retries, _timeout, concurrency, cancellationToken: cancellationToken);
+                                await server.RecursiveResolveIPAddressAsync(nsResolveCache, null, _ipv6Mode, _udpPayloadSize, _randomizeName, _retries, _timeout, concurrency, cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
                             }
                             catch (OperationCanceledException)
                             {
@@ -6092,6 +6129,17 @@ namespace TechnitiumLibrary.Net.Dns
             set { _randomizeName = value; }
         }
 
+        /// <summary>
+        /// Allows name servers that resolve to loopback, private, link-local, metadata, or other special-use addresses
+        /// to be queried when they are learned from glue or A/AAAA answers during recursive resolution. Defaults to false;
+        /// enable only when resolving private zones.
+        /// </summary>
+        public bool AllowPrivateNameServers
+        {
+            get { return _allowPrivateNameServers; }
+            set { _allowPrivateNameServers = value; }
+        }
+
         public bool DnssecValidation
         {
             get { return _dnssecValidation; }
@@ -6265,6 +6313,13 @@ namespace TechnitiumLibrary.Net.Dns
 
             public int MaxNsec3Suspensions
             { get { return _maxNsec3Suspensions; } }
+
+            /// <summary>
+            /// Allows name servers at loopback, private, link-local, metadata, or other special-use addresses to be queried
+            /// during recursive resolution. Defaults to false; enable only when resolving private zones.
+            /// </summary>
+            public bool AllowPrivateNameServers
+            { get; set; }
 
             #endregion
         }
