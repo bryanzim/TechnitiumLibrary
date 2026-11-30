@@ -155,7 +155,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 using (UpnpResponse descResponse = Send(HttpMethod.Get, descriptionUri, null, null, null, deadline.Token))
                                 {
                                     if (descResponse.StatusCode != 200)
-                                        throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + descResponse.StatusDescription);
+                                        throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + descResponse.StatusCode + ") " + SanitizeHttpStatusText(descResponse.StatusDescription));
 
                                     desc = LoadXmlDocument(descResponse.GetResponseStream());
                                 }
@@ -261,7 +261,32 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             if (string.IsNullOrWhiteSpace(value))
                 throw new InternetGatewayDeviceException("UPnP device did not return an external IP address.");
 
-            return ParseIPAddress(value, "NewExternalIPAddress");
+            IPAddress address = ParseIPAddress(value, "NewExternalIPAddress");
+            if (NetUtilities.IsPrivateIP(address) || IPAddress.IsLoopback(address))
+                throw new InternetGatewayDeviceException("UPnP device returned a non-public external IP address.");
+
+            return address;
+        }
+
+        internal static string SanitizeHttpStatusText(string statusDescription)
+        {
+            if (string.IsNullOrEmpty(statusDescription))
+                return string.Empty;
+
+            Span<char> buffer = stackalloc char[Math.Min(statusDescription.Length, 120)];
+            int n = 0;
+            foreach (char c in statusDescription)
+            {
+                if (n >= buffer.Length)
+                    break;
+
+                if ((c < 32) || (c == 127))
+                    continue;
+
+                buffer[n++] = c;
+            }
+
+            return new string(buffer.Slice(0, n));
         }
 
         internal static IPAddress ParseIPAddress(string value, string elementName)
@@ -699,7 +724,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 case 402:
                 case 404:
                 case 501:
-                    throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an HTTP error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
 
                 case 500:
                     try
@@ -806,7 +831,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") ExternalPort must be a wildcard and cannot be a specific port value.");
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -831,7 +856,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") The specified value does not exists in the array.");
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -855,7 +880,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     return ParseExternalAddress(node == null ? null : node.Value);
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
         }
 
@@ -911,7 +936,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     return null;
 
                 default:
-                    throw new InternetGatewayDeviceException(statusCode, "UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException(statusCode, "UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
             }
         }
@@ -975,7 +1000,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                     return null;
 
                 default:
-                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + response.StatusDescription);
+                    throw new InternetGatewayDeviceException("UPnP device returned an error: (" + statusCode + ") " + SanitizeHttpStatusText(response.StatusDescription));
             }
             }
         }
