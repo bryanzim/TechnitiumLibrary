@@ -109,9 +109,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             return ValueTask.CompletedTask;
         }
 
+        // A pooled connection is shared and owned by the pool, so a Dispose call from a caller is ignored. It must not latch _disposed, otherwise the
+        // pool could never really close the connection when it is retired (DisposeConnectionsAsync clears Pooled and then disposes it).
         public void Dispose()
         {
-            if (_disposed)
+            if (_disposed || Pooled)
                 return;
 
             Dispose(true);
@@ -122,7 +124,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         public async ValueTask DisposeAsync()
         {
-            if (_disposed)
+            if (_disposed || Pooled)
                 return;
 
             await DisposeAsyncCore();
@@ -189,7 +191,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             return removed;
         }
 
-        private static async Task DisposeConnectionsAsync<T>(List<T> connections) where T : DnsClientConnection
+        internal static async Task DisposeConnectionsAsync<T>(List<T> connections) where T : DnsClientConnection
         {
             foreach (T connection in connections)
             {

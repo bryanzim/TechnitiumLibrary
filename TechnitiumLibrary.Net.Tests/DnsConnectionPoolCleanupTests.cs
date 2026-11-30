@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Dns;
@@ -23,6 +25,22 @@ namespace TechnitiumLibrary.Net.Tests
                 : base(server, proxy)
             {
                 _gate = gate ?? Task.CompletedTask;
+            }
+
+            public int CleanupCount;
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && !Pooled)
+                    Interlocked.Increment(ref CleanupCount);
+            }
+
+            protected override ValueTask DisposeAsyncCore()
+            {
+                if (!Pooled)
+                    Interlocked.Increment(ref CleanupCount);
+
+                return ValueTask.CompletedTask;
             }
 
             public override Task<DnsDatagram> QueryAsync(DnsDatagram request, int timeout, int retries, CancellationToken cancellationToken)
@@ -170,6 +188,49 @@ namespace TechnitiumLibrary.Net.Tests
 
             //every connection that was ever created is either still reachable from the pool or was handed to the cleanup for disposal
             Assert.Equal(created, removed + present);
+        }
+
+        [Fact]
+        public async Task DisposeWhilePooledDoesNotLatchAndPoolExpiryRunsRealCleanup()
+        {
+            NameServerAddress server = Server();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+
+            FakeConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null));
+            await connection.QueryAsync(Request(), 1000, 1, CancellationToken.None);
+
+            //a caller disposing a pooled connection must be ignored and must not latch the disposed state
+            connection.Dispose();
+            await connection.DisposeAsync();
+            Assert.Equal(0, connection.CleanupCount);
+
+            await DnsClientConnection.DisposeConnectionsAsync(DnsClientConnection.RemoveExpiredConnections(pool, FarFuture));
+
+            Assert.False(connection.Pooled);
+            Assert.Equal(1, connection.CleanupCount);
+
+            //second dispose is a no-op
+            await connection.DisposeAsync();
+            Assert.Equal(1, connection.CleanupCount);
+        }
+
+        [Fact]
+        public async Task ExpiredPooledTcpConnectionClosesItsSocket()
+        {
+            NameServerAddress server = Server();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TcpClientConnection>> pool = new();
+
+            TcpClientConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new TcpClientConnection(server, null));
+
+            using Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            typeof(TcpClientConnection).GetField("_socket", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(connection, socket);
+
+            await connection.DisposeAsync(); //ignored while pooled
+            Assert.False(socket.SafeHandle.IsClosed);
+
+            await DnsClientConnection.DisposeConnectionsAsync(DnsClientConnection.RemoveExpiredConnections(pool, FarFuture));
+
+            Assert.True(socket.SafeHandle.IsClosed);
         }
 
         sealed class volatile_bool
