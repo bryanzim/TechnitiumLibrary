@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -499,6 +499,23 @@ namespace TechnitiumLibrary.Net.Proxy
                 || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
         }
 
+        // Stores socket in slot unless the owner was disposed meanwhile, in which case the socket is disposed and false is returned.
+        // The disposed flag and the slot are read and written under the same lock Dispose uses, so a socket is either seen by Dispose or disposed here.
+        internal static bool TryAssignSocket<TSocket>(Lock gate, ref bool disposed, ref TSocket slot, TSocket socket) where TSocket : Socket?
+        {
+            lock (gate)
+            {
+                if (!disposed)
+                {
+                    slot = socket;
+                    return true;
+                }
+            }
+
+            socket?.Dispose();
+            return false;
+        }
+
         internal static IPAddress NormalizeComparableAddress(IPAddress address)
         {
             if (address is null)
@@ -869,6 +886,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region private
 
+            // Dispose can run while a connect is still in flight (the client hung up or the server shut down); the socket that connect then returns would never be
+            // disposed, so it is closed here instead of being stored.
+            private void AssignRemoteSocket(Socket socket)
+            {
+                if (!TryAssignSocket(_disposeLock, ref _disposed, ref _remoteSocket, socket))
+                    throw new ObjectDisposedException(nameof(ProxyServerSession));
+            }
+
             private async Task DoConnectAsync(NetworkStream localStream, HttpRequest httpRequest, string? username)
             {
                 if (!EndPointExtensions.TryParse(httpRequest.RequestPath, out EndPoint? ep))
@@ -899,9 +924,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 //connect to remote server
                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                    _remoteSocket = await extendedConnectionManager.ConnectAsync(ep, username);
+                    AssignRemoteSocket(await extendedConnectionManager.ConnectAsync(ep, username));
                 else
-                    _remoteSocket = await _connectionManager.ConnectAsync(ep);
+                    AssignRemoteSocket(await _connectionManager.ConnectAsync(ep));
 
                 //signal client 200 OK
                 await localStream.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.Protocol + " 200 OK\r\nConnection: close\r\n\r\n"));
@@ -1088,9 +1113,9 @@ namespace TechnitiumLibrary.Net.Proxy
                                 });
 
                                 if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                                    _remoteSocket = await extendedConnectionManager.ConnectAsync(ep, username);
+                                    AssignRemoteSocket(await extendedConnectionManager.ConnectAsync(ep, username));
                                 else
-                                    _remoteSocket = await _connectionManager.ConnectAsync(ep);
+                                    AssignRemoteSocket(await _connectionManager.ConnectAsync(ep));
 
                                 remoteStream = new WriteBufferedStream(new NetworkStream(_remoteSocket), 512);
 

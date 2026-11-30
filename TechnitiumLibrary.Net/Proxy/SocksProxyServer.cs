@@ -616,6 +616,14 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region private
 
+            // Dispose can run while a connect or accept is still in flight (the client hung up or the server shut down); the socket that call then returns would
+            // never be disposed, so it is closed here instead of being stored.
+            private void AssignRemoteSocket(Socket socket)
+            {
+                if (!HttpProxyServer.TryAssignSocket(_disposeLock, ref _disposed, ref _remoteSocket, socket))
+                    throw new ObjectDisposedException(nameof(ProxyServerSession));
+            }
+
             private async Task CopyToAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst)
             {
                 await CopyUdpAsync(src, dst, null, null);
@@ -807,13 +815,16 @@ namespace TechnitiumLibrary.Net.Proxy
                                         throw new SocksProxyException("CONNECT destination is not allowed.", SocksProxyReplyCode.ConnectionNotAllowedByRuleset);
                                     }
 
+                                    Socket connectedSocket;
                                     if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                                        _remoteSocket = await extendedConnectionManager.ConnectAsync(connectEP, username);
+                                        connectedSocket = await extendedConnectionManager.ConnectAsync(connectEP, username);
                                     else
-                                        _remoteSocket = await _connectionManager.ConnectAsync(connectEP);
+                                        connectedSocket = await _connectionManager.ConnectAsync(connectEP);
+
+                                    AssignRemoteSocket(connectedSocket);
 
                                     reply = SocksProxyReplyCode.Succeeded;
-                                    bindEP = _remoteSocket.LocalEndPoint!;
+                                    bindEP = connectedSocket.LocalEndPoint!;
                                 }
                                 catch (SocksProxyException ex)
                                 {
@@ -911,10 +922,10 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 try
                                 {
-                                    _remoteSocket = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
+                                    AssignRemoteSocket(await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
                                     {
                                         return _bindHandler!.AcceptAsync(cancellationToken1);
-                                    }, CLIENT_WAIT_TIMEOUT);
+                                    }, CLIENT_WAIT_TIMEOUT));
                                 }
                                 catch (SocksProxyException ex)
                                 {
