@@ -490,7 +490,7 @@ namespace TechnitiumLibrary.Net.Proxy
         static async Task<Socket> ConnectViaManagerAsync(IProxyServerConnectionManager connectionManager, EndPoint ep, string? username, CancellationToken cancellationToken)
         {
             if (connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                return await extendedConnectionManager.ConnectAsync(ep, username).ConfigureAwait(false);
+                return await extendedConnectionManager.ConnectAsync(ep, username, cancellationToken).ConfigureAwait(false);
 
             return await connectionManager.ConnectAsync(ep, cancellationToken).ConfigureAwait(false);
         }
