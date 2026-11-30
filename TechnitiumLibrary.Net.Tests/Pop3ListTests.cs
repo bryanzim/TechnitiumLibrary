@@ -193,7 +193,7 @@ namespace TechnitiumLibrary.Net.Tests
                     }
                 });
 
-                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", "secret", false, false, true))
+                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", "secret", false, false, true) { AllowApopWithoutTlsForTests = true })
                 {
                     Pop3Exception ex = Assert.Throws<Pop3Exception>(() => pop.Connect());
                     Assert.Equal("Server greeting did not include an APOP timestamp.", ex.Message);
@@ -227,7 +227,7 @@ namespace TechnitiumLibrary.Net.Tests
                     }
                 });
 
-                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", password, false, false, true))
+                using (Pop3Client pop = new Pop3Client(IPAddress.Loopback.ToString(), ((IPEndPoint)listener.LocalEndpoint).Port, "user", password, false, false, true) { AllowApopWithoutTlsForTests = true })
                 {
                     pop.Connect();
                 }

@@ -48,6 +48,9 @@ namespace TechnitiumLibrary.Net.Mail
         internal int CommandDeadlineMilliseconds = DefaultCommandDeadlineMilliseconds;
         internal int QuitDeadlineMilliseconds = DefaultQuitDeadlineMilliseconds;
 
+        // Test seam only (internal; visible to the test assembly through InternalsVisibleTo): lets a loopback test server exercise the APOP exchange without TLS.
+        internal bool AllowApopWithoutTlsForTests;
+
         internal const int MaxLineLength = 64 * 1024;
         internal const int MaxMessageLength = 16 * 1024 * 1024;
         internal const int MaxListEntries = 100000;
@@ -222,6 +225,8 @@ namespace TechnitiumLibrary.Net.Mail
 
             if (HasPop3LineBreak(_username) || HasPop3LineBreak(_password))
                 throw new Pop3Exception("Username or password contains a CR or LF character.");
+
+            EnsureApopAllowed(_preferSecureAuth, _ssl || AllowApopWithoutTlsForTests);
 
             TcpClient sock = new TcpClient();
             StreamReader reader = null;
@@ -432,6 +437,15 @@ namespace TechnitiumLibrary.Net.Mail
             {
                 SendCommand("RSET");
             });
+        }
+
+        // APOP answers a server-chosen challenge with MD5(challenge + password). Without TLS the digest can be captured or elicited by an
+        // active attacker and attacked offline, so APOP is only used inside TLS. A cleartext connection must opt out of preferSecureAuth,
+        // which makes the caller choose USER/PASS over cleartext explicitly instead of getting it by default.
+        internal static void EnsureApopAllowed(bool preferSecureAuth, bool ssl)
+        {
+            if (preferSecureAuth && !ssl)
+                throw new Pop3Exception("APOP authentication is refused over a cleartext connection. Enable ssl, or set preferSecureAuth to false to accept cleartext USER/PASS authentication.");
         }
 
         static bool HasPop3LineBreak(string value)
