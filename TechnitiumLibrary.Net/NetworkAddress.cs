@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -109,7 +110,7 @@ namespace TechnitiumLibrary.Net
             bool prefixSpecified = parts.Length > 1;
             byte prefixLength = 0;
 
-            if (prefixSpecified && !byte.TryParse(parts[1], out prefixLength))
+            if (prefixSpecified && !byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out prefixLength))
             {
                 networkAddress = null;
                 return false;
@@ -179,6 +180,10 @@ namespace TechnitiumLibrary.Net
                 }
                 else if ((c >= '0') && (c <= '9'))
                 {
+                    // A leading zero (e.g. "010") is read as octal by some parsers and decimal by others, so an ACL entry must not use one.
+                    if ((digits == 1) && (octetValue == 0))
+                        return false;
+
                     digits++;
                     octetValue = (octetValue * 10) + (c - '0');
 

@@ -27,7 +27,22 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Theory]
+        [InlineData("010.0.0.0/8")]
+        [InlineData("10.00.0.0/8")]
+        [InlineData("10.0.0.01/32")]
+        [InlineData("10.0.0.0/-0")]
+        [InlineData("10.0.0.0/+8")]
+        [InlineData("10.0.0.0/ 8")]
+        [InlineData("10.0.0.0/8 ")]
+        public void LeadingZeroOctetsAndSignedOrPaddedPrefixesAreRejected(string value)
+        {
+            Assert.False(NetworkAddress.TryParse(value, out _));
+            Assert.Throws<FormatException>(() => NetworkAddress.Parse(value));
+        }
+
+        [Theory]
         [InlineData("10.0.0.0/8", "10.0.0.0", 8)]
+        [InlineData("10.0.0.0/08", "10.0.0.0", 8)]
         [InlineData("192.168.1.77", "192.168.1.77", 32)]
         [InlineData("0.0.0.0/0", "0.0.0.0", 0)]
         [InlineData("2001:db8::/32", "2001:db8::", 32)]
