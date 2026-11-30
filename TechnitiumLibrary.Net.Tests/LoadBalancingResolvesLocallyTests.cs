@@ -343,5 +343,170 @@ namespace TechnitiumLibrary.Net.Tests
             lock (remote.Connects)
                 Assert.Contains(remote.Connects, ep => ReferenceEquals(ep, destination));
         }
+
+        private static readonly IPAddress OwnPublicAddress = IPAddress.Parse("198.51.100.7");
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesPublicIpLiteralOwnedByThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            FakeManager remote = new FakeManager(false);
+            using var lb = CreateMixed(local, remote, "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new IPEndPoint(OwnPublicAddress, 8080)));
+
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+            lock (remote.Connects)
+                Assert.Empty(remote.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesLoopbackIpLiteralWithDefaultSelfCheck()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new IPEndPoint(IPAddress.Loopback, 80)));
+
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetConnectsToPublicIpLiteralNotOwnedByThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            IPEndPoint destination = new IPEndPoint(IPAddress.Parse("93.184.216.34"), 443);
+            using Socket socket = await lb.ConnectAsync(destination);
+
+            lock (local.Connects)
+                Assert.Same(destination, Assert.Single(local.Connects));
+        }
+
+        [Fact]
+        public void MixedSetStillLeavesPrivateIpLiteralsToTheCallerFilter()
+        {
+            using var lb = CreateMixed(new FakeManager(true), new FakeManager(false), "93.184.216.34");
+
+            // The proxy servers refuse private literals before the manager is reached whenever the manager does not resolve locally (mixed set).
+            Assert.True(HttpProxyServer.ShouldBlockLocalDestinations(lb, allowLocalDestinations: false));
+            Assert.True(HttpProxyServer.IsLocalDestination(new IPEndPoint(IPAddress.Parse("10.1.2.3"), 80)));
+            Assert.True(HttpProxyServer.IsLocalDestination(new IPEndPoint(IPAddress.Parse("192.168.0.1"), 80)));
+        }
+
+        [Fact]
+        public async Task RemoteChildInMixedSetIsNotSubjectToInterfaceCheck()
+        {
+            FakeManager remote = new FakeManager(false);
+            using var lb = CreateMixed(remote, new FakeManager(true), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => true;
+
+            IPEndPoint destination = new IPEndPoint(OwnPublicAddress, 443);
+            using Socket socket = await lb.ConnectAsync(destination);
+
+            lock (remote.Connects)
+                Assert.Same(destination, Assert.Single(remote.Connects));
+        }
+
+        [Fact]
+        public async Task AllLocalSetDoesNotApplyInterfaceCheckToIpLiteral()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = Create(new[] { local }, new[] { new FakeManager(true) });
+            lb.IsLocalInterfaceAddress = address => true;
+
+            using Socket socket = await lb.ConnectAsync(new IPEndPoint(OwnPublicAddress, 443));
+
+            lock (local.Connects)
+                Assert.Single(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetStillResolvesDomainEndPointAfterIpLiteralCheck()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            using Socket socket = await lb.ConnectAsync(new DomainEndPoint("public.example.com", 443));
+
+            lock (local.Connects)
+            {
+                IPEndPoint ep = Assert.IsType<IPEndPoint>(Assert.Single(local.Connects));
+                Assert.Equal(IPAddress.Parse("93.184.216.34"), ep.Address);
+            }
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetRefusesPublicIpLiteralOwnedByThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => handler.SendToAsync(Datagram, new IPEndPoint(OwnPublicAddress, 53)));
+
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Empty(local.UdpHandlers[0].Sends);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetRefusesLoopbackIpLiteralWithDefaultSelfCheck()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => handler.SendToAsync(Datagram, new IPEndPoint(IPAddress.Loopback, 53)));
+
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Empty(local.UdpHandlers[0].Sends);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetSendsToPublicIpLiteralNotOwnedByThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            IPEndPoint destination = new IPEndPoint(IPAddress.Parse("93.184.216.34"), 53);
+            await handler.SendToAsync(Datagram, destination);
+
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Same(destination, Assert.Single(local.UdpHandlers[0].Sends));
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetStillResolvesDomainEndPointAfterIpLiteralCheck()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(OwnPublicAddress);
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            await handler.SendToAsync(Datagram, new DomainEndPoint("public.example.com", 53));
+
+            lock (local.UdpHandlers[0].Sends)
+            {
+                IPEndPoint ep = Assert.IsType<IPEndPoint>(Assert.Single(local.UdpHandlers[0].Sends));
+                Assert.Equal(IPAddress.Parse("93.184.216.34"), ep.Address);
+            }
+        }
     }
 }

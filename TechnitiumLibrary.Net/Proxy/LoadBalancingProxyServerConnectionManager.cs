@@ -325,6 +325,13 @@ namespace TechnitiumLibrary.Net.Proxy
             return candidates;
         }
 
+        // Refuses an IP literal that belongs to one of this host's network interfaces; other endpoint types are not literals and are handled by name resolution.
+        private void ThrowIfLocalInterfaceDestination(EndPoint remoteEP)
+        {
+            if ((remoteEP is IPEndPoint ipEP) && IsLocalInterfaceAddress(ipEP.Address))
+                throw new SocketException((int)SocketError.AccessDenied);
+        }
+
         // A locally resolving child picked for a hostname inside a mixed set never went through the caller's local/private checks
         // (the caller skips them because some other child resolves remotely), so resolve here and refuse local, private and metadata results.
         private async Task<Socket> ConnectResolvedFilteredAsync(IProxyServerConnectionManager connectionManager, AddressFamily family, DomainEndPoint domain, CancellationToken cancellationToken)
@@ -428,7 +435,14 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new SocketException((int)SocketError.NetworkUnreachable);
             }
 
-            return await GetConnectionManager(remoteEP.AddressFamily).ConnectAsync(remoteEP, cancellationToken);
+            IProxyServerConnectionManager connectionManager = GetConnectionManager(remoteEP.AddressFamily);
+
+            // In a mixed set the caller only screens literals with IsPrivateIP, so a public address owned by one of this host's NICs would pass;
+            // a locally resolving child must not be used to reach it (same self-check as for resolved names).
+            if (connectionManager.ResolvesDestinationsLocally && !ResolvesDestinationsLocally)
+                ThrowIfLocalInterfaceDestination(remoteEP);
+
+            return await connectionManager.ConnectAsync(remoteEP, cancellationToken);
         }
 
         public Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
@@ -480,7 +494,10 @@ namespace TechnitiumLibrary.Net.Proxy
             public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
             {
                 if (remoteEP is not DomainEndPoint domain)
+                {
+                    _owner.ThrowIfLocalInterfaceDestination(remoteEP);
                     return await _inner.SendToAsync(buffer, remoteEP, cancellationToken);
+                }
 
                 List<IPAddress> candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
 
