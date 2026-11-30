@@ -507,6 +507,10 @@ namespace TechnitiumLibrary.Net.Proxy
             if (address.IsIPv4MappedToIPv6)
                 return address.MapToIPv4();
 
+            // IPAddress.Equals compares the scope id, so "::1%5" would not match a listener bound to "::1"; the scope never changes which host it is.
+            if ((address.AddressFamily == AddressFamily.InterNetworkV6) && (address.ScopeId != 0))
+                return new IPAddress(address.GetAddressBytes());
+
             return address;
         }
 
