@@ -249,13 +249,14 @@ namespace TechnitiumLibrary.Net.Tor
             return command;
         }
 
-        static int AllocateEphemeralLoopbackPort()
+        // Holds the ephemeral loopback port until Tor is started so another process cannot race-bind it between release and Tor's bind.
+        static Socket AllocateEphemeralLoopbackPortHolder(out int port)
         {
-            using (Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
-            {
-                listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                return ((IPEndPoint)listener.LocalEndPoint!).Port;
-            }
+            Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.ExclusiveAddressUse = true;
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            port = ((IPEndPoint)listener.LocalEndPoint!).Port;
+            return listener;
         }
 
         internal static void ValidateTorToken(string value, string paramName, bool required)
@@ -324,8 +325,9 @@ namespace TechnitiumLibrary.Net.Tor
                 if (_Socks5EP == null)
                     _Socks5EP = new IPEndPoint(IPAddress.Loopback, 9050); //default
 
+                Socket controlPortHolder = null;
                 if (_controlPort == 0)
-                    _controlPort = AllocateEphemeralLoopbackPort();
+                    controlPortHolder = AllocateEphemeralLoopbackPortHolder(out _controlPort);
 
                 // Proxy credentials stay in a torrc under DataDirectory so they are not on the process command line.
                 string configPath = Path.Combine(dataDir, "technitium.torrc");
@@ -353,6 +355,7 @@ namespace TechnitiumLibrary.Net.Tor
                 }
                 catch
                 {
+                    controlPortHolder?.Dispose();
                     TryDeleteTorrc(_configPath);
                     _configPath = null;
                     throw;
@@ -360,10 +363,15 @@ namespace TechnitiumLibrary.Net.Tor
 
                 if (process is null)
                 {
+                    controlPortHolder?.Dispose();
                     TryDeleteTorrc(_configPath);
                     _configPath = null;
                     throw new TorControllerException("Unable to start the Tor process.");
                 }
+
+                // Release the hold only after Tor is running so the race window is limited to Tor's own bind.
+                controlPortHolder?.Dispose();
+                controlPortHolder = null;
 
                 int retry = 1;
                 while (true)
