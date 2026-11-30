@@ -11,9 +11,9 @@ namespace TechnitiumLibrary.Net.Tests
 {
     public sealed class SocksUdpAllowListCapTests
     {
-        static ConcurrentDictionary<string, byte> FullAllowList(int free = 0)
+        static ConcurrentDictionary<string, long> FullAllowList(int free = 0)
         {
-            var allowed = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < SocksProxyServer.MaxUdpAllowedRemotes - free; i++)
                 allowed["10.0.0.1:" + (10000 + i)] = 0;
 
@@ -58,7 +58,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainDestinationBelowTheCapIsResolvedOnceAndRecorded()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             int lookups = 0;
 
             Func<string, CancellationToken, Task<IPAddress[]>> resolver = delegate (string host, CancellationToken ct)
