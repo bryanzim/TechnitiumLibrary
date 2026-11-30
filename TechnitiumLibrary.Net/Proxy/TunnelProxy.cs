@@ -23,6 +23,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
@@ -204,7 +205,8 @@ namespace TechnitiumLibrary.Net.Proxy
         // The tunnel listens on loopback. When PeerOwnedByCurrentProcess can determine ownership, only a loopback peer owned by this process is
         // accepted (blocks another local user from winning the Accept race). When ownership is unknown (null), loopback peers are still accepted
         // so platforms without a PID lookup keep working; callers should still connect to TunnelEndPoint immediately after creating the tunnel.
-        internal static Func<IPEndPoint, bool?> PeerOwnedByCurrentProcess { get; set; } = static _ => null;
+        // Default uses a Windows TCP table PID lookup; tests may replace this.
+        internal static Func<IPEndPoint, bool?> PeerOwnedByCurrentProcess { get; set; } = TryGetWindowsPeerOwnedByCurrentProcess;
 
         internal static bool IsExpectedTunnelPeer(EndPoint? peer, AddressFamily tunnelFamily)
         {
@@ -222,6 +224,130 @@ namespace TechnitiumLibrary.Net.Proxy
                 return false;
 
             return true;
+        }
+
+        // Returns true/false when the Windows TCP owner-PID table identifies the peer; null when unavailable or the row is missing.
+        internal static bool? TryGetWindowsPeerOwnedByCurrentProcess(IPEndPoint peer)
+        {
+            if (!OperatingSystem.IsWindows() || (peer is null))
+                return null;
+
+            try
+            {
+                return TcpPeerOwner.IsOwnedByProcess(peer, Environment.ProcessId);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static class TcpPeerOwner
+        {
+            const int AF_INET = 2;
+            const int AF_INET6 = 23;
+            const int TCP_TABLE_OWNER_PID_CONNECTIONS = 5;
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct MIB_TCPROW_OWNER_PID
+            {
+                public uint state;
+                public uint localAddr;
+                public uint localPort;
+                public uint remoteAddr;
+                public uint remotePort;
+                public uint owningPid;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct MIB_TCP6ROW_OWNER_PID
+            {
+                public uint localAddr0, localAddr1, localAddr2, localAddr3;
+                public uint localScopeId;
+                public uint localPort;
+                public uint remoteAddr0, remoteAddr1, remoteAddr2, remoteAddr3;
+                public uint remoteScopeId;
+                public uint remotePort;
+                public uint state;
+                public uint owningPid;
+            }
+
+            [DllImport("iphlpapi.dll", SetLastError = true)]
+            static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+            static int NetworkOrderPort(uint portField)
+            {
+                // The port fields are stored in network byte order in the low-order 16 bits.
+                return (int)(((portField & 0xFF) << 8) | ((portField >> 8) & 0xFF));
+            }
+
+            public static bool? IsOwnedByProcess(IPEndPoint peer, int processId)
+            {
+                int family = peer.AddressFamily == AddressFamily.InterNetworkV6 ? AF_INET6 : AF_INET;
+                int size = 0;
+                uint result = GetExtendedTcpTable(IntPtr.Zero, ref size, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+                if ((result != 122) && (result != 0)) // ERROR_INSUFFICIENT_BUFFER or success
+                    return null;
+
+                IntPtr buffer = Marshal.AllocHGlobal(size);
+                try
+                {
+                    result = GetExtendedTcpTable(buffer, ref size, false, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+                    if (result != 0)
+                        return null;
+
+                    int count = Marshal.ReadInt32(buffer);
+                    IntPtr row = buffer + 4;
+                    int peerPort = peer.Port;
+
+                    if (family == AF_INET)
+                    {
+                        byte[] peerBytes = peer.Address.GetAddressBytes();
+                        uint peerAddr = BitConverter.ToUInt32(peerBytes, 0);
+                        int stride = Marshal.SizeOf<MIB_TCPROW_OWNER_PID>();
+
+                        for (int i = 0; i < count; i++)
+                        {
+                            MIB_TCPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_TCPROW_OWNER_PID>(row);
+                            if ((NetworkOrderPort(entry.localPort) == peerPort) && (entry.localAddr == peerAddr))
+                                return unchecked((int)entry.owningPid) == processId;
+
+                            row += stride;
+                        }
+                    }
+                    else
+                    {
+                        byte[] peerBytes = peer.Address.GetAddressBytes();
+                        int stride = Marshal.SizeOf<MIB_TCP6ROW_OWNER_PID>();
+
+                        for (int i = 0; i < count; i++)
+                        {
+                            MIB_TCP6ROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_TCP6ROW_OWNER_PID>(row);
+                            if (NetworkOrderPort(entry.localPort) != peerPort)
+                            {
+                                row += stride;
+                                continue;
+                            }
+
+                            Span<byte> local = stackalloc byte[16];
+                            BitConverter.TryWriteBytes(local.Slice(0, 4), entry.localAddr0);
+                            BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
+                            BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
+                            BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
+                            if (local.SequenceEqual(peerBytes))
+                                return unchecked((int)entry.owningPid) == processId;
+
+                            row += stride;
+                        }
+                    }
+
+                    return null; // peer row not found yet
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
         }
 
         // Stores the accepted socket for disposal; when Dispose already ran, the socket would never be released, so it is disposed here.
