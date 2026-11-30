@@ -50,30 +50,53 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #region constructor
 
+        // The tunnel takes ownership of proxyUdpHandler: when construction fails it is disposed here so a failed tunnel does not leak the
+        // UDP associate session (its TCP control connection and UDP socket) together with the idle watchdog timer.
         public UdpTunnelProxy(IProxyServerUdpAssociateHandler proxyUdpHandler, EndPoint remoteEP, TimeSpan? idleTimeout = null)
         {
-            _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
-            _proxyUdpHandler = proxyUdpHandler;
-            _remoteEP = remoteEP;
+            try
+            {
+                _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
+                _proxyUdpHandler = proxyUdpHandler;
+                _remoteEP = remoteEP;
 
-            //start local tunnel socket
-            _tunnelSocket = OpenTunnelSocket(remoteEP, null);
-            _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
+                //start local tunnel socket
+                _tunnelSocket = OpenTunnelSocket(remoteEP, null);
+                _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
 
-            _ = Task.Factory.StartNew(PipeTunnelToProxy, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
+                _ = Task.Factory.StartNew(PipeTunnelToProxy, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
+            }
+            catch
+            {
+                _idleWatchdog?.Dispose();
+                _tunnelSocket?.Dispose();
+                proxyUdpHandler?.Dispose();
+                throw;
+            }
         }
 
+        // The tunnel takes ownership of remoteSocket: it is disposed when construction fails, as it is by Dispose.
         public UdpTunnelProxy(Socket remoteSocket, EndPoint remoteEP, TimeSpan? idleTimeout = null)
         {
-            _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
-            _remoteSocket = remoteSocket;
-            _remoteEP = remoteEP;
+            try
+            {
+                _idleWatchdog = new IdleWatchdog(idleTimeout ?? DefaultIdleTimeout);
+                _remoteSocket = remoteSocket;
+                _remoteEP = remoteEP;
 
-            //start local tunnel socket
-            _tunnelSocket = OpenTunnelSocket(remoteEP, remoteSocket);
-            _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
+                //start local tunnel socket
+                _tunnelSocket = OpenTunnelSocket(remoteEP, remoteSocket);
+                _tunnelLocalEP = _tunnelSocket.LocalEndPoint as IPEndPoint;
 
-            _ = Task.Factory.StartNew(PipeTunnelToRemoteSocket, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
+                _ = Task.Factory.StartNew(PipeTunnelToRemoteSocket, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Current);
+            }
+            catch
+            {
+                _idleWatchdog?.Dispose();
+                _tunnelSocket?.Dispose();
+                remoteSocket?.Dispose();
+                throw;
+            }
         }
 
         #endregion
