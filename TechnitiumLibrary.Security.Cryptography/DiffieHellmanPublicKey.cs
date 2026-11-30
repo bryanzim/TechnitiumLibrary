@@ -215,6 +215,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (RejectedCustomModuli.Contains(p))
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
 
+            EnsureCustomGroupPrimalityBudget();
+
             if (!IsProbablePrime(p) || !IsProbablePrime(q))
             {
                 RejectedCustomModuli.Add(p);
@@ -229,10 +231,15 @@ namespace TechnitiumLibrary.Security.Cryptography
         }
 
         // Bounded LRU of custom moduli that already passed the safe-prime check (keyed by P only).
-        internal const int ValidatedCustomGroupCacheCapacity = 64;
+        internal const int ValidatedCustomGroupCacheCapacity = 128;
 
         // Bounded LRU of custom moduli that failed primality; keyed by P only so every generator on a bad modulus is rejected cheaply.
-        internal const int RejectedCustomModulusCacheCapacity = 64;
+        internal const int RejectedCustomModulusCacheCapacity = 256;
+
+        // Caps how many full Miller-Rabin custom-group validations run per rolling second so cycling unique moduli cannot amplify CPU unboundedly.
+        internal const int MaxCustomGroupPrimalityChecksPerSecond = 8;
+        static long _primalityWindowStartTick;
+        static int _primalityChecksInWindow;
 
         sealed class ModulusCache
         {
@@ -294,6 +301,24 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         static readonly ModulusCache ValidatedSafePrimes = new ModulusCache(ValidatedCustomGroupCacheCapacity);
         static readonly ModulusCache RejectedCustomModuli = new ModulusCache(RejectedCustomModulusCacheCapacity);
+
+        static void EnsureCustomGroupPrimalityBudget()
+        {
+            long now = Environment.TickCount64;
+            lock (RejectedCustomModuli)
+            {
+                if ((now - _primalityWindowStartTick) >= 1000)
+                {
+                    _primalityWindowStartTick = now;
+                    _primalityChecksInWindow = 0;
+                }
+
+                if (_primalityChecksInWindow >= MaxCustomGroupPrimalityChecksPerSecond)
+                    throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
+
+                _primalityChecksInWindow++;
+            }
+        }
 
         internal static int ValidatedCustomGroupCacheCount
         { get { return ValidatedSafePrimes.Count; } }

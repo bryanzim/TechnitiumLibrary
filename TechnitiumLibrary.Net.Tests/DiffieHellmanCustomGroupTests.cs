@@ -353,6 +353,35 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(1, DiffieHellmanPublicKey.ValidatedCustomGroupCacheCount);
         }
 
+        [Fact]
+        public void CustomGroupPrimalityChecksAreRateLimited()
+        {
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+            int limited = 0;
+
+            for (int i = 0; i < DiffieHellmanPublicKey.MaxCustomGroupPrimalityChecksPerSecond + 4; i++)
+            {
+                BigInteger bad = UnsignedOddModulus(2048) + (i * 2);
+                if (bad.IsEven)
+                    bad += 1;
+
+                try
+                {
+                    new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, bad, new BigInteger(2), new BigInteger(4)));
+                }
+                catch (CryptoException ex) when (ex.Message.Contains("rate limit", StringComparison.OrdinalIgnoreCase))
+                {
+                    limited++;
+                }
+                catch (CryptoException)
+                {
+                    // rejected as not a safe prime within budget
+                }
+            }
+
+            Assert.True(limited > 0);
+        }
+
         static BigInteger UnsignedOddModulus(int bits)
         {
             byte[] bigEndian = new byte[bits / 8];
