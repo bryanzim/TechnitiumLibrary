@@ -426,105 +426,121 @@ namespace TechnitiumLibrary.Net.Proxy
 
             static bool? LookupFamily(IPEndPoint peer, int processId, int family, bool matchIpv4Mapped)
             {
+                // Retry with slack when the table grows between the sizing call and the fetch (ERROR_INSUFFICIENT_BUFFER = 122).
                 int size = 0;
                 uint result = GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
-                if ((result != 122) && (result != 0)) // ERROR_INSUFFICIENT_BUFFER or success
+                if ((result != 122) && (result != 0))
                     return null;
 
-                IntPtr buffer = Marshal.AllocHGlobal(size);
-                try
+                for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    result = GetExtendedUdpTable(buffer, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
-                    if (result != 0)
-                        return null;
-
-                    int count = Marshal.ReadInt32(buffer);
-                    IntPtr row = buffer + 4;
-                    int peerPort = peer.Port;
-
-                    // Auto-bound UDP sockets appear as 0.0.0.0:port / [::]:port even when the peer is seen as 127.0.0.1:port.
-                    // Match exact and wildcard rows; any foreign PID on those rows means not owned by us.
-                    bool sawSelf = false;
-                    bool sawOther = false;
-
-                    if (family == AF_INET)
+                    int allocSize = size + 1024;
+                    IntPtr buffer = Marshal.AllocHGlobal(allocSize);
+                    try
                     {
-                        byte[] peerBytes = peer.Address.GetAddressBytes();
-                        uint peerAddr = BitConverter.ToUInt32(peerBytes, 0);
-                        int stride = Marshal.SizeOf<MIB_UDPROW_OWNER_PID>();
+                        size = allocSize;
+                        result = GetExtendedUdpTable(buffer, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
+                        if (result == 122)
+                            continue; // table grew; retry with the new size from the API
 
-                        for (int i = 0; i < count; i++)
-                        {
-                            MIB_UDPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(row);
-                            if ((NetworkOrderPort(entry.localPort) == peerPort) && ((entry.localAddr == peerAddr) || (entry.localAddr == 0)))
-                            {
-                                if (unchecked((int)entry.owningPid) == processId)
-                                    sawSelf = true;
-                                else
-                                    sawOther = true;
-                            }
+                        if (result != 0)
+                            return null;
 
-                            row += stride;
-                        }
+                        return MatchRows(buffer, peer, processId, family, matchIpv4Mapped);
                     }
-                    else
+                    finally
                     {
-                        byte[] peerBytes = peer.Address.GetAddressBytes();
-                        int stride = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
-                        Span<byte> local = stackalloc byte[16];
-                        Span<byte> wildcard = stackalloc byte[16];
-                        Span<byte> v4MappedWildcard = stackalloc byte[16];
-                        Span<byte> v4MappedPeer = stackalloc byte[16];
-                        if (matchIpv4Mapped && peerBytes.Length == 4)
+                        Marshal.FreeHGlobal(buffer);
+                    }
+                }
+
+                return null;
+            }
+
+            static bool? MatchRows(IntPtr buffer, IPEndPoint peer, int processId, int family, bool matchIpv4Mapped)
+            {
+                int count = Marshal.ReadInt32(buffer);
+                IntPtr row = buffer + 4;
+                int peerPort = peer.Port;
+
+                // Auto-bound UDP sockets appear as 0.0.0.0:port / [::]:port even when the peer is seen as 127.0.0.1:port.
+                // Match exact and wildcard rows; any foreign PID on those rows means not owned by us.
+                bool sawSelf = false;
+                bool sawOther = false;
+
+                if (family == AF_INET)
+                {
+                    byte[] peerBytes = peer.Address.GetAddressBytes();
+                    uint peerAddr = BitConverter.ToUInt32(peerBytes, 0);
+                    int stride = Marshal.SizeOf<MIB_UDPROW_OWNER_PID>();
+
+                    for (int i = 0; i < count; i++)
+                    {
+                        MIB_UDPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(row);
+                        if ((NetworkOrderPort(entry.localPort) == peerPort) && ((entry.localAddr == peerAddr) || (entry.localAddr == 0)))
                         {
-                            v4MappedWildcard[10] = 0xFF;
-                            v4MappedWildcard[11] = 0xFF;
-                            v4MappedPeer[10] = 0xFF;
-                            v4MappedPeer[11] = 0xFF;
-                            peerBytes.CopyTo(v4MappedPeer.Slice(12, 4));
+                            if (unchecked((int)entry.owningPid) == processId)
+                                sawSelf = true;
+                            else
+                                sawOther = true;
                         }
 
-                        for (int i = 0; i < count; i++)
-                        {
-                            MIB_UDP6ROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDP6ROW_OWNER_PID>(row);
-                            if (NetworkOrderPort(entry.localPort) != peerPort)
-                            {
-                                row += stride;
-                                continue;
-                            }
-
-                            BitConverter.TryWriteBytes(local.Slice(0, 4), entry.localAddr0);
-                            BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
-                            BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
-                            BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
-                            bool matched = local.SequenceEqual(peerBytes) || local.SequenceEqual(wildcard);
-                            if (matchIpv4Mapped)
-                                matched = matched || local.SequenceEqual(v4MappedWildcard) || local.SequenceEqual(v4MappedPeer);
-
-                            if (matched)
-                            {
-                                if (unchecked((int)entry.owningPid) == processId)
-                                    sawSelf = true;
-                                else
-                                    sawOther = true;
-                            }
-
-                            row += stride;
-                        }
+                        row += stride;
+                    }
+                }
+                else
+                {
+                    byte[] peerBytes = peer.Address.GetAddressBytes();
+                    int stride = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
+                    Span<byte> local = stackalloc byte[16];
+                    Span<byte> wildcard = stackalloc byte[16];
+                    Span<byte> v4MappedWildcard = stackalloc byte[16];
+                    Span<byte> v4MappedPeer = stackalloc byte[16];
+                    if (matchIpv4Mapped && peerBytes.Length == 4)
+                    {
+                        v4MappedWildcard[10] = 0xFF;
+                        v4MappedWildcard[11] = 0xFF;
+                        v4MappedPeer[10] = 0xFF;
+                        v4MappedPeer[11] = 0xFF;
+                        peerBytes.CopyTo(v4MappedPeer.Slice(12, 4));
                     }
 
-                    if (sawOther)
-                        return false;
+                    for (int i = 0; i < count; i++)
+                    {
+                        MIB_UDP6ROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDP6ROW_OWNER_PID>(row);
+                        if (NetworkOrderPort(entry.localPort) != peerPort)
+                        {
+                            row += stride;
+                            continue;
+                        }
 
-                    if (sawSelf)
-                        return true;
+                        BitConverter.TryWriteBytes(local.Slice(0, 4), entry.localAddr0);
+                        BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
+                        BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
+                        BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
+                        bool matched = local.SequenceEqual(peerBytes) || local.SequenceEqual(wildcard);
+                        if (matchIpv4Mapped)
+                            matched = matched || local.SequenceEqual(v4MappedWildcard) || local.SequenceEqual(v4MappedPeer);
 
-                    return null; // peer row not found yet
+                        if (matched)
+                        {
+                            if (unchecked((int)entry.owningPid) == processId)
+                                sawSelf = true;
+                            else
+                                sawOther = true;
+                        }
+
+                        row += stride;
+                    }
                 }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
+
+                if (sawOther)
+                    return false;
+
+                if (sawSelf)
+                    return true;
+
+                return null; // peer row not found yet
             }
         }
 
