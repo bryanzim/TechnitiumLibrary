@@ -531,13 +531,13 @@ namespace TechnitiumLibrary.Security.Cryptography
                 _issuerSignature.SigningCertificate.VerifyRevocationList(proxy, timeout, softFail);
 
             if (revoked)
-                throw new InvalidCertificateException("Certificate serial number '" + _serialNumber + "' issued to '" + _issuedTo.Name + "' has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
+                throw new InvalidCertificateException("Certificate has been revoked on " + revokeCert.RevokedOnUTC + " UTC by the certificate authority and hence is invalid.");
         }
 
         public bool HasExpired()
         {
             ulong currDate = Convert.ToUInt64((DateTime.UtcNow - _epoch).TotalSeconds);
-            return (((currDate + 7200) < _issuedOnUTC) || (currDate > _expiresOnUTC)); //adding 7200 sec (2 hr) margin to allow clients with out of sync system clocks to verify recently created cert.
+            return (((currDate + 300) < _issuedOnUTC) || (currDate > _expiresOnUTC)); // 5 minute margin for clock skew; avoid accepting long-not-yet-valid certificates.
         }
 
         public bool IsSigned()
