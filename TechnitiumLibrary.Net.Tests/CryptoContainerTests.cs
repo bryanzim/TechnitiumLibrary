@@ -29,7 +29,7 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void PasswordContainerRoundTripsAsVersion3()
+        public void PasswordContainerRoundTripsAsVersion4()
         {
             using (CertificateStore store = CreateStore("correct horse"))
             using (MemoryStream stream = new MemoryStream())
@@ -37,7 +37,7 @@ namespace TechnitiumLibrary.Net.Tests
                 store.WriteTo(stream);
                 byte[] raw = stream.ToArray();
 
-                Assert.Equal(new byte[] { (byte)'C', (byte)'C', 3 }, new byte[] { raw[0], raw[1], raw[2] });
+                Assert.Equal(new byte[] { (byte)'C', (byte)'C', 4 }, new byte[] { raw[0], raw[1], raw[2] });
 
                 stream.Position = 0;
                 using (CertificateStore loaded = new CertificateStore(stream, "correct horse"))
