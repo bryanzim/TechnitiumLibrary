@@ -286,6 +286,39 @@ namespace TechnitiumLibrary.Net.Proxy
             return allowedRemotes.ContainsKey(key);
         }
 
+        // When names are resolved by the chained proxy the allow-list only holds the "domain:port" key, so a reply from the resolved IP can never match it.
+        // The first reply IP seen for a recorded domain port is pinned, and every later reply for that port must come from the same IP:port, so a
+        // different host (or a spoofed source) cannot answer on that port. Without a recorded domain on the port nothing is accepted.
+        internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source, System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies)
+        {
+            if (IsAllowedUdpSource(allowedRemotes, source))
+                return true;
+
+            if ((pinnedDomainReplies is null) || (allowedRemotes is null) || (source is not IPEndPoint sourceIp))
+                return false;
+
+            if (!HasDomainKeyForPort(allowedRemotes, sourceIp.Port))
+                return false;
+
+            IPAddress address = sourceIp.Address.IsIPv4MappedToIPv6 ? sourceIp.Address.MapToIPv4() : sourceIp.Address;
+            IPEndPoint pinned = pinnedDomainReplies.GetOrAdd(sourceIp.Port, new IPEndPoint(address, sourceIp.Port));
+
+            return pinned.Address.Equals(address);
+        }
+
+        static bool HasDomainKeyForPort(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, int port)
+        {
+            string suffix = ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            foreach (string key in allowedRemotes.Keys)
+            {
+                if (key.EndsWith(suffix, StringComparison.Ordinal) && !IsIpPeerKey(key))
+                    return true;
+            }
+
+            return false;
+        }
+
         static bool IsIpPeerKey(string key)
         {
             int colon = key.LastIndexOf(':');
@@ -590,7 +623,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             // When allowedRemotes is set, client→remote traffic records destinations and remote→client
             // traffic is dropped unless the source was previously recorded (or matches by port for domains).
-            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null)
+            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, System.Collections.Concurrent.ConcurrentDictionary<string, byte>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null, System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies = null)
             {
                 try
                 {
@@ -620,7 +653,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 if (!await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations))
                                     continue;
                             }
-                            else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint))
+                            else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint, pinnedDomainReplies))
                                 continue;
                         }
 
@@ -944,7 +977,10 @@ namespace TechnitiumLibrary.Net.Proxy
                                         // One idle timer covers both directions: the session ends when no datagram is forwarded either way for the idle period.
                                         using (IdleWatchdog idleWatchdog = new IdleWatchdog(_udpAssociateIdleTimeout))
                                         {
-                                            _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false, idleWatchdog);
+                                            // Only a chained manager hides the resolved IP of a domain destination; with local resolution every resolved IP is already allow-listed.
+                                            var pinnedDomainReplies = _connectionManager.ResolvesDestinationsLocally ? null : new System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>();
+
+                                            _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false, idleWatchdog, pinnedDomainReplies);
                                             await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true, idleWatchdog);
                                         }
                                     }
