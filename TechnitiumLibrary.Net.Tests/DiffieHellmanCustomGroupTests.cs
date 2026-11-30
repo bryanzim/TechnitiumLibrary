@@ -385,10 +385,9 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void CustomGroupPrimalityChecksAreRateLimited()
+        public void SieveFailingCustomGroupsDoNotConsumePrimalityBudget()
         {
             DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
-            int limited = 0;
 
             for (int i = 0; i < DiffieHellmanPublicKey.MaxCustomGroupPrimalityChecksPerSecond + 4; i++)
             {
@@ -396,21 +395,24 @@ namespace TechnitiumLibrary.Net.Tests
                 if (bad.IsEven)
                     bad += 1;
 
-                try
-                {
-                    new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, bad, new BigInteger(2), new BigInteger(4)));
-                }
-                catch (CryptoException ex) when (ex.Message.Contains("rate limit", StringComparison.OrdinalIgnoreCase))
-                {
-                    limited++;
-                }
-                catch (CryptoException)
-                {
-                    // rejected as not a safe prime within budget
-                }
+                CryptoException error = Assert.Throws<CryptoException>(() => new DiffieHellmanPublicKey(EncodeCustomPublicKey(2048, bad, new BigInteger(2), new BigInteger(4))));
+                Assert.DoesNotContain("rate limit", error.Message, StringComparison.OrdinalIgnoreCase);
             }
 
-            Assert.True(limited > 0);
+            // Budget still available for a real custom safe prime after many cheap rejects.
+            DiffieHellmanPublicKey key = new DiffieHellmanPublicKey(2048, Ffdhe2048(), new BigInteger(2), new BigInteger(4));
+            Assert.True(key.CustomModulusValidated);
+        }
+
+        [Fact]
+        public void CustomGroupPrimalityChecksAreRateLimited()
+        {
+            DiffieHellmanPublicKey.ClearValidatedCustomGroupCache();
+
+            for (int i = 0; i < DiffieHellmanPublicKey.MaxCustomGroupPrimalityChecksPerSecond; i++)
+                Assert.True(DiffieHellmanPublicKey.TryChargePrimalityBudgetForTests());
+
+            Assert.False(DiffieHellmanPublicKey.TryChargePrimalityBudgetForTests());
         }
 
         static BigInteger UnsignedOddModulus(int bits)

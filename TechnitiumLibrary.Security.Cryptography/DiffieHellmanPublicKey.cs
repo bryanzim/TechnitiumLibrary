@@ -23,6 +23,7 @@ using System.IO;
 using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using TechnitiumLibrary.IO;
 
 namespace TechnitiumLibrary.Security.Cryptography
@@ -220,21 +221,34 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (RejectedCustomModuli.Contains(p))
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
 
-            EnsureCustomGroupPrimalityBudget();
-
-            // Pre-test q with a single base-2 Miller-Rabin round before spending 32 rounds on p.
-            // A hostile peer that supplies a real prime p with composite q=(p-1)/2 is rejected cheaply.
-            if (!IsProbablePrimeQuick(q) || !IsProbablePrime(p) || !IsProbablePrime(q))
+            // Cheap q reject (sieve + one base-2 round) does not consume the rate-limit budget, so sieve-failing
+            // moduli cannot lock out legitimate new custom groups.
+            if (!IsProbablePrimeQuick(q))
             {
                 RejectedCustomModuli.Add(p);
                 throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
             }
 
-            // P is a safe prime: remember it before the generator check so a bad g cannot force re-running Miller-Rabin.
-            ValidatedSafePrimes.Add(p);
+            EnsureCustomGroupPrimalityBudget();
+            Interlocked.Increment(ref _primalityChecksInFlight);
+            try
+            {
+                if (!IsProbablePrime(p) || !IsProbablePrime(q))
+                {
+                    RejectedCustomModuli.Add(p);
+                    throw new CryptoException("DiffieHellman custom group modulus must be a safe prime.");
+                }
 
-            if (BigInteger.ModPow(g, q, p) != BigInteger.One)
-                throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
+                // P is a safe prime: remember it before the generator check so a bad g cannot force re-running Miller-Rabin.
+                ValidatedSafePrimes.Add(p);
+
+                if (BigInteger.ModPow(g, q, p) != BigInteger.One)
+                    throw new CryptoException("DiffieHellman generator must generate the prime-order subgroup.");
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _primalityChecksInFlight);
+            }
         }
 
         // Bounded LRU of custom moduli that already passed the safe-prime check (keyed by P only).
@@ -244,9 +258,13 @@ namespace TechnitiumLibrary.Security.Cryptography
         internal const int RejectedCustomModulusCacheCapacity = 256;
 
         // Caps how many full Miller-Rabin custom-group validations run per rolling second so cycling unique moduli cannot amplify CPU unboundedly.
+        // Charged only after the cheap q check, so sieve-failing moduli cannot exhaust the budget.
         internal const int MaxCustomGroupPrimalityChecksPerSecond = 8;
+        // Caps overlapping full validations so parallel peers cannot multiply the per-second CPU bound.
+        internal const int MaxConcurrentCustomGroupPrimalityChecks = 2;
         static long _primalityWindowStartTick;
         static int _primalityChecksInWindow;
+        static int _primalityChecksInFlight;
 
         sealed class ModulusCache
         {
@@ -311,6 +329,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         static void EnsureCustomGroupPrimalityBudget()
         {
+            if (Volatile.Read(ref _primalityChecksInFlight) >= MaxConcurrentCustomGroupPrimalityChecks)
+                throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
+
             long now = Environment.TickCount64;
             lock (RejectedCustomModuli)
             {
@@ -324,6 +345,20 @@ namespace TechnitiumLibrary.Security.Cryptography
                     throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
 
                 _primalityChecksInWindow++;
+            }
+        }
+
+        // Test seam for the per-second full-validation budget (charged only after the cheap q check in production).
+        internal static bool TryChargePrimalityBudgetForTests()
+        {
+            try
+            {
+                EnsureCustomGroupPrimalityBudget();
+                return true;
+            }
+            catch (CryptoException)
+            {
+                return false;
             }
         }
 
@@ -343,6 +378,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                 _primalityWindowStartTick = 0;
                 _primalityChecksInWindow = 0;
             }
+
+            Volatile.Write(ref _primalityChecksInFlight, 0);
         }
 
         // Cheap key-size and public-value range checks that must run before Miller-Rabin on custom groups.
