@@ -48,6 +48,10 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         const int MAINTENANCE_TIMER_PERIODIC_INTERVAL = CONNECTION_EXPIRY;
         const int CONNECTION_EXPIRY = 15 * 60 * 1000;
 
+        // upper bound of pooled connections per transport protocol pool (TCP, TLS, HTTPS and QUIC each have their own pool)
+        internal const int MAX_POOLED_CONNECTIONS = 256;
+        static readonly TimeSpan MIN_IDLE_BEFORE_EVICTION = TimeSpan.FromSeconds(5);
+
         protected readonly NameServerAddress _server;
         protected readonly NetProxy? _proxy;
 
@@ -141,27 +145,103 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         // Looks up or creates the pooled connection. The lookup, the creation and the activity refresh happen under the pool lock so that
         // the maintenance cleanup (which takes the same lock) can neither expire the connection that is being handed out nor remove the
         // per name server dictionary that the connection is being added to.
-        internal static T GetPooledConnection<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, NameServerAddress server, NetProxy? proxy, Func<T> create) where T : DnsClientConnection
+        //
+        // The pool is bounded: it never holds more than maxConnections connections. Name servers can be attacker influenced (glue records, referrals
+        // and a TC=1 response force a TCP connection to every address), so when the pool is full the least recently used idle connection is evicted
+        // to make room. If nothing can be evicted (all connections are busy or were used within minIdleForEviction) the caller gets a private
+        // connection that is not pooled and is really disposed when the caller disposes it. A connection is only added to the pool once it is
+        // known to fit, and the lazily connecting connection object holds no socket until its first query.
+        internal static T GetPooledConnection<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, NameServerAddress server, NetProxy? proxy, Func<T> create, int maxConnections = MAX_POOLED_CONNECTIONS, TimeSpan? minIdleForEviction = null) where T : DnsClientConnection
         {
             NetProxy proxyKey = proxy ?? NetProxy.NONE;
+            T? connection;
+            List<T>? evicted = null;
 
             lock (_poolLock)
             {
-                ConcurrentDictionary<NetProxy, T> connections = pool.GetOrAdd(server, delegate (NameServerAddress nameServer)
+                if (pool.TryGetValue(server, out ConcurrentDictionary<NetProxy, T>? existing) && existing.TryGetValue(proxyKey, out connection))
                 {
-                    return new ConcurrentDictionary<NetProxy, T>();
-                });
-
-                if (!connections.TryGetValue(proxyKey, out T? connection))
-                {
-                    connection = create();
-                    connection.Pooled = true;
-                    connections[proxyKey] = connection;
+                    connection.MarkActive();
+                    return connection;
                 }
 
+                if (CountConnections(pool) >= maxConnections)
+                {
+                    evicted = new List<T>(1);
+
+                    if (!TryEvictLeastRecentlyUsed(pool, DateTime.UtcNow - (minIdleForEviction ?? MIN_IDLE_BEFORE_EVICTION), evicted))
+                    {
+                        //pool is full of busy or recently used connections; do not grow it
+                        return create();
+                    }
+                }
+
+                //look up again, the eviction may have removed the (then empty) per name server dictionary
+                if (!pool.TryGetValue(server, out existing))
+                {
+                    existing = new ConcurrentDictionary<NetProxy, T>(NetProxyPoolKeyComparer.Instance);
+                    pool[server] = existing;
+                }
+
+                connection = create();
+                connection.Pooled = true;
+                existing[proxyKey] = connection;
                 connection.MarkActive();
-                return connection;
             }
+
+            if (evicted is not null)
+                _ = DisposeConnectionsAsync(evicted); //evicted connections are idle and already retired; close them without blocking the caller
+
+            return connection;
+        }
+
+        internal static int CountConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool) where T : DnsClientConnection
+        {
+            int count = 0;
+
+            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+                count += existing.Value.Count;
+
+            return count;
+        }
+
+        // Must be called with the pool lock held. Retires and removes the idle connection that was queried the longest ago, but only if it was last
+        // queried before olderThan.
+        private static bool TryEvictLeastRecentlyUsed<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, DateTime olderThan, List<T> evicted) where T : DnsClientConnection
+        {
+            List<KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>> candidates = new List<KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>>();
+
+            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+            {
+                foreach (KeyValuePair<NetProxy, T> connection in existing.Value)
+                {
+                    if (connection.Value.LastQueried < olderThan)
+                        candidates.Add(new KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>(existing.Key, connection));
+                }
+            }
+
+            candidates.Sort(delegate (KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> a, KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> b)
+            {
+                return a.Value.Value.LastQueried.CompareTo(b.Value.Value.LastQueried);
+            });
+
+            foreach (KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> candidate in candidates)
+            {
+                if (!candidate.Value.Value.TryRetire())
+                    continue; //query in flight
+
+                if (pool.TryGetValue(candidate.Key, out ConcurrentDictionary<NetProxy, T>? connections) && connections.TryRemove(candidate.Value.Key, out T? removed))
+                {
+                    evicted.Add(removed);
+
+                    if (connections.IsEmpty)
+                        pool.TryRemove(candidate.Key, out _);
+
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         // Removes connections that are idle past the expiry time and have no query in flight. The empty check and the removal of the per name
