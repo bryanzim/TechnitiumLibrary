@@ -5059,6 +5059,12 @@ namespace TechnitiumLibrary.Net.Dns
             return !request.IsSigned;
         }
 
+        // 0x20 case randomization (and the normalization that undoes it on a TCP fallback) rewrites the question name, which a TSIG signature covers, so a signed request keeps its name untouched.
+        internal static bool ShouldRandomizeName(bool randomizeName, DnsDatagram request)
+        {
+            return randomizeName && !request.IsSigned;
+        }
+
         internal static bool ShouldRetryWithoutEdns(DnsResponseCode rcode, bool requestHasEdns, bool dnssecValidation, bool requestIsSigned = false)
         {
             // FORMERR and BADVERS often mean the server rejected EDNS. DNSSEC needs EDNS, so only retry plain DNS without it.
@@ -5214,7 +5220,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     //use TCP for AXFR
                                     server = server.Clone(DnsTransportProtocol.Tcp);
                                 }
-                                else if (_randomizeName)
+                                else if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                 {
                                     foreach (DnsQuestionRecord question in asyncRequest.Question)
                                         question.RandomizeName();
@@ -5234,7 +5240,7 @@ namespace TechnitiumLibrary.Net.Dns
                                     {
                                         server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                        if (_randomizeName)
+                                        if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                         {
                                             foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                 question.NormalizeName();
@@ -5381,7 +5387,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 //unexpected large UDP response was received; switch protocols
                                                 server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                                if (_randomizeName)
+                                                if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                                 {
                                                     foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                         question.NormalizeName();
@@ -5432,7 +5438,7 @@ namespace TechnitiumLibrary.Net.Dns
                                         //TCP fallback mechanism to use for any response validation failures
                                         server = server.Clone(DnsTransportProtocol.Tcp);
 
-                                        if (_randomizeName)
+                                        if (ShouldRandomizeName(_randomizeName, asyncRequest))
                                         {
                                             foreach (DnsQuestionRecord question in asyncRequest.Question)
                                                 question.NormalizeName();
