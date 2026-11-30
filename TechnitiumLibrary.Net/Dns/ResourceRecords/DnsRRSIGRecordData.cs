@@ -448,8 +448,8 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
                 {
                     foundZoneKeyBitSet = true;
 
-                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke) && (_typeCovered != DnsResourceRecordType.DNSKEY))
-                        continue; //rfc5011: the resolver MUST consider this key permanently invalid for all purposes except for validating the revocation.
+                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
+                        continue; //rfc5011: a revoked key must never authenticate an RRset (including the DNSKEY RRset) as Secure; it is not usable as a trust anchor.
 
                     if ((context is not null) && context.MaxCryptoFailures < 1)
                     {

@@ -2972,7 +2972,23 @@ namespace TechnitiumLibrary.Net.Dns
             List<string>? unsignedZones = null;
 
             //add current dns key
-            allDnsKeyRecords.AddRange(currentDnsKeyRecords);
+            if ((response.Question[0].Type == DnsResourceRecordType.DNSKEY) && DnsDatagram.EqualsIgnoreCaseAscii(response.Question[0].Name, lastDSOwnerName))
+            {
+                //the DNSKEY RRset at the DS owner name must be authenticated only by a non-revoked DNSKEY that matches the DS; a ZSK or revoked key cannot make it Secure
+                List<DnsResourceRecord> dsMatchingDnsKeyRecords = FindDnsKeysMatchingDS(currentDnsKeyRecords, lastDSRecords, lastDSOwnerName, out _);
+                if (dsMatchingDnsKeyRecords.Count == 0)
+                {
+                    response.AddDnsClientExtendedError(EDnsExtendedDnsErrorCode.DNSKEYMissing, "Attack detected! No SEP matching the DS found for " + lastDSOwnerName.ToLowerInvariant());
+
+                    throw new DnsClientResponseDnssecValidationException("Attack detected! DNSSEC validation failed due to unable to find a SEP DNSKEY matching the DS for owner name: " + lastDSOwnerName.ToLowerInvariant(), response);
+                }
+
+                allDnsKeyRecords.AddRange(dsMatchingDnsKeyRecords);
+            }
+            else
+            {
+                allDnsKeyRecords.AddRange(currentDnsKeyRecords);
+            }
 
             //find signer's names for verification
             IReadOnlyCollection<string> signersNames = FindSignersNames(response);
@@ -3905,6 +3921,60 @@ namespace TechnitiumLibrary.Net.Dns
             return currentDnsKeyRecords;
         }
 
+        internal static List<DnsResourceRecord> FindDnsKeysMatchingDS(IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dsRecords, string ownerName, out bool tooManyKeyTagCollisions)
+        {
+            List<DnsResourceRecord> matchingDnsKeyRecords = new List<DnsResourceRecord>(2);
+            tooManyKeyTagCollisions = false;
+
+            foreach (DnsResourceRecord dnsKeyRecord in records)
+            {
+                if (dnsKeyRecord.Type != DnsResourceRecordType.DNSKEY)
+                    continue;
+
+                if (!DnsDatagram.EqualsIgnoreCaseAscii(dnsKeyRecord.Name, ownerName))
+                    continue;
+
+                DnsDNSKEYRecordData dnsKey = (dnsKeyRecord.RDATA as DnsDNSKEYRecordData)!;
+
+                if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
+                    continue; //cannot use revoked DNSKEY to validate the DNSKEY response
+
+                int maxKeyTagCollisions = KEY_TRAP_MAX_KEY_TAG_COLLISIONS;
+
+                foreach (DnsResourceRecord dsRecord in dsRecords)
+                {
+                    if (dsRecord.Type != DnsResourceRecordType.DS)
+                        continue;
+
+                    if (!DnsDatagram.EqualsIgnoreCaseAscii(dsRecord.Name, ownerName))
+                        continue;
+
+                    DnsDSRecordData ds = (dsRecord.RDATA as DnsDSRecordData)!;
+
+                    if ((ds.KeyTag == dnsKey.ComputedKeyTag) && (ds.Algorithm == dnsKey.Algorithm) && DnsDSRecordData.IsDigestTypeSupported(ds.DigestType))
+                    {
+                        //found DS
+                        if (dnsKey.IsDnsKeyValid(dnsKeyRecord.Name, ds))
+                        {
+                            //found match
+                            matchingDnsKeyRecords.Add(dnsKeyRecord);
+                            break;
+                        }
+
+                        maxKeyTagCollisions--;
+
+                        if (maxKeyTagCollisions < 1)
+                        {
+                            tooManyKeyTagCollisions = true;
+                            break; //too many key tag collisions
+                        }
+                    }
+                }
+            }
+
+            return matchingDnsKeyRecords;
+        }
+
         internal static bool AreDnsKeyAnswersSecure(IReadOnlyList<DnsResourceRecord> answer)
         {
             bool foundDnsKey = false;
@@ -3934,10 +4004,11 @@ namespace TechnitiumLibrary.Net.Dns
             if (cacheDnsKeyResponse is not null)
             {
                 //absence of CD & DO flags in the request does not make the cached records trustworthy; accept only DNSKEYs the cache holds as DNSSEC validated (Secure)
-                if (AreDnsKeyAnswersSecure(cacheDnsKeyResponse.Answer))
+                //a Secure DNSKEY set is also required to be bound to the DS: at least one non-revoked cached DNSKEY must match the DS, so a set authenticated only by a ZSK is never used as a trust anchor
+                if (AreDnsKeyAnswersSecure(cacheDnsKeyResponse.Answer) && (FindDnsKeysMatchingDS(cacheDnsKeyResponse.Answer, lastDSRecords, dnsKeyQuestion.Name, out _).Count > 0))
                     return cacheDnsKeyResponse.Answer; //found in cache
 
-                //missing, unvalidated or bad cache response; continue to resolve and validate DNSKEY
+                //missing, unvalidated, not DS bound or bad cache response; continue to resolve and validate DNSKEY
             }
 
             //query name server
@@ -3979,48 +4050,7 @@ namespace TechnitiumLibrary.Net.Dns
                     lastDSRecords = sortedLastDSRecords;
                 }
 
-                List<DnsResourceRecord> sepDnsKeyRecords = new List<DnsResourceRecord>(2);
-                bool tooManyKeyTagCollisions = false;
-
-                foreach (DnsResourceRecord dnsKeyRecord in dnsKeyResponse.Answer)
-                {
-                    if (dnsKeyRecord.Type != DnsResourceRecordType.DNSKEY)
-                        continue;
-
-                    DnsDNSKEYRecordData dnsKey = (dnsKeyRecord.RDATA as DnsDNSKEYRecordData)!;
-
-                    if (dnsKey.Flags.HasFlag(DnsDnsKeyFlag.Revoke))
-                        continue; //cannot use revoked DNSKEY to validate the DNSKEY response
-
-                    int maxKeyTagCollisions = KEY_TRAP_MAX_KEY_TAG_COLLISIONS;
-
-                    foreach (DnsResourceRecord dsRecord in lastDSRecords)
-                    {
-                        if (!DnsDatagram.EqualsIgnoreCaseAscii(dsRecord.Name, dnsKeyQuestion.Name))
-                            continue;
-
-                        DnsDSRecordData ds = (dsRecord.RDATA as DnsDSRecordData)!;
-
-                        if ((ds.KeyTag == dnsKey.ComputedKeyTag) && (ds.Algorithm == dnsKey.Algorithm) && DnsDSRecordData.IsDigestTypeSupported(ds.DigestType))
-                        {
-                            //found DS
-                            if (dnsKey.IsDnsKeyValid(dnsKeyRecord.Name, ds))
-                            {
-                                //found match
-                                sepDnsKeyRecords.Add(dnsKeyRecord);
-                                break;
-                            }
-
-                            maxKeyTagCollisions--;
-
-                            if (maxKeyTagCollisions < 1)
-                            {
-                                tooManyKeyTagCollisions = true;
-                                break; //too many key tag collisions
-                            }
-                        }
-                    }
-                }
+                List<DnsResourceRecord> sepDnsKeyRecords = FindDnsKeysMatchingDS(dnsKeyResponse.Answer, lastDSRecords, dnsKeyQuestion.Name, out bool tooManyKeyTagCollisions);
 
                 if (sepDnsKeyRecords.Count == 0)
                 {
