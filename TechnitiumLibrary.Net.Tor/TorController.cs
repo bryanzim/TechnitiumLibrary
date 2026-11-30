@@ -45,6 +45,7 @@ namespace TechnitiumLibrary.Net.Tor
 
         readonly string _torExecutableFilePath;
         int _controlPort; // 0 selects an ephemeral loopback port so a pre-bound 9051 cannot steal AUTHENTICATE.
+        bool _controlPortCallerSet; // true when ControlPort was set explicitly; ephemeral ports are re-allocated each Start.
         IPEndPoint _Socks5EP;
 
         TorProxyType _proxyType = TorProxyType.None;
@@ -326,7 +327,8 @@ namespace TechnitiumLibrary.Net.Tor
                     _Socks5EP = new IPEndPoint(IPAddress.Loopback, 9050); //default
 
                 Socket controlPortHolder = null;
-                if (_controlPort == 0)
+                // Always re-hold an ephemeral port on each Start so a Stop/Start cycle cannot reuse a known port without the holder.
+                if (!_controlPortCallerSet)
                     controlPortHolder = AllocateEphemeralLoopbackPortHolder(out _controlPort);
 
                 // Proxy credentials stay in a torrc under DataDirectory so they are not on the process command line.
@@ -337,8 +339,19 @@ namespace TechnitiumLibrary.Net.Tor
                 config.Append("HashedControlPassword ").Append(HashPassword(password)).Append('\n');
                 config.Append("SocksPort ").Append(_Socks5EP.ToString()).Append('\n');
                 config.Append(FormatProxyTorrcLines(_proxyType, _proxyHost, _proxyPort, _proxyCredential));
-                WritePrivateConfigFile(configPath, config.ToString());
-                _configPath = configPath;
+
+                try
+                {
+                    WritePrivateConfigFile(configPath, config.ToString());
+                    _configPath = configPath;
+                }
+                catch
+                {
+                    controlPortHolder?.Dispose();
+                    if (!_controlPortCallerSet)
+                        _controlPort = 0;
+                    throw;
+                }
 
                 string arguments = "-f \"" + configPath + "\"";
 
@@ -358,6 +371,8 @@ namespace TechnitiumLibrary.Net.Tor
                     controlPortHolder?.Dispose();
                     TryDeleteTorrc(_configPath);
                     _configPath = null;
+                    if (!_controlPortCallerSet)
+                        _controlPort = 0;
                     throw;
                 }
 
@@ -366,6 +381,8 @@ namespace TechnitiumLibrary.Net.Tor
                     controlPortHolder?.Dispose();
                     TryDeleteTorrc(_configPath);
                     _configPath = null;
+                    if (!_controlPortCallerSet)
+                        _controlPort = 0;
                     throw new TorControllerException("Unable to start the Tor process.");
                 }
 
@@ -432,6 +449,8 @@ namespace TechnitiumLibrary.Net.Tor
 
                             TryDeleteTorrc(_configPath);
                             _configPath = null;
+                            if (!_controlPortCallerSet)
+                                _controlPort = 0;
                             throw;
                         }
                     }
@@ -484,6 +503,10 @@ namespace TechnitiumLibrary.Net.Tor
                 // Always clear torrc, including after a failed Start that never set _process.
                 TryDeleteTorrc(_configPath);
                 _configPath = null;
+
+                // Drop ephemeral ports so the next Start re-holds a fresh port; caller-set ports stay.
+                if (!_controlPortCallerSet)
+                    _controlPort = 0;
             }
         }
 
@@ -747,6 +770,7 @@ namespace TechnitiumLibrary.Net.Tor
                     throw new InvalidOperationException("Tor is already running.");
 
                 _controlPort = value;
+                _controlPortCallerSet = value != 0;
             }
         }
 
