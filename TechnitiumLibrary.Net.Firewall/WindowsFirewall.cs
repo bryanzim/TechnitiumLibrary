@@ -165,7 +165,11 @@ namespace TechnitiumLibrary.Net.Firewall
                         FirewallRuleMatches(rule, name, applicationPath),
                         rule.Enabled,
                         rule.Action == NET_FW_ACTION_.NET_FW_ACTION_ALLOW,
-                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN))
+                        rule.Direction == NET_FW_RULE_DIRECTION_.NET_FW_RULE_DIR_IN,
+                        rule.LocalPorts,
+                        rule.RemotePorts,
+                        rule.LocalAddresses,
+                        rule.RemoteAddresses))
                 {
                     removeRules.Add(rule);
                 }
@@ -293,6 +297,7 @@ namespace TechnitiumLibrary.Net.Firewall
             AddRuleVista(name, applicationPath: path);
         }
 
+        // Removes only the enabled inbound allow rules for the program that AddApplication creates: rules for the same path that are scoped to specific ports or addresses are left in place.
         public static void RemoveApplication(string path)
         {
             RemoveRuleVista(string.Empty, path);

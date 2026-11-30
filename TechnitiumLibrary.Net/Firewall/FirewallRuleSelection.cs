@@ -77,6 +77,26 @@ namespace TechnitiumLibrary.Net.Firewall
             return nameOrPathMatched && enabled && isAllow && isInbound;
         }
 
+        // AddApplication creates a rule with no port and no address scope. A rule for the same program that another tool or an administrator
+        // restricted to particular ports or remote/local addresses is unrelated policy, so it must not be removed by path alone.
+        internal static bool MatchesManagedApplicationRule(bool nameOrPathMatched, bool enabled, bool isAllow, bool isInbound, string localPorts, string remotePorts, string localAddresses, string remoteAddresses)
+        {
+            return MatchesManagedApplicationRule(nameOrPathMatched, enabled, isAllow, isInbound)
+                && IsUnrestricted(localPorts)
+                && IsUnrestricted(remotePorts)
+                && IsUnrestricted(localAddresses)
+                && IsUnrestricted(remoteAddresses);
+        }
+
+        // Windows reports an unscoped port or address field as "*" (or empty when it was never set).
+        static bool IsUnrestricted(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return true;
+
+            return value.Trim() == "*";
+        }
+
         static bool LocalPortsInclude(string localPorts, int port, bool includeWildcard)
         {
             if (string.IsNullOrEmpty(localPorts) || (port < 0) || (port > 65535))
