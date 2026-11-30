@@ -287,7 +287,13 @@ namespace TechnitiumLibrary.Net.Mail
         async Task SendToRecipientDomainsAsync(MailMessage message)
         {
             if (_dnsClient == null)
-                _dnsClient = new DnsClient() { Proxy = _proxy };
+            {
+                // When a proxy is set, do not fall back to the empty DnsClient (system DNS) path alone —
+                // prefer well-known recursive resolvers that the proxy can reach.
+                _dnsClient = (_proxy is null)
+                    ? new DnsClient()
+                    : new DnsClient(IPAddress.Parse("1.1.1.1"), IPAddress.Parse("1.0.0.1")) { Proxy = _proxy };
+            }
 
             Dictionary<string, RecipientGroup> groups = new Dictionary<string, RecipientGroup>(StringComparer.OrdinalIgnoreCase);
 
