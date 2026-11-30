@@ -239,13 +239,63 @@ namespace TechnitiumLibrary.Net.Proxy
                     return;
                 }
 
-                _ = CopyWithIdleTimeoutAsync(remoteStream, tunnelStream, watchdog).ContinueWith(delegate (Task prevTask) { Dispose(); });
-                _ = CopyWithIdleTimeoutAsync(tunnelStream, remoteStream, watchdog).ContinueWith(delegate (Task prevTask) { Dispose(); });
+                _ = RunTunnelAsync(remoteStream, tunnelStream, watchdog);
             }
             catch
             {
                 Dispose();
             }
+        }
+
+        // Pumps both directions. A clean EOF in one direction only half-closes the opposite peer, so a request that ends with a half-close can still
+        // receive its complete reply; the tunnel is disposed once both directions have finished, or at once when either direction fails or goes idle.
+        private async Task RunTunnelAsync(Stream remoteStream, Stream tunnelStream, IdleWatchdog watchdog)
+        {
+            async Task PumpAsync(Stream source, Stream destination, Socket destinationSocket)
+            {
+                try
+                {
+                    await CopyWithIdleTimeoutAsync(source, destination, watchdog);
+                }
+                catch
+                {
+                    Dispose(); //failure or idle timeout: tear down both ends so the other direction cannot linger
+                    return;
+                }
+
+                await HalfCloseAsync(destination, destinationSocket);
+            }
+
+            Socket? tunnelSocket = _tunnelSocket;
+            if (tunnelSocket is null)
+            {
+                Dispose();
+                return;
+            }
+
+            try
+            {
+                await Task.WhenAll(PumpAsync(remoteStream, tunnelStream, tunnelSocket), PumpAsync(tunnelStream, remoteStream, _remoteSocket));
+            }
+            finally
+            {
+                Dispose();
+            }
+        }
+
+        // Signals end of data to the peer without closing the receive side.
+        private static async Task HalfCloseAsync(Stream destination, Socket destinationSocket)
+        {
+            try
+            {
+                if (destination is SslStream sslStream)
+                    await sslStream.ShutdownAsync(); //TLS close_notify
+
+                if (destinationSocket.Connected)
+                    destinationSocket.Shutdown(SocketShutdown.Send);
+            }
+            catch
+            { }
         }
 
         // Both directions share one watchdog, so traffic either way keeps the tunnel open.
