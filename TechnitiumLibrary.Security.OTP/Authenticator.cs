@@ -216,11 +216,8 @@ namespace TechnitiumLibrary.Security.OTP
 
         bool AcceptStep(long step)
         {
-            // Cap the floor at the current time step so a future-window match cannot invalidate the present code.
-            long nowStep = GetStep(DateTime.UtcNow, 0, _keyUri.Period);
-            if (step > nowStep)
-                step = nowStep;
-
+            // Record the real matched step so a future-window code cannot be accepted again when that step becomes "now".
+            // TryMatchTotp prefers the current step first, so a legitimate present code is still chosen over a future one.
             while (true)
             {
                 long current = Interlocked.Read(ref _lastAcceptedStep);
