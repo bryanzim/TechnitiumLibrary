@@ -151,6 +151,22 @@ namespace TechnitiumLibrary.Net.Proxy
             return address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
         }
 
+        // A dual-stack caller may pass an IPv4 address in its IPv4-mapped IPv6 form (::ffff:a.b.c.d); for an IPv4 bind it is the same address, so map it back instead of discarding it for the wildcard.
+        internal static IPAddress ChooseBindAddress(IPAddress preferLocalAddress, AddressFamily family)
+        {
+            if ((preferLocalAddress is not null) && (family == AddressFamily.InterNetwork) && preferLocalAddress.IsIPv4MappedToIPv6)
+                preferLocalAddress = preferLocalAddress.MapToIPv4();
+
+            if ((preferLocalAddress is not null)
+                && (preferLocalAddress.AddressFamily == family)
+                && !IsUnspecifiedBindAddress(preferLocalAddress))
+            {
+                return preferLocalAddress;
+            }
+
+            return (family == AddressFamily.InterNetworkV6) ? IPAddress.IPv6Any : IPAddress.Any;
+        }
+
         static bool BindAddressesMatch(IPAddress accepted, IPAddress expected)
         {
             if ((accepted == null) || (expected == null))
@@ -227,18 +243,6 @@ namespace TechnitiumLibrary.Net.Proxy
                     IPAddress advertised = IsUnspecifiedBindAddress(localEP.Address) ? networkInfo.LocalIP : localEP.Address;
                     _bindEP = new IPEndPoint(advertised, (_socket.LocalEndPoint as IPEndPoint)!.Port);
                 }
-            }
-
-            static IPAddress ChooseBindAddress(IPAddress preferLocalAddress, AddressFamily family)
-            {
-                if ((preferLocalAddress is not null)
-                    && (preferLocalAddress.AddressFamily == family)
-                    && !IsUnspecifiedBindAddress(preferLocalAddress))
-                {
-                    return preferLocalAddress;
-                }
-
-                return (family == AddressFamily.InterNetworkV6) ? IPAddress.IPv6Any : IPAddress.Any;
             }
 
             public BindHandler(IPEndPoint bindEP, byte[]? bindToInterfaceName = null)
