@@ -417,7 +417,24 @@ namespace TechnitiumLibrary.Net.Proxy
                     return await selected.ConnectAsync(remoteEP, cancellationToken);
 
                 // A locally resolving manager would resolve and connect unfiltered, so validate the resolved addresses first.
-                return await ConnectResolvedFilteredAsync(selected, selectedFamily, domain, cancellationToken);
+                try
+                {
+                    return await ConnectResolvedFilteredAsync(selected, selectedFamily, domain, cancellationToken);
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.HostNotFound)
+                {
+                    // The randomly chosen family may have no addresses; retry the other family when that manager exists.
+                    AddressFamily otherFamily = (selectedFamily == AddressFamily.InterNetwork) ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+                    IReadOnlyList<IProxyServerConnectionManager> other = (otherFamily == AddressFamily.InterNetwork) ? _workingIpv4ConnectionManagers : _workingIpv6ConnectionManagers;
+                    if (other.Count == 0)
+                        throw;
+
+                    IProxyServerConnectionManager otherManager = other[Random.Shared.Next(other.Count)];
+                    if (!otherManager.ResolvesDestinationsLocally)
+                        return await otherManager.ConnectAsync(remoteEP, cancellationToken);
+
+                    return await ConnectResolvedFilteredAsync(otherManager, otherFamily, domain, cancellationToken);
+                }
             }
 
             if (remoteEP.AddressFamily == AddressFamily.Unspecified)
