@@ -166,7 +166,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         _type = (CertificateProfileType)bR.ReadByte();
 
                     if ((_flags & CertificateProfileFlags.EmailAddress) > 0)
-                        _emailAddress = new MailAddress(ReadText(bR));
+                        _emailAddress = ReadEmailAddress(bR);
 
                     if ((_flags & CertificateProfileFlags.Website) > 0)
                         _website = ReadWebsite(bR);
@@ -239,14 +239,35 @@ namespace TechnitiumLibrary.Security.Cryptography
             return value;
         }
 
+        static MailAddress ReadEmailAddress(BinaryReader bR)
+        {
+            string value = ReadText(bR);
+
+            try
+            {
+                return new MailAddress(value);
+            }
+            catch (Exception ex) when ((ex is FormatException) || (ex is ArgumentException))
+            {
+                throw new InvalidCertificateException("Invalid CertificateProfile format: email address is not valid.", ex);
+            }
+        }
+
         static Uri ReadWebsite(BinaryReader bR)
         {
             string value = ReadText(bR);
 
-            if (!Uri.TryCreate(value, UriKind.Absolute, out Uri website) || ((website.Scheme != Uri.UriSchemeHttp) && (website.Scheme != Uri.UriSchemeHttps)))
-                throw new CryptoException("Invalid CertificateProfile format: website must be an absolute http or https URL.");
+            try
+            {
+                if (!Uri.TryCreate(value, UriKind.Absolute, out Uri website) || ((website.Scheme != Uri.UriSchemeHttp) && (website.Scheme != Uri.UriSchemeHttps)))
+                    throw new CryptoException("Invalid CertificateProfile format: website must be an absolute http or https URL.");
 
-            return website;
+                return website;
+            }
+            catch (UriFormatException ex)
+            {
+                throw new InvalidCertificateException("Invalid CertificateProfile format: website is not a valid URL.", ex);
+            }
         }
 
         #endregion

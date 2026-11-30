@@ -51,6 +51,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             switch (cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
+                    if (keySize > MaxRsaKeySizeBits)
+                        throw new ArgumentOutOfRangeException(nameof(keySize), "RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
                     RSACryptoServiceProvider rsa = new RSACryptoServiceProvider(keySize);
                     rsa.PersistKeyInCsp = false;
                     _asymAlgo = rsa;
@@ -87,7 +90,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         case AsymmetricEncryptionAlgorithm.RSA:
                             RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
                             rsa.PersistKeyInCsp = false;
-                            rsa.FromXmlString(privateKey);
+                            ImportRsaXml(rsa, privateKey);
                             _asymAlgo = rsa;
                             break;
 
@@ -207,6 +210,60 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         internal const int MinRsaKeySizeBits = 2048;
 
+        // Upper bound on the RSA modulus accepted from untrusted key data; an enormous modulus makes every verify/encrypt a CPU sink.
+        internal const int MaxRsaKeySizeBits = 16384;
+
+        internal static int GetRsaXmlModulusBits(string xml)
+        {
+            const string open = "<Modulus>";
+            const string close = "</Modulus>";
+
+            int start = xml.IndexOf(open, StringComparison.Ordinal);
+            if (start < 0)
+                return 0;
+
+            start += open.Length;
+
+            int end = xml.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0)
+                return 0;
+
+            byte[] modulus;
+
+            try
+            {
+                modulus = Convert.FromBase64String(xml.Substring(start, end - start).Trim());
+            }
+            catch (FormatException)
+            {
+                return 0; //left for the XML importer to reject
+            }
+
+            int i = 0;
+            while ((i < modulus.Length) && (modulus[i] == 0))
+                i++;
+
+            if (i == modulus.Length)
+                return 0;
+
+            return ((modulus.Length - i) * 8) - System.Numerics.BitOperations.LeadingZeroCount((uint)modulus[i]) + 24;
+        }
+
+        internal static void ImportRsaXml(RSACryptoServiceProvider rsa, string xml)
+        {
+            if (xml is null)
+                throw new CryptoException("RSA key is missing.");
+
+            //check the declared modulus before handing it to the provider so an oversized key is rejected cheaply
+            if (GetRsaXmlModulusBits(xml) > MaxRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
+            rsa.FromXmlString(xml);
+
+            if (rsa.KeySize > MaxRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+        }
+
         internal static void EnsurePublicKeyStrength(AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKeyXml)
         {
             if (string.IsNullOrEmpty(publicKeyXml))
@@ -219,7 +276,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     {
                         using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
                         {
-                            rsa.FromXmlString(publicKeyXml);
+                            ImportRsaXml(rsa, publicKeyXml);
                             if (rsa.KeySize < MinRsaKeySizeBits)
                                 throw new CryptoException("RSA public key size must be at least " + MinRsaKeySizeBits + " bits.");
                         }
@@ -247,7 +304,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
                     {
                         rsa.PersistKeyInCsp = false;
-                        rsa.FromXmlString(publicKey);
+                        ImportRsaXml(rsa, publicKey);
                         return rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -264,7 +321,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     using (RSACryptoServiceProvider rsa = new RSACryptoServiceProvider())
                     {
                         rsa.PersistKeyInCsp = false;
-                        rsa.FromXmlString(privateKey);
+                        ImportRsaXml(rsa, privateKey);
                         return rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);
                     }
 
@@ -301,7 +358,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 case AsymmetricEncryptionAlgorithm.RSA:
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
-                        RSA.FromXmlString(publicKey);
+                        ImportRsaXml(RSA, publicKey);
 
                         return RSA.VerifyHash(hash, HashAlgorithmOid(hashAlgo), signedHash);
                     }
@@ -339,7 +396,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 case AsymmetricEncryptionAlgorithm.RSA:
                     using (RSACryptoServiceProvider RSA = new RSACryptoServiceProvider())
                     {
-                        RSA.FromXmlString(privateKey);
+                        ImportRsaXml(RSA, privateKey);
 
                         return RSA.SignHash(hash, HashAlgorithmOid(hashAlgo));
                     }

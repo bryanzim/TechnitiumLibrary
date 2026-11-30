@@ -135,7 +135,18 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                     byte rUriLen = bR.ReadByte();
                     if (rUriLen > 0)
-                        _revocationUri = new Uri(Encoding.UTF8.GetString(bR.ReadExactBytes(rUriLen)));
+                    {
+                        string revocationUri = Encoding.UTF8.GetString(bR.ReadExactBytes(rUriLen));
+
+                        try
+                        {
+                            _revocationUri = new Uri(revocationUri);
+                        }
+                        catch (UriFormatException ex)
+                        {
+                            throw new InvalidCertificateException("Invalid certificate revocation URL.", ex);
+                        }
+                    }
 
                     if (_version == FormatVersion2)
                     {
