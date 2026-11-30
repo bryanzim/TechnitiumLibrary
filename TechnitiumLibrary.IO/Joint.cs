@@ -42,6 +42,8 @@ namespace TechnitiumLibrary.IO
         readonly TimeSpan? _idleTimeout;
         CancellationTokenSource? _idleCts;
 
+        int _started;
+
         #endregion
 
         #region constructor
@@ -186,8 +188,15 @@ namespace TechnitiumLibrary.IO
 
         #region public
 
+        /// <summary>
+        /// Starts copying in both directions.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The joint was already started. A second start would run duplicate copy loops on the same streams and corrupt the data and the remaining-copies count that disposes the joint.</exception>
         public void Start()
         {
+            if (Interlocked.Exchange(ref _started, 1) != 0)
+                throw new InvalidOperationException("The joint was already started.");
+
             if (_idleTimeout.HasValue && (_idleCts is null))
             {
                 CancellationToken idleToken;
