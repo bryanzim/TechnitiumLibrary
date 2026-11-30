@@ -402,20 +402,78 @@ namespace TechnitiumLibrary.Net.Proxy
             if (!resolveHostnames)
                 return destination;
 
+            IPEndPoint[] allowed = await ResolveAllDestinationsNotSelfAsync(domain, proxyLocalEP, cancellationToken).ConfigureAwait(false);
+            return allowed[0];
+        }
+
+        // All non-self addresses for a hostname so callers can fall back when the first is unreachable.
+        internal static async Task<IPEndPoint[]> ResolveAllDestinationsNotSelfAsync(DomainEndPoint domain, IPEndPoint proxyLocalEP, CancellationToken cancellationToken = default)
+        {
             IPAddress[] addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
-            EndPoint? allowed = null;
+            List<IPEndPoint> allowed = new List<IPEndPoint>(addresses.Length);
             for (int i = 0; i < addresses.Length; i++)
             {
                 if (IsSelfDestination(addresses[i], domain.Port, proxyLocalEP))
                     continue;
 
-                allowed ??= new IPEndPoint(addresses[i], domain.Port);
+                allowed.Add(new IPEndPoint(addresses[i], domain.Port));
             }
 
-            if (allowed is null)
+            if (allowed.Count == 0)
                 throw new HttpProxyServerException("Proxy destination must not target this proxy.");
 
-            return allowed;
+            return allowed.ToArray();
+        }
+
+        // Resolves locally when needed and tries each non-self address so a single dead A/AAAA does not fail the request.
+        internal static async Task<(Socket Socket, EndPoint ConnectedEndPoint)> ConnectDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, string? username = null, bool blockLocalDestinations = false, CancellationToken cancellationToken = default)
+        {
+            if (connectionManager is null)
+                throw new ArgumentNullException(nameof(connectionManager));
+
+            bool resolveHostnames = connectionManager.ResolvesDestinationsLocally;
+
+            if (IsSelfDestination(destination, proxyLocalEP))
+                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+
+            if (blockLocalDestinations && IsLocalDestination(destination))
+                throw new HttpProxyServerException("Proxy destination must not be a local or private address.");
+
+            if ((destination is DomainEndPoint domain) && resolveHostnames)
+            {
+                IPEndPoint[] allowed = await ResolveAllDestinationsNotSelfAsync(domain, proxyLocalEP, cancellationToken).ConfigureAwait(false);
+                Exception? lastException = null;
+
+                for (int i = 0; i < allowed.Length; i++)
+                {
+                    try
+                    {
+                        Socket socket = await ConnectViaManagerAsync(connectionManager, allowed[i], username, cancellationToken).ConfigureAwait(false);
+                        return (socket, allowed[i]);
+                    }
+                    catch (Exception ex) when ((ex is SocketException) || (ex is IOException) || (ex is TimeoutException) || (ex is ObjectDisposedException))
+                    {
+                        lastException = ex;
+                    }
+                }
+
+                if (lastException is not null)
+                    throw lastException;
+
+                throw new HttpProxyServerException("Proxy destination must not target this proxy.");
+            }
+
+            EndPoint ep = await ResolveDestinationNotSelfAsync(destination, proxyLocalEP, resolveHostnames, cancellationToken, blockLocalDestinations).ConfigureAwait(false);
+            Socket connected = await ConnectViaManagerAsync(connectionManager, ep, username, cancellationToken).ConfigureAwait(false);
+            return (connected, ep);
+        }
+
+        static async Task<Socket> ConnectViaManagerAsync(IProxyServerConnectionManager connectionManager, EndPoint ep, string? username, CancellationToken cancellationToken)
+        {
+            if (connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
+                return await extendedConnectionManager.ConnectAsync(ep, username).ConfigureAwait(false);
+
+            return await connectionManager.ConnectAsync(ep, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -1046,8 +1104,6 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (ep.GetPort() == 0)
                     throw new HttpProxyServerException("CONNECT request must include an explicit port: " + httpRequest.RequestPath);
 
-                ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
-
                 // Drop any prior keep-alive origin copy before switching to a CONNECT tunnel.
                 await _originCopy.StopAndWaitAsync(delegate
                 {
@@ -1066,11 +1122,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     }
                 });
 
-                //connect to remote server
-                if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                    AssignRemoteSocket(await extendedConnectionManager.ConnectAsync(ep, username));
-                else
-                    AssignRemoteSocket(await _connectionManager.ConnectAsync(ep));
+                (Socket remoteSocket, _) = await ConnectDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager, username, _blockLocalDestinations);
+                AssignRemoteSocket(remoteSocket);
 
                 //signal client 200 OK
                 await localStream.WriteAsync(Encoding.ASCII.GetBytes(httpRequest.Protocol + " 200 OK\r\nConnection: close\r\n\r\n"));
@@ -1232,10 +1285,15 @@ namespace TechnitiumLibrary.Net.Proxy
                                 && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
                                 requestUri = absoluteUri;
 
-                            ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
-
+                            EndPoint requestEP = ep;
                             IdleWatchdog idleWatchdog = _httpIdleWatchdog ??= new IdleWatchdog(ForwardBodyIdleTimeout);
                             idleWatchdog.Touch();
+
+                            // Reuse key uses the first allowed address; connect still tries every non-self address on failure.
+                            if (_connectionManager.ResolvesDestinationsLocally && (requestEP is DomainEndPoint))
+                                ep = await ResolveDestinationNotSelfAsync(requestEP, _proxyLocalEP, resolveHostnames: true, blockLocalDestinations: _blockLocalDestinations);
+                            else
+                                ep = await ResolveDestinationNotSelfAsync(requestEP, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
 
                             if (!CanReuseUpstream(ep, username, lastEP, lastUsername, _remoteSocket?.Connected ?? false))
                             {
@@ -1257,14 +1315,12 @@ namespace TechnitiumLibrary.Net.Proxy
                                     }
                                 });
 
-                                if (_connectionManager is IProxyServerExtendedConnectionManager extendedConnectionManager)
-                                    AssignRemoteSocket(await extendedConnectionManager.ConnectAsync(ep, username));
-                                else
-                                    AssignRemoteSocket(await _connectionManager.ConnectAsync(ep));
+                                (Socket remoteSocket, EndPoint connectedEP) = await ConnectDestinationNotSelfAsync(requestEP, _proxyLocalEP, _connectionManager, username, _blockLocalDestinations);
+                                AssignRemoteSocket(remoteSocket);
 
                                 remoteStream = new WriteBufferedStream(new NetworkStream(_remoteSocket), 512);
 
-                                lastEP = ep;
+                                lastEP = connectedEP;
                                 lastUsername = username;
 
                                 //copy remote socket to local socket only after the previous copy has stopped writing
