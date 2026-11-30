@@ -57,7 +57,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
         readonly Timer _networkCheckTimer;
         const int NETWORK_CHECK_TIMER_INITIAL_INTERVAL = 1000;
-        const int NETWORK_CHECK_TIMER_PERIODIC_INTERVAL = 30000;
+        const int NETWORK_CHECK_TIMER_PERIODIC_INTERVAL = 300000; // 5 minutes; avoid probing third-party sites every 30s through every child.
         const int NETWORK_CHECK_CONNECTION_TIMEOUT = 15000;
 
         #endregion
@@ -68,7 +68,7 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             _ipv4ConnectionManagers = ipv4ConnectionManagers;
             _ipv6ConnectionManagers = ipv6ConnectionManagers;
-            _connectivityCheckEPs = connectivityCheckEPs ?? new EndPoint[] { new DomainEndPoint("www.google.com", 443), new DomainEndPoint("www.microsoft.com", 443) }; ;
+            _connectivityCheckEPs = connectivityCheckEPs ?? new EndPoint[] { new DomainEndPoint("example.com", 443), new DomainEndPoint("example.net", 443) };
             _redundancyOnly = redundancyOnly;
 
             _workingIpv4ConnectionManagers = _ipv4ConnectionManagers;
