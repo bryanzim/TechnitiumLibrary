@@ -51,6 +51,10 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly IPEndPoint _tunnelEP;
         Socket? _tunnelSocket;
 
+        // Streams wrapping the sockets are kept so Dispose releases them, including an SslStream whose handshake failed or never completed.
+        Stream? _remoteStream;
+        Stream? _tunnelStream;
+
         #endregion
 
         #region constructor
@@ -145,6 +149,10 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     _tunnelSocket.Dispose();
                 }
+
+                //the sockets are already closed, so disposing the streams cannot block on a TLS close_notify
+                DisposeStream(Interlocked.Exchange(ref _remoteStream, null));
+                DisposeStream(Interlocked.Exchange(ref _tunnelStream, null));
             }
 
             _disposed = true;
@@ -227,6 +235,44 @@ namespace TechnitiumLibrary.Net.Proxy
             return true;
         }
 
+        private static void DisposeStream(Stream? stream)
+        {
+            try
+            {
+                stream?.Dispose();
+            }
+            catch
+            { }
+        }
+
+        // Stores a stream for disposal; when Dispose already ran it is disposed here. A later call replaces the earlier stream (an SslStream owns the
+        // NetworkStream it wraps), so only the outermost stream is tracked.
+        internal bool AdoptRemoteStream(Stream stream)
+        {
+            _remoteStream = stream;
+
+            if (_disposed)
+            {
+                DisposeStream(Interlocked.Exchange(ref _remoteStream, null));
+                return false;
+            }
+
+            return true;
+        }
+
+        internal bool AdoptTunnelStream(Stream stream)
+        {
+            _tunnelStream = stream;
+
+            if (_disposed)
+            {
+                DisposeStream(Interlocked.Exchange(ref _tunnelStream, null));
+                return false;
+            }
+
+            return true;
+        }
+
         private async Task AcceptTunnelConnectionAsync()
         {
             try
@@ -252,6 +298,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 Stream remoteStream = new NetworkStream(_remoteSocket);
 
+                if (!AdoptRemoteStream(remoteStream))
+                    return;
+
                 if (_enableSsl)
                 {
                     SslStream sslStream;
@@ -268,6 +317,10 @@ namespace TechnitiumLibrary.Net.Proxy
                         sslStream = new SslStream(remoteStream);
                     }
 
+                    //tracked before the handshake so a failed or timed out authentication still disposes it (and the NetworkStream it owns)
+                    if (!AdoptRemoteStream(sslStream))
+                        return;
+
                     await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
                     {
                         return sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions() { TargetHost = _sslTargetHost }, cancellationToken1);
@@ -277,6 +330,9 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
 
                 Stream tunnelStream = new NetworkStream(accepted);
+
+                if (!AdoptTunnelStream(tunnelStream))
+                    return;
 
                 IdleWatchdog watchdog = new IdleWatchdog(_idleTimeout);
                 _idleWatchdog = watchdog;
