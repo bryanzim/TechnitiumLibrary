@@ -413,7 +413,19 @@ namespace TechnitiumLibrary.Net.Proxy
 
             public static bool? IsOwnedByProcess(IPEndPoint peer, int processId)
             {
-                int family = peer.AddressFamily == AddressFamily.InterNetworkV6 ? AF_INET6 : AF_INET;
+                bool? primary = LookupFamily(peer, processId, peer.AddressFamily == AddressFamily.InterNetworkV6 ? AF_INET6 : AF_INET, matchIpv4Mapped: false);
+                if (primary == true || primary == false)
+                    return primary;
+
+                // Dual-mode sockets bound to [::] may send to an IPv4 loopback peer while only appearing in the IPv6 table.
+                if (peer.AddressFamily == AddressFamily.InterNetwork)
+                    return LookupFamily(peer, processId, AF_INET6, matchIpv4Mapped: true);
+
+                return primary;
+            }
+
+            static bool? LookupFamily(IPEndPoint peer, int processId, int family, bool matchIpv4Mapped)
+            {
                 int size = 0;
                 uint result = GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
                 if ((result != 122) && (result != 0)) // ERROR_INSUFFICIENT_BUFFER or success
@@ -434,7 +446,6 @@ namespace TechnitiumLibrary.Net.Proxy
                     // Match exact and wildcard rows; any foreign PID on those rows means not owned by us.
                     bool sawSelf = false;
                     bool sawOther = false;
-                    bool sawAny = false;
 
                     if (family == AF_INET)
                     {
@@ -447,7 +458,6 @@ namespace TechnitiumLibrary.Net.Proxy
                             MIB_UDPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(row);
                             if ((NetworkOrderPort(entry.localPort) == peerPort) && ((entry.localAddr == peerAddr) || (entry.localAddr == 0)))
                             {
-                                sawAny = true;
                                 if (unchecked((int)entry.owningPid) == processId)
                                     sawSelf = true;
                                 else
@@ -463,6 +473,16 @@ namespace TechnitiumLibrary.Net.Proxy
                         int stride = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
                         Span<byte> local = stackalloc byte[16];
                         Span<byte> wildcard = stackalloc byte[16];
+                        Span<byte> v4MappedWildcard = stackalloc byte[16];
+                        Span<byte> v4MappedPeer = stackalloc byte[16];
+                        if (matchIpv4Mapped && peerBytes.Length == 4)
+                        {
+                            v4MappedWildcard[10] = 0xFF;
+                            v4MappedWildcard[11] = 0xFF;
+                            v4MappedPeer[10] = 0xFF;
+                            v4MappedPeer[11] = 0xFF;
+                            peerBytes.CopyTo(v4MappedPeer.Slice(12, 4));
+                        }
 
                         for (int i = 0; i < count; i++)
                         {
@@ -477,10 +497,12 @@ namespace TechnitiumLibrary.Net.Proxy
                             BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
                             BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
                             BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
-                            bool isWildcard = local.SequenceEqual(wildcard);
-                            if (local.SequenceEqual(peerBytes) || isWildcard)
+                            bool matched = local.SequenceEqual(peerBytes) || local.SequenceEqual(wildcard);
+                            if (matchIpv4Mapped)
+                                matched = matched || local.SequenceEqual(v4MappedWildcard) || local.SequenceEqual(v4MappedPeer);
+
+                            if (matched)
                             {
-                                sawAny = true;
                                 if (unchecked((int)entry.owningPid) == processId)
                                     sawSelf = true;
                                 else

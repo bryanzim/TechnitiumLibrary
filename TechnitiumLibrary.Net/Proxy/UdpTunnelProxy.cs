@@ -274,6 +274,7 @@ namespace TechnitiumLibrary.Net.Proxy
         // Negatively cached peer after an ownership refusal so a local flooder cannot force a UDP-table scan per datagram.
         IPEndPoint? _deniedTunnelPeer;
         long _deniedTunnelPeerUntilTick;
+        long _ownershipUnknownSinceTick;
 
         // Pin the first local tunnel peer so another process cannot hijack the return path.
         // Only loopback peers are eligible; when ownership is known false (Windows UDP PID lookup), refuse the pin.
@@ -293,13 +294,36 @@ namespace TechnitiumLibrary.Net.Proxy
                 if ((denied is not null) && IsExpectedRemote(denied, ipPeer) && (Volatile.Read(ref _deniedTunnelPeerUntilTick) > Environment.TickCount64))
                     return false;
 
-                if (TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer) == false)
+                bool? owned = TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer);
+                if (owned == false)
                 {
                     _deniedTunnelPeer = new IPEndPoint(ipPeer.Address, ipPeer.Port);
                     Volatile.Write(ref _deniedTunnelPeerUntilTick, Environment.TickCount64 + 500);
+                    _ownershipUnknownSinceTick = 0;
                     return false;
                 }
 
+                if (owned == true)
+                {
+                    _ownershipUnknownSinceTick = 0;
+                    _tunnelRemoteEP = remoteEndPoint;
+                    return true;
+                }
+
+                // owned == null: row missing or lookup unavailable.
+                // On Windows, do not pin yet (closes the close-before-scan and dual-stack miss races); after 1s of unknowns fail open
+                // so a broken UDP table cannot wedge the tunnel. Off Windows, ownership is always unknown — pin as before.
+                if (OperatingSystem.IsWindows())
+                {
+                    long now = Environment.TickCount64;
+                    if (_ownershipUnknownSinceTick == 0)
+                        _ownershipUnknownSinceTick = now;
+
+                    if ((now - _ownershipUnknownSinceTick) < 1000)
+                        return false;
+                }
+
+                _ownershipUnknownSinceTick = 0;
                 _tunnelRemoteEP = remoteEndPoint;
                 return true;
             }
