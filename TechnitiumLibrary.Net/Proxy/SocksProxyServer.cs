@@ -648,6 +648,27 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new ObjectDisposedException(nameof(ProxyServerSession));
             }
 
+            private void AssignBindHandler(IProxyServerBindHandler handler)
+            {
+                lock (_disposeLock)
+                {
+                    if (!_disposed)
+                    {
+                        _bindHandler = handler;
+                        return;
+                    }
+                }
+
+                handler?.Dispose();
+                throw new ObjectDisposedException(nameof(ProxyServerSession));
+            }
+
+            private void AssignUdpRelaySocket(Socket socket)
+            {
+                if (!HttpProxyServer.TryAssignSocket(_disposeLock, ref _disposed, ref _udpRelaySocket, socket))
+                    throw new ObjectDisposedException(nameof(ProxyServerSession));
+            }
+
             private async Task CopyToAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst)
             {
                 await CopyUdpAsync(src, dst, null, null);
@@ -889,7 +910,8 @@ namespace TechnitiumLibrary.Net.Proxy
                             {
                                 IPAddress preferBind = (_localSocket.LocalEndPoint as IPEndPoint)?.Address;
                                 // managers that cannot honour the preference (interface-bound, chained, ...) ignore it
-                                _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily, preferBind);
+                                IProxyServerBindHandler bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily, preferBind);
+                                AssignBindHandler(bindHandler);
 
                                 _bindHandler.SetExpectedRemoteEndPoint(request.DestinationEndPoint);
 
@@ -906,11 +928,21 @@ namespace TechnitiumLibrary.Net.Proxy
                                     case AddressFamily.InterNetworkV6:
                                         IPEndPoint localEP = new IPEndPoint((_localSocket.LocalEndPoint as IPEndPoint)!.Address, 0);
 
-                                        _udpRelaySocket = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                                        _udpRelaySocket.Bind(localEP);
+                                        Socket udpRelay = new Socket(localEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                                        try
+                                        {
+                                            udpRelay.Bind(localEP);
+                                        }
+                                        catch
+                                        {
+                                            udpRelay.Dispose();
+                                            throw;
+                                        }
+
+                                        AssignUdpRelaySocket(udpRelay);
 
                                         reply = SocksProxyReplyCode.Succeeded;
-                                        bindEP = ReachableUdpAssociateEndPoint(_localSocket.LocalEndPoint, _udpRelaySocket.LocalEndPoint);
+                                        bindEP = ReachableUdpAssociateEndPoint(_localSocket.LocalEndPoint, _udpRelaySocket!.LocalEndPoint);
                                         break;
 
                                     default:
@@ -1000,6 +1032,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                 using (IProxyServerUdpAssociateHandler udpRemoteHandler = await _connectionManager.GetUdpAssociateHandlerAsync(localEP))
                                 {
+                                    IPEndPoint clientRemote = (_localSocket.RemoteEndPoint as IPEndPoint)!;
                                     int destinationPort = request.DestinationEndPoint switch
                                     {
                                         IPEndPoint ipEndPoint => ipEndPoint.Port,
@@ -1007,7 +1040,11 @@ namespace TechnitiumLibrary.Net.Proxy
                                         _ => 0
                                     };
 
-                                    using (IProxyServerUdpAssociateHandler udpLocalHandler = new SocksProxyUdpAssociateHandler(_localSocket, _udpRelaySocket, new IPEndPoint((_localSocket.RemoteEndPoint as IPEndPoint).Address, destinationPort)))
+                                    // RFC 1928 §7: DST.PORT=0 means the client will send from an ephemeral port; pin that port from the TCP peer.
+                                    if (destinationPort == 0)
+                                        destinationPort = clientRemote.Port;
+
+                                    using (IProxyServerUdpAssociateHandler udpLocalHandler = new SocksProxyUdpAssociateHandler(_localSocket, _udpRelaySocket, new IPEndPoint(clientRemote.Address, destinationPort)))
                                     {
                                         var allowedRemotes = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
