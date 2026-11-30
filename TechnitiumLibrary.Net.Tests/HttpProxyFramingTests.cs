@@ -104,7 +104,9 @@ namespace TechnitiumLibrary.Net.Tests
                     string body = forwarded.Substring(split + 4);
 
                     Assert.Equal(expectedBody, body);
-                    Assert.DoesNotContain("Connection:", headers);
+                    //the client's Connection header is dropped and replaced by the proxy's own Connection: close
+                    Assert.Equal(1, CountOf(headers, "Connection:"));
+                    Assert.Contains("Connection: close", headers);
                     Assert.Equal(chunked ? 0 : 1, CountOf(headers, "Content-Length:"));
 
                     if (chunked)

@@ -603,6 +603,16 @@ namespace TechnitiumLibrary.Net.Proxy
                 headers[HttpRequestHeader.ContentLength] = framing.ContentLength.ToString(CultureInfo.InvariantCulture);
         }
 
+        // The origin response is relayed as raw bytes, never parsed, so the proxy cannot tell where one response ends and the next begins. Asking the origin to
+        // close after each response makes the end of the response unambiguous and stops leftover or injected bytes from being attributed to a later request.
+        internal static void ForceConnectionClose(WebHeaderCollection headers)
+        {
+            if (headers == null)
+                return;
+
+            headers[HttpRequestHeader.Connection] = "close";
+        }
+
         internal static void SanitizeForwardHeaders(WebHeaderCollection headers)
         {
             string connection = headers[HttpRequestHeader.Connection];
@@ -1114,6 +1124,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             ForwardBodyFraming framing = CaptureForwardFraming(httpRequest.Headers);
                             SanitizeForwardHeaders(httpRequest.Headers);
                             RestoreForwardFraming(httpRequest.Headers, framing);
+                            ForceConnectionClose(httpRequest.Headers);
                             SetHostFromRequestUri(httpRequest.Headers, requestUri);
 
                             await remoteStream!.WriteAsync(Encoding.ASCII.GetBytes(FormatOriginRequestLine(httpRequest.HttpMethod, requestPathAndQuery, httpRequest.Protocol)));
