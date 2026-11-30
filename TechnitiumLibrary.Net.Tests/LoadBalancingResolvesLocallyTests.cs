@@ -67,5 +67,99 @@ namespace TechnitiumLibrary.Net.Tests
             lock (remote.Connects)
                 Assert.Contains(remote.Connects, ep => ReferenceEquals(ep, destination));
         }
+
+        private static LoadBalancingProxyServerConnectionManager CreateMixed(FakeManager first, FakeManager second, params string[] resolved)
+        {
+            // redundancyOnly makes the IPv4 child (first) the deterministic pick
+            LoadBalancingProxyServerConnectionManager lb = new LoadBalancingProxyServerConnectionManager(
+                new IProxyServerConnectionManager[] { first },
+                new IProxyServerConnectionManager[] { second },
+                new EndPoint[] { new IPEndPoint(IPAddress.Loopback, 1) },
+                redundancyOnly: true);
+
+            IPAddress[] addresses = System.Array.ConvertAll(resolved, IPAddress.Parse);
+            lb.ResolveHostAsync = (host, ct) => Task.FromResult(addresses);
+
+            return lb;
+        }
+
+        [Theory]
+        [InlineData("127.0.0.1")]
+        [InlineData("10.1.2.3")]
+        [InlineData("169.254.169.254")]
+        [InlineData("192.168.0.1")]
+        public async Task LocalChildInMixedSetRefusesDomainResolvingToLocalAddress(string address)
+        {
+            FakeManager local = new FakeManager(true);
+            FakeManager remote = new FakeManager(false);
+            using var lb = CreateMixed(local, remote, address);
+
+            await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new DomainEndPoint("rebind.example.com", 443)));
+
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+            lock (remote.Connects)
+                Assert.Empty(remote.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesWhenAnyAnswerIsLocal()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34", "127.0.0.1");
+
+            await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new DomainEndPoint("mixed.example.com", 443)));
+
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesLocalHostNamesWithoutResolving()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            bool resolved = false;
+            lb.ResolveHostAsync = (host, ct) => { resolved = true; return Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }); };
+
+            await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new DomainEndPoint("localhost", 443)));
+
+            Assert.False(resolved);
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetConnectsToValidatedPublicAddress()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+
+            using Socket socket = await lb.ConnectAsync(new DomainEndPoint("public.example.com", 443));
+
+            lock (local.Connects)
+            {
+                IPEndPoint ep = Assert.IsType<IPEndPoint>(Assert.Single(local.Connects));
+                Assert.Equal(IPAddress.Parse("93.184.216.34"), ep.Address);
+                Assert.Equal(443, ep.Port);
+            }
+        }
+
+        [Fact]
+        public async Task RemoteChildInMixedSetStillReceivesUnresolvedDomain()
+        {
+            FakeManager remote = new FakeManager(false);
+            using var lb = CreateMixed(remote, new FakeManager(true), "127.0.0.1");
+            bool resolved = false;
+            lb.ResolveHostAsync = (host, ct) => { resolved = true; return Task.FromResult(new[] { IPAddress.Loopback }); };
+
+            DomainEndPoint destination = new DomainEndPoint("hidden.invalid", 443);
+
+            using Socket socket = await lb.ConnectAsync(destination);
+
+            Assert.False(resolved);
+            lock (remote.Connects)
+                Assert.Contains(remote.Connects, ep => ReferenceEquals(ep, destination));
+        }
     }
 }

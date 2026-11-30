@@ -261,7 +261,7 @@ namespace TechnitiumLibrary.Net.Proxy
             return workingConnectionManagers[GetRandomNumber() % workingConnectionManagers.Count];
         }
 
-        private IProxyServerConnectionManager GetConnectionManagerAnyFamily()
+        private IProxyServerConnectionManager GetConnectionManagerAnyFamily(out AddressFamily family)
         {
             IReadOnlyList<IProxyServerConnectionManager> ipv4 = _workingIpv4ConnectionManagers;
             IReadOnlyList<IProxyServerConnectionManager> ipv6 = _workingIpv6ConnectionManagers;
@@ -272,12 +272,65 @@ namespace TechnitiumLibrary.Net.Proxy
 
             int index = (total == 1) || _redundancyOnly ? 0 : GetRandomNumber() % total;
 
-            return index < ipv4.Count ? ipv4[index] : ipv6[index - ipv4.Count];
+            if (index < ipv4.Count)
+            {
+                family = AddressFamily.InterNetwork;
+                return ipv4[index];
+            }
+
+            family = AddressFamily.InterNetworkV6;
+            return ipv6[index - ipv4.Count];
+        }
+
+        // A locally resolving child picked for a hostname inside a mixed set never went through the caller's local/private checks
+        // (the caller skips them because some other child resolves remotely), so resolve here and refuse local, private and metadata results.
+        private async Task<Socket> ConnectResolvedFilteredAsync(IProxyServerConnectionManager connectionManager, AddressFamily family, DomainEndPoint domain, CancellationToken cancellationToken)
+        {
+            if (HttpProxyServer.IsLocalDestination(domain))
+                throw new SocketException((int)SocketError.AccessDenied);
+
+            IPAddress[] addresses = await ResolveHostAsync(domain.Address, cancellationToken);
+
+            List<IPAddress> candidates = new List<IPAddress>();
+
+            foreach (IPAddress address in addresses)
+            {
+                IPAddress candidate = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
+                // any local answer taints the name; do not fall back to the other answers (mixed answers / DNS rebinding)
+                if (NetUtilities.IsPrivateIP(candidate))
+                    throw new SocketException((int)SocketError.AccessDenied);
+
+                if (candidate.AddressFamily == family)
+                    candidates.Add(candidate);
+            }
+
+            if (candidates.Count == 0)
+                throw new SocketException((int)SocketError.HostNotFound);
+
+            SocketException? lastException = null;
+
+            foreach (IPAddress candidate in candidates)
+            {
+                try
+                {
+                    return await connectionManager.ConnectAsync(new IPEndPoint(candidate, domain.Port), cancellationToken);
+                }
+                catch (SocketException ex)
+                {
+                    lastException = ex;
+                }
+            }
+
+            throw lastException!;
         }
 
         #endregion
 
         #region public
+
+        // Hostname resolver used before a locally resolving child connects in a mixed set; replaceable for tests.
+        internal Func<string, CancellationToken, Task<IPAddress[]>> ResolveHostAsync { get; set; } = static (host, cancellationToken) => System.Net.Dns.GetHostAddressesAsync(host, cancellationToken);
 
         // Local resolution is safe only when every child resolves locally; otherwise any child may be picked
         // and a hostname resolved here would leak to local DNS / break .onion style routing.
@@ -305,8 +358,14 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             if ((remoteEP.AddressFamily == AddressFamily.Unspecified) && !ResolvesDestinationsLocally)
             {
-                // Pass the unresolved name to the selected manager so it (e.g. a SOCKS/Tor proxy) resolves it remotely.
-                return await GetConnectionManagerAnyFamily().ConnectAsync(remoteEP, cancellationToken);
+                IProxyServerConnectionManager selected = GetConnectionManagerAnyFamily(out AddressFamily selectedFamily);
+
+                // Pass the unresolved name to a remotely resolving manager (e.g. a SOCKS/Tor proxy) so it resolves it remotely.
+                if (!selected.ResolvesDestinationsLocally || (remoteEP is not DomainEndPoint domain))
+                    return await selected.ConnectAsync(remoteEP, cancellationToken);
+
+                // A locally resolving manager would resolve and connect unfiltered, so validate the resolved addresses first.
+                return await ConnectResolvedFilteredAsync(selected, selectedFamily, domain, cancellationToken);
             }
 
             if (remoteEP.AddressFamily == AddressFamily.Unspecified)
