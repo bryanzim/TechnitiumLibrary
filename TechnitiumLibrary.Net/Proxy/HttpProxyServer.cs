@@ -425,7 +425,11 @@ namespace TechnitiumLibrary.Net.Proxy
             return allowed.ToArray();
         }
 
+        internal const int MaxConnectDestinationCandidates = 3;
+        internal const int ConnectDestinationDeadlineMilliseconds = 30000;
+
         // Resolves locally when needed and tries each non-self address so a single dead A/AAAA does not fail the request.
+        // Attempts are capped and share one deadline so a name with many black-holed answers cannot hold a session for N×timeout.
         internal static async Task<(Socket Socket, EndPoint ConnectedEndPoint)> ConnectDestinationNotSelfAsync(EndPoint destination, IPEndPoint proxyLocalEP, IProxyServerConnectionManager connectionManager, string? username = null, bool blockLocalDestinations = false, CancellationToken cancellationToken = default)
         {
             if (connectionManager is null)
@@ -443,18 +447,33 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 IPEndPoint[] allowed = await ResolveAllDestinationsNotSelfAsync(domain, proxyLocalEP, cancellationToken).ConfigureAwait(false);
                 Exception? lastException = null;
+                int attempts = Math.Min(allowed.Length, MaxConnectDestinationCandidates);
 
-                for (int i = 0; i < allowed.Length; i++)
+                using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                deadline.CancelAfter(ConnectDestinationDeadlineMilliseconds);
+
+                for (int i = 0; i < attempts; i++)
                 {
                     try
                     {
-                        Socket socket = await ConnectViaManagerAsync(connectionManager, allowed[i], username, cancellationToken).ConfigureAwait(false);
+                        Socket socket = await ConnectViaManagerAsync(connectionManager, allowed[i], username, deadline.Token).ConfigureAwait(false);
                         return (socket, allowed[i]);
                     }
-                    catch (Exception ex) when ((ex is SocketException) || (ex is IOException) || (ex is TimeoutException) || (ex is ObjectDisposedException))
+                    catch (ObjectDisposedException)
+                    {
+                        throw;
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+                    {
+                        throw new SocketException((int)SocketError.TimedOut);
+                    }
+                    catch (Exception ex) when ((ex is SocketException) || (ex is IOException) || (ex is TimeoutException))
                     {
                         lastException = ex;
                     }
+
+                    if (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                        throw new SocketException((int)SocketError.TimedOut);
                 }
 
                 if (lastException is not null)
