@@ -18,6 +18,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace TechnitiumLibrary.Net.Proxy
 {
@@ -29,6 +31,12 @@ namespace TechnitiumLibrary.Net.Proxy
         bool Authenticate(string username, string password, IPAddress? clientAddress)
         {
             return Authenticate(username, password);
+        }
+
+        // Async form so throttling can await without Thread.Sleep on the proxy session's thread-pool thread.
+        Task<bool> AuthenticateAsync(string username, string password, IPAddress? clientAddress, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(Authenticate(username, password, clientAddress));
         }
     }
 }

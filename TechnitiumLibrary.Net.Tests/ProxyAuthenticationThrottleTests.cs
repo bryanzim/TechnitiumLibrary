@@ -1,6 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Net;
+using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Proxy;
 using Xunit;
 
@@ -9,44 +9,60 @@ namespace TechnitiumLibrary.Net.Tests
     public sealed class ProxyAuthenticationThrottleTests
     {
         [Fact]
-        public void SuccessfulAuthenticationClearsFailureState()
+        public async Task SuccessfulAuthenticationHalvesFailureScore()
         {
             CountingAuth inner = new CountingAuth(succeedAfterFailures: 1);
-            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.Zero, maxDelay: TimeSpan.Zero);
+            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.FromMilliseconds(1), maxDelay: TimeSpan.FromMilliseconds(1));
             IPAddress client = IPAddress.Parse("203.0.113.9");
 
-            Assert.False(throttle.Authenticate("u", "bad", client));
-            Assert.True(throttle.Authenticate("u", "good", client));
+            Assert.False(await throttle.AuthenticateAsync("u", "bad", client));
+            Assert.True(await throttle.AuthenticateAsync("u", "good", client));
             Assert.Equal(2, inner.Calls);
         }
 
         [Fact]
-        public void RepeatedFailuresDelaySubsequentAttempts()
+        public async Task RepeatedFailuresRejectWithoutSleepingWhileBlocked()
         {
             AlwaysFailAuth inner = new AlwaysFailAuth();
-            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.FromMilliseconds(50), maxDelay: TimeSpan.FromMilliseconds(50));
+            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.FromSeconds(5), maxDelay: TimeSpan.FromSeconds(5));
             IPAddress client = IPAddress.Parse("198.51.100.7");
 
-            Assert.False(throttle.Authenticate("u", "bad", client));
+            Assert.False(await throttle.AuthenticateAsync("u", "bad", client));
+            Assert.Equal(1, inner.Calls);
 
-            Stopwatch watch = Stopwatch.StartNew();
-            Assert.False(throttle.Authenticate("u", "bad", client));
-            watch.Stop();
-
-            Assert.True(watch.ElapsedMilliseconds >= 40, "elapsed " + watch.ElapsedMilliseconds);
+            // Second attempt is inside the penalty window and must fail closed without calling the inner manager.
+            Assert.False(await throttle.AuthenticateAsync("u", "bad", client));
+            Assert.Equal(1, inner.Calls);
         }
 
         [Fact]
-        public void DefaultAuthenticateStillWorksWithoutClientAddress()
+        public void Ipv6ClientsAreGroupedBySlash64()
+        {
+            IPAddress a = IPAddress.Parse("2001:db8:1:2::1");
+            IPAddress b = IPAddress.Parse("2001:db8:1:2::99");
+            IPAddress c = IPAddress.Parse("2001:db8:1:3::1");
+
+            Assert.Equal(ProxyAuthenticationThrottle.ClientKey(a), ProxyAuthenticationThrottle.ClientKey(b));
+            Assert.NotEqual(ProxyAuthenticationThrottle.ClientKey(a), ProxyAuthenticationThrottle.ClientKey(c));
+        }
+
+        [Fact]
+        public async Task DefaultAuthenticateStillWorksWithoutClientAddress()
         {
             IProxyServerAuthenticationManager auth = new AlwaysOkAuth();
             Assert.True(auth.Authenticate("a", "b"));
-            Assert.True(auth.Authenticate("a", "b", null));
+            Assert.True(await auth.AuthenticateAsync("a", "b", null));
         }
 
         sealed class AlwaysFailAuth : IProxyServerAuthenticationManager
         {
-            public bool Authenticate(string username, string password) => false;
+            public int Calls { get; private set; }
+
+            public bool Authenticate(string username, string password)
+            {
+                Calls++;
+                return false;
+            }
         }
 
         sealed class AlwaysOkAuth : IProxyServerAuthenticationManager

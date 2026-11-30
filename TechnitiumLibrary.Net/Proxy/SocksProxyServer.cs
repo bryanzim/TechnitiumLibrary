@@ -80,7 +80,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             _localEP = (IPEndPoint)_listener.LocalEndPoint!;
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
-            _authenticationManager = authenticationManager;
+            _authenticationManager = HttpProxyServer.WrapAuthenticationManager(authenticationManager);
             _maxSessions = maxSessions;
             _allowLocalDestinations = allowLocalDestinations;
 
@@ -230,6 +230,11 @@ namespace TechnitiumLibrary.Net.Proxy
             if (key is null)
                 return false;
 
+            // Negative entries (DNS failure / all-local answers) are stored as "!domain:port" so later datagrams skip the lookup and stay blocked.
+            string negativeKey = "!" + key;
+            if (allowedRemotes.ContainsKey(negativeKey))
+                return false;
+
             if (allowedRemotes.ContainsKey(key))
                 return true;
 
@@ -248,7 +253,8 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
                 catch
                 {
-                    return !blockLocalDestinations;
+                    TryRememberUdpDestination(allowedRemotes, negativeKey);
+                    return false;
                 }
 
                 int remembered = 0;
@@ -262,16 +268,34 @@ namespace TechnitiumLibrary.Net.Proxy
                         remembered++;
                 }
 
-                //the domain key itself is recorded so later datagrams skip the lookup; forward only if something was actually recorded
-                bool domainRemembered = TryRememberUdpDestination(allowedRemotes, destination);
-
-                if (blockLocalDestinations && (remembered == 0))
+                if (remembered == 0)
+                {
+                    // Do not record the bare domain key when nothing was allow-listed; that would make later datagrams skip the filter.
+                    TryRememberUdpDestination(allowedRemotes, negativeKey);
                     return false;
+                }
 
-                return domainRemembered || (remembered > 0);
+                // Domain key recorded so later datagrams skip the lookup; IPs are already in the allow-list for reply matching.
+                TryRememberUdpDestination(allowedRemotes, destination);
+                return true;
             }
 
             return TryRememberUdpDestination(allowedRemotes, destination);
+        }
+
+        static bool TryRememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, string key)
+        {
+            if ((allowedRemotes is null) || (key is null))
+                return false;
+
+            if (allowedRemotes.ContainsKey(key))
+                return true;
+
+            if (allowedRemotes.Count >= MaxUdpAllowedRemotes)
+                return false;
+
+            allowedRemotes[key] = 0;
+            return true;
         }
 
         internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
@@ -748,7 +772,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                     }
 
                                     IPAddress? clientAddress = (_localSocket.RemoteEndPoint as IPEndPoint)?.Address;
-                                    if (!_authenticationManager!.Authenticate(authenticationRequest.Username, authenticationRequest.Password, clientAddress))
+                                    if (!await _authenticationManager!.AuthenticateAsync(authenticationRequest.Username, authenticationRequest.Password, clientAddress))
                                     {
                                         await new SocksProxyAuthenticationReply(SocksProxyAuthenticationStatus.Failure).WriteToAsync(localStream);
                                         await localStream.FlushAsync();

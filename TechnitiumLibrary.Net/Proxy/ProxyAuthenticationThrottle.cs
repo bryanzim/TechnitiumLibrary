@@ -21,17 +21,19 @@ using System;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace TechnitiumLibrary.Net.Proxy
 {
     /// <summary>
-    /// Wraps an <see cref="IProxyServerAuthenticationManager"/> and slows repeated failures from the same client address
-    /// so online password guessing against an exposed proxy is rate-limited.
+    /// Wraps an <see cref="IProxyServerAuthenticationManager"/> and rate-limits failed guesses per client source.
+    /// Uses a penalty window (no <see cref="Thread.Sleep"/>) so async proxy sessions are not pinned on the thread pool,
+    /// serializes attempts per source, and groups IPv6 clients by /64 like <see cref="ProxySessionSourceLimiter"/>.
     /// </summary>
     public sealed class ProxyAuthenticationThrottle : IProxyServerAuthenticationManager
     {
         readonly IProxyServerAuthenticationManager _inner;
-        readonly ConcurrentDictionary<string, FailureState> _failures = new ConcurrentDictionary<string, FailureState>(StringComparer.Ordinal);
+        readonly ConcurrentDictionary<string, SourceState> _states = new ConcurrentDictionary<string, SourceState>(StringComparer.Ordinal);
         readonly int _maxTrackedClients;
         readonly TimeSpan _minDelay;
         readonly TimeSpan _maxDelay;
@@ -57,32 +59,52 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public bool Authenticate(string username, string password, IPAddress? clientAddress)
         {
-            string key = ClientKey(clientAddress);
+            return AuthenticateAsync(username, password, clientAddress, CancellationToken.None).GetAwaiter().GetResult();
+        }
 
-            if ((key is not null) && _failures.TryGetValue(key, out FailureState? prior))
-            {
-                TimeSpan delay = DelayFor(prior.Failures);
-                if (delay > TimeSpan.Zero)
-                    Thread.Sleep(delay);
-            }
-
-            bool ok = _inner.Authenticate(username, password, clientAddress);
-
+        public async Task<bool> AuthenticateAsync(string username, string password, IPAddress? clientAddress, CancellationToken cancellationToken = default)
+        {
+            string? key = ClientKey(clientAddress);
             if (key is null)
-                return ok;
+                return await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
 
-            if (ok)
-            {
-                _failures.TryRemove(key, out _);
-                return true;
-            }
-
-            _failures.AddOrUpdate(key,
-                _ => new FailureState(1),
-                (_, existing) => new FailureState(existing.Failures + 1));
-
+            SourceState state = _states.GetOrAdd(key, _ => new SourceState());
             TrimIfNeeded();
-            return false;
+
+            await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                long now = Environment.TickCount64;
+                long blockedUntil = Volatile.Read(ref state.BlockedUntilTick);
+                if (blockedUntil > now)
+                {
+                    // Stay in the penalty window without sleeping a pool thread: reject until the window ends.
+                    // Callers that prefer to wait can retry after BlockedUntil.
+                    return false;
+                }
+
+                bool ok = await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
+
+                if (ok)
+                {
+                    // Successful auth ends the block but keeps a reduced failure score so a stolen session
+                    // cannot fully reset a hot source by alternating one good password with guesses.
+                    int failures = Volatile.Read(ref state.Failures);
+                    if (failures > 0)
+                        Volatile.Write(ref state.Failures, failures / 2);
+                    Volatile.Write(ref state.BlockedUntilTick, 0);
+                    return true;
+                }
+
+                int nextFailures = Interlocked.Increment(ref state.Failures);
+                long delayMs = (long)DelayFor(nextFailures).TotalMilliseconds;
+                Volatile.Write(ref state.BlockedUntilTick, Environment.TickCount64 + delayMs);
+                return false;
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
         }
 
         TimeSpan DelayFor(int failures)
@@ -90,7 +112,6 @@ namespace TechnitiumLibrary.Net.Proxy
             if (failures < 1)
                 return TimeSpan.Zero;
 
-            // 200ms, 400ms, 800ms, ... capped at max
             double ms = _minDelay.TotalMilliseconds * Math.Pow(2, Math.Min(failures - 1, 8));
             if (ms > _maxDelay.TotalMilliseconds)
                 ms = _maxDelay.TotalMilliseconds;
@@ -100,39 +121,33 @@ namespace TechnitiumLibrary.Net.Proxy
 
         void TrimIfNeeded()
         {
-            if (_failures.Count <= _maxTrackedClients)
+            if (_states.Count <= _maxTrackedClients)
                 return;
 
-            // Drop an arbitrary half when over capacity; exact LRU is unnecessary for a throttle map.
-            int remove = _failures.Count / 2;
-            foreach (string key in _failures.Keys)
+            int remove = _states.Count / 2;
+            foreach (string key in _states.Keys)
             {
                 if (remove-- <= 0)
                     break;
 
-                _failures.TryRemove(key, out _);
+                if (_states.TryRemove(key, out SourceState? removed))
+                    removed.Gate.Dispose();
             }
         }
 
-        static string? ClientKey(IPAddress? clientAddress)
+        internal static string? ClientKey(IPAddress? clientAddress)
         {
             if (clientAddress is null)
                 return null;
 
-            if (clientAddress.IsIPv4MappedToIPv6)
-                clientAddress = clientAddress.MapToIPv4();
-
-            return clientAddress.ToString();
+            return ProxySessionSourceLimiter.GetKey(clientAddress).ToString();
         }
 
-        sealed class FailureState
+        sealed class SourceState
         {
-            public FailureState(int failures)
-            {
-                Failures = failures;
-            }
-
-            public int Failures { get; }
+            public readonly SemaphoreSlim Gate = new SemaphoreSlim(1, 1);
+            public int Failures;
+            public long BlockedUntilTick;
         }
     }
 }

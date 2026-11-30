@@ -75,7 +75,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             _localEP = (IPEndPoint)_listener.LocalEndPoint!;
             _connectionManager = connectionManager ?? new DefaultProxyServerConnectionManager();
-            _authenticationManager = authenticationManager;
+            _authenticationManager = WrapAuthenticationManager(authenticationManager);
             _maxSessions = maxSessions;
             _allowLocalDestinations = allowLocalDestinations;
 
@@ -427,6 +427,15 @@ namespace TechnitiumLibrary.Net.Proxy
         /// A remotely resolving upstream (SOCKS/HTTP proxy, Tor) must therefore enforce its own egress policy; resolving the name locally to check it
         /// would leak the lookup and break names that only the upstream can resolve (e.g. .onion).
         /// </remarks>
+        // Always rate-limit credential guessing unless the caller already supplied a throttle.
+        internal static IProxyServerAuthenticationManager? WrapAuthenticationManager(IProxyServerAuthenticationManager? authenticationManager)
+        {
+            if ((authenticationManager is null) || (authenticationManager is ProxyAuthenticationThrottle))
+                return authenticationManager;
+
+            return new ProxyAuthenticationThrottle(authenticationManager);
+        }
+
         internal static bool ShouldBlockLocalDestinations(IProxyServerConnectionManager connectionManager, bool allowLocalDestinations)
         {
             return !allowLocalDestinations && (connectionManager is not null) && !connectionManager.ResolvesDestinationsLocally;
@@ -1197,7 +1206,7 @@ namespace TechnitiumLibrary.Net.Proxy
                             }
 
                             IPAddress? clientAddress = (_localSocket.RemoteEndPoint as IPEndPoint)?.Address;
-                            if (!_authenticationManager.Authenticate(username, password, clientAddress))
+                            if (!await _authenticationManager.AuthenticateAsync(username, password, clientAddress))
                             {
                                 await SendResponseAsync(407, "<h1>Proxy Authentication Required</h1><p>Invalid username or password.</p>");
                                 return;
