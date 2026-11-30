@@ -310,6 +310,11 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (NetUtilities.IsPrivateIP(candidate))
                     throw new SocketException((int)SocketError.AccessDenied);
 
+                // Partial self-check: the listener endpoint is unknown here, so refuse any address owned by this host's interfaces
+                // (a public name pointing at one of our own NICs would loop back into this proxy or reach local services).
+                if (IsLocalInterfaceAddress(candidate))
+                    throw new SocketException((int)SocketError.AccessDenied);
+
                 if (candidate.AddressFamily == family)
                     candidates.Add(candidate);
             }
@@ -349,6 +354,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
         // Hostname resolver used before a locally resolving child connects in a mixed set; replaceable for tests.
         internal Func<string, CancellationToken, Task<IPAddress[]>> ResolveHostAsync { get; set; } = static (host, cancellationToken) => System.Net.Dns.GetHostAddressesAsync(host, cancellationToken);
+
+        // Reports whether an address belongs to one of this host's network interfaces; replaceable for tests.
+        internal Func<IPAddress, bool> IsLocalInterfaceAddress { get; set; } = HttpProxyServer.IsLocalInterfaceAddress;
 
         // Local resolution is safe only when every child resolves locally; otherwise any child may be picked
         // and a hostname resolved here would leak to local DNS / break .onion style routing.

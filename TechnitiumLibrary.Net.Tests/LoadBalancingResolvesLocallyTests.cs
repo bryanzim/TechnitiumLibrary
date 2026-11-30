@@ -33,7 +33,41 @@ namespace TechnitiumLibrary.Net.Tests
 
             public Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family) => throw new System.NotSupportedException();
 
-            public Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP) => throw new System.NotSupportedException();
+            public readonly List<FakeUdpHandler> UdpHandlers = new List<FakeUdpHandler>();
+
+            public Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP)
+            {
+                FakeUdpHandler handler = new FakeUdpHandler();
+
+                lock (UdpHandlers)
+                    UdpHandlers.Add(handler);
+
+                return Task.FromResult<IProxyServerUdpAssociateHandler>(handler);
+            }
+        }
+
+        private sealed class FakeUdpHandler : IProxyServerUdpAssociateHandler
+        {
+            public readonly List<EndPoint> Sends = new List<EndPoint>();
+            public bool Disposed;
+
+            public Task<int> SendToAsync(System.ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
+            {
+                lock (Sends)
+                    Sends.Add(remoteEP);
+
+                return Task.FromResult(buffer.Count);
+            }
+
+            public Task<SocketReceiveFromResult> ReceiveFromAsync(System.ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                return Task.FromResult(new SocketReceiveFromResult { ReceivedBytes = 3, RemoteEndPoint = new IPEndPoint(IPAddress.Parse("93.184.216.34"), 53) });
+            }
+
+            public void Dispose()
+            {
+                Disposed = true;
+            }
         }
 
         private static LoadBalancingProxyServerConnectionManager Create(IReadOnlyList<IProxyServerConnectionManager> v4, IReadOnlyList<IProxyServerConnectionManager> v6)
@@ -143,6 +177,154 @@ namespace TechnitiumLibrary.Net.Tests
                 Assert.Equal(IPAddress.Parse("93.184.216.34"), ep.Address);
                 Assert.Equal(443, ep.Port);
             }
+        }
+
+        private static readonly byte[] Datagram = new byte[] { 1, 2, 3 };
+
+        [Theory]
+        [InlineData("127.0.0.1")]
+        [InlineData("10.1.2.3")]
+        [InlineData("169.254.169.254")]
+        [InlineData("192.168.0.1")]
+        public async Task LocalChildUdpInMixedSetRefusesDomainResolvingToLocalAddress(string address)
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), address);
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => handler.SendToAsync(Datagram, new DomainEndPoint("rebind.example.com", 53)));
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+
+            lock (local.UdpHandlers)
+                lock (local.UdpHandlers[0].Sends)
+                    Assert.Empty(local.UdpHandlers[0].Sends);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetRefusesWhenAnyAnswerIsLocal()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34", "169.254.169.254");
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            await Assert.ThrowsAsync<SocketException>(() => handler.SendToAsync(Datagram, new DomainEndPoint("mixed.example.com", 53)));
+
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Empty(local.UdpHandlers[0].Sends);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetRefusesLocalHostNamesWithoutResolving()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            bool resolved = false;
+            lb.ResolveHostAsync = (host, ct) => { resolved = true; return Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }); };
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            await Assert.ThrowsAsync<SocketException>(() => handler.SendToAsync(Datagram, new DomainEndPoint("localhost", 53)));
+
+            Assert.False(resolved);
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Empty(local.UdpHandlers[0].Sends);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetSendsToValidatedPublicAddress()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            await handler.SendToAsync(Datagram, new DomainEndPoint("public.example.com", 53));
+
+            FakeUdpHandler inner = local.UdpHandlers[0];
+            lock (inner.Sends)
+            {
+                IPEndPoint ep = Assert.IsType<IPEndPoint>(Assert.Single(inner.Sends));
+                Assert.Equal(IPAddress.Parse("93.184.216.34"), ep.Address);
+                Assert.Equal(53, ep.Port);
+            }
+
+            SocketReceiveFromResult received = await handler.ReceiveFromAsync(new byte[16]);
+            Assert.Equal(3, received.ReceivedBytes);
+
+            handler.Dispose();
+            Assert.True(inner.Disposed);
+        }
+
+        [Fact]
+        public async Task RemoteChildUdpInMixedSetStillReceivesUnresolvedDomain()
+        {
+            FakeManager remote = new FakeManager(false);
+            using var lb = CreateMixed(remote, new FakeManager(true), "127.0.0.1");
+            bool resolved = false;
+            lb.ResolveHostAsync = (host, ct) => { resolved = true; return Task.FromResult(new[] { IPAddress.Loopback }); };
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            DomainEndPoint destination = new DomainEndPoint("hidden.invalid", 53);
+            await handler.SendToAsync(Datagram, destination);
+
+            Assert.False(resolved);
+            lock (remote.UdpHandlers[0].Sends)
+                Assert.Contains(remote.UdpHandlers[0].Sends, ep => ReferenceEquals(ep, destination));
+        }
+
+        [Fact]
+        public async Task AllLocalSetDoesNotWrapUdpHandler()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = Create(new[] { local }, new[] { new FakeManager(true) });
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+
+            Assert.IsType<FakeUdpHandler>(handler);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesDomainResolvingToAnInterfaceAddressOfThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            IPAddress owned = IPAddress.Parse("93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => address.Equals(owned);
+
+            SocketException ex = await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new DomainEndPoint("self.example.com", 8080)));
+
+            Assert.Equal(SocketError.AccessDenied, ex.SocketErrorCode);
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetRefusesWhenAnyAnswerIsAnInterfaceAddressOfThisHost()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34", "198.51.100.7");
+            lb.IsLocalInterfaceAddress = address => address.Equals(IPAddress.Parse("198.51.100.7"));
+
+            await Assert.ThrowsAsync<SocketException>(() => lb.ConnectAsync(new DomainEndPoint("mixed-self.example.com", 443)));
+
+            lock (local.Connects)
+                Assert.Empty(local.Connects);
+        }
+
+        [Fact]
+        public async Task LocalChildInMixedSetStillConnectsWhenNoAnswerIsAnInterfaceAddress()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            lb.IsLocalInterfaceAddress = address => false;
+
+            using Socket socket = await lb.ConnectAsync(new DomainEndPoint("public.example.com", 443));
+
+            lock (local.Connects)
+                Assert.Single(local.Connects);
         }
 
         [Fact]
