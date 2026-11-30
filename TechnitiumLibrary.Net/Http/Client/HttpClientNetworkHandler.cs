@@ -46,11 +46,15 @@ namespace TechnitiumLibrary.Net.Http.Client
     //https://datatracker.ietf.org/doc/rfc7671/
 
     /// <remarks>
-    /// Redirects: the inner <see cref="SocketsHttpHandler"/> keeps its default <c>AllowAutoRedirect = true</c>, and every redirect target is
-    /// resolved and dialed by this handler with no destination filtering. When the request URL comes from an untrusted source, set
-    /// <c>InnerHandler.AllowAutoRedirect = false</c> and validate each Location yourself (for example against a private/local address policy),
-    /// otherwise a public server can redirect the request to an internal address. The default is left unchanged because existing callers
-    /// (downloads, update checks) depend on following redirects.
+    /// Destination filtering: by default this handler refuses to dial a private, loopback, link-local, CGNAT, multicast, reserved or cloud
+    /// metadata address (see <see cref="NetUtilities.IsPrivateIP"/>), whether the address was written in the URL or returned by DNS. The check runs
+    /// in the connect callback, so it applies to every connection including each hop of an automatic redirect. A hostname that resolves to a mix of
+    /// public and non-public addresses is dialed using only its public addresses. Set <see cref="AllowPrivateDestinations"/> to <c>true</c> only
+    /// for trusted callers that must reach internal hosts.
+    /// Redirects: the inner <see cref="SocketsHttpHandler"/> keeps its default <c>AllowAutoRedirect = true</c> because existing callers
+    /// (downloads, update checks) depend on following redirects. Redirects cannot reach non-public addresses unless
+    /// <see cref="AllowPrivateDestinations"/> is enabled; callers that enable it for untrusted URLs should set
+    /// <c>InnerHandler.AllowAutoRedirect = false</c> and validate each Location themselves.
     /// </remarks>
     public sealed class HttpClientNetworkHandler : DelegatingHandler
     {
@@ -70,6 +74,7 @@ namespace TechnitiumLibrary.Net.Http.Client
         DnsClient? _defaultDnsClient; //created on demand; dropped whenever NetworkType, Proxy, or DnsClient changes
         NetProxy? _proxy;
         bool _enableDANE;
+        bool _allowPrivateDestinations;
 
         #endregion
 
@@ -191,7 +196,11 @@ namespace TechnitiumLibrary.Net.Http.Client
             NetProxy? proxy = Proxy;
             bool enableDane = EnableDANE;
 
+            bool allowPrivateDestinations = AllowPrivateDestinations;
+
             DnsResolutionResult dnsResult = await ResolveAddressesAsync(context.DnsEndPoint.Host, context.DnsEndPoint.Port, cancellationToken);
+
+            IPAddress[] destinations = FilterDestinationAddresses(context.DnsEndPoint.Host, dnsResult.Addresses, allowPrivateDestinations);
             IDisposable disposeOnFailure = null;
 
             try
@@ -204,11 +213,11 @@ namespace TechnitiumLibrary.Net.Http.Client
                     disposeOnFailure = socket;
                     socket.NoDelay = true;
 
-                    await socket.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
+                    await socket.ConnectAsync(destinations, context.DnsEndPoint.Port, cancellationToken);
                 }
                 else
                 {
-                    socket = await proxy.ConnectAsync(dnsResult.Addresses, context.DnsEndPoint.Port, cancellationToken);
+                    socket = await proxy.ConnectAsync(destinations, context.DnsEndPoint.Port, cancellationToken);
                     disposeOnFailure = socket;
                 }
 
@@ -290,6 +299,42 @@ namespace TechnitiumLibrary.Net.Http.Client
 
                 throw;
             }
+        }
+
+        // Drops every non-public address unless the caller opted in. Throws when nothing dialable is left so a private/metadata/loopback
+        // destination (or a hostname that resolves only to such addresses) is refused before any socket is created.
+        internal static IPAddress[] FilterDestinationAddresses(string host, IPAddress[] addresses, bool allowPrivateDestinations)
+        {
+            if (allowPrivateDestinations)
+                return addresses;
+
+            List<IPAddress> allowed = new List<IPAddress>(addresses.Length);
+
+            foreach (IPAddress address in addresses)
+            {
+                if (!IsNonPublicDestination(address))
+                    allowed.Add(address);
+            }
+
+            if (allowed.Count == 0)
+                throw new HttpRequestException("HttpClientNetworkHandler refused to connect to a private, loopback, link-local or otherwise non-public address for host: " + host + ". Set AllowPrivateDestinations to allow it.");
+
+            return allowed.ToArray();
+        }
+
+        static bool IsNonPublicDestination(IPAddress address)
+        {
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (address.ScopeId != 0)
+                    return true; //scoped (link-local) address
+            }
+            else if (address.AddressFamily != AddressFamily.InterNetwork)
+            {
+                return true; //unknown family is never treated as public
+            }
+
+            return NetUtilities.IsPrivateIP(address);
         }
 
         internal readonly record struct ResolverState(HttpClientNetworkType NetworkType, bool EnableDane, IDnsClient? DnsClient);
@@ -852,6 +897,17 @@ namespace TechnitiumLibrary.Net.Http.Client
         {
             get { lock (_stateLock) { return _enableDANE; } }
             set { lock (_stateLock) { _enableDANE = value; } }
+        }
+
+        /// <summary>
+        /// When <c>false</c> (default) connections to private, loopback, link-local (including the 169.254.169.254 cloud metadata address), CGNAT,
+        /// multicast and reserved addresses are refused, for URL literals, DNS results and redirect targets alike. Set to <c>true</c> only when the
+        /// caller trusts every URL it requests and needs to reach internal hosts.
+        /// </summary>
+        public bool AllowPrivateDestinations
+        {
+            get { lock (_stateLock) { return _allowPrivateDestinations; } }
+            set { lock (_stateLock) { _allowPrivateDestinations = value; } }
         }
 
         #endregion
