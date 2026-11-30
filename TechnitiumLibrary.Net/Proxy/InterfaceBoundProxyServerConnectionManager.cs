@@ -28,6 +28,16 @@ using System.Threading.Tasks;
 
 namespace TechnitiumLibrary.Net.Proxy
 {
+    /// <summary>
+    /// Connects, binds and sends UDP only through the network interface that owns the configured bind address.
+    /// <para>
+    /// DNS leak: only the sockets created by this manager are pinned to the interface. When a destination is a host name (a
+    /// <see cref="DomainEndPoint"/> or an endpoint of unspecified address family) it is resolved before the socket is created, with the
+    /// operating system resolver, which does not use the bound interface and may query a resolver outside the intended network path. Callers that
+    /// must not leak lookups outside the interface must resolve the host name themselves over the bound interface and pass an
+    /// <see cref="IPEndPoint"/> to <see cref="ConnectAsync(EndPoint, CancellationToken)"/>; an <see cref="IPEndPoint"/> destination is never resolved.
+    /// </para>
+    /// </summary>
     public class InterfaceBoundProxyServerConnectionManager : DefaultProxyServerConnectionManager
     {
         #region variables
