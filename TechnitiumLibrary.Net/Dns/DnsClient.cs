@@ -2073,6 +2073,18 @@ namespace TechnitiumLibrary.Net.Dns
             return ipAddresses;
         }
 
+        // Additional-section addresses for an MX exchange are only used when validated or inside the zone of the MX record that names the exchange; otherwise the exchange is resolved on its own.
+        internal static bool IsMxGlueInBailiwick(DnsDatagram response, DnsResourceRecord glue, string mxExchange)
+        {
+            foreach (DnsResourceRecord answer in response.Answer)
+            {
+                if ((answer.Type == DnsResourceRecordType.MX) && (answer.RDATA is DnsMXRecordData mx) && DnsDatagram.EqualsIgnoreCaseAscii(mx.Exchange, mxExchange) && DnsCache.IsGlueInBailiwick(glue, answer.Name, null))
+                    return true;
+            }
+
+            return false;
+        }
+
         public static async Task<IReadOnlyList<string>> ResolveMXAsync(IDnsClient dnsClient, string domain, bool resolveIP = false, IPv6Mode ipv6Mode = IPv6Mode.Disabled, CancellationToken cancellationToken = default)
         {
             if (IPAddress.TryParse(domain, out _))
@@ -2108,7 +2120,7 @@ namespace TechnitiumLibrary.Net.Dns
                             continue;
                     }
 
-                    if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, mxEntry))
+                    if (DnsDatagram.EqualsIgnoreCaseAscii(record.Name, mxEntry) && IsMxGlueInBailiwick(response, record, mxEntry))
                     {
                         switch (record.Type)
                         {

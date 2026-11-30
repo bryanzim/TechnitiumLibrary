@@ -582,6 +582,40 @@ namespace TechnitiumLibrary.Net.Dns
             while (++queryCount < DnsClient.MAX_CNAME_HOPS);
         }
 
+        // Zone used to judge MX/SRV/SVCB glue when the serving zone is unknown (forwarder responses): the answer owner name without its leading service labels (e.g. _sip._tcp.example.com -> example.com).
+        internal static string GetGlueOwnerZone(string ownerName)
+        {
+            int start = 0;
+
+            while ((start < ownerName.Length) && (ownerName[start] == '_'))
+            {
+                int dot = ownerName.IndexOf('.', start);
+                if (dot < 0)
+                    return "";
+
+                start = dot + 1;
+            }
+
+            return ownerName.Substring(start);
+        }
+
+        internal static bool IsNameInZone(string name, string zone)
+        {
+            if (zone.Length == 0)
+                return true;
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(name, zone) || DnsDatagram.IsNameUnder(name, zone);
+        }
+
+        // Glue from the Additional section of an MX/SRV/SVCB answer is only kept when it is DNSSEC validated or lies inside the zone that served the answer, so a server cannot plant addresses for names it is not authoritative for.
+        internal static bool IsGlueInBailiwick(DnsResourceRecord additional, string answerOwnerName, string? zoneCut)
+        {
+            if (additional.DnssecStatus == DnssecStatus.Secure)
+                return true;
+
+            return IsNameInZone(additional.Name, zoneCut ?? GetGlueOwnerZone(answerOwnerName));
+        }
+
         private List<DnsResourceRecord> GetAdditionalRecords(IReadOnlyList<DnsResourceRecord> refRecords, NetworkAddress queryPrefix)
         {
             List<DnsResourceRecord> additionalRecords = new List<DnsResourceRecord>();
@@ -1092,7 +1126,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 continue;
                                         }
 
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(mxExchange, additional.Name))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(mxExchange, additional.Name) && IsGlueInBailiwick(additional, answer.Name, zoneCut))
                                         {
                                             switch (additional.Type)
                                             {
@@ -1127,7 +1161,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 continue;
                                         }
 
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(srvTarget, additional.Name))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(srvTarget, additional.Name) && IsGlueInBailiwick(additional, answer.Name, zoneCut))
                                         {
                                             switch (additional.Type)
                                             {
@@ -1177,7 +1211,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 continue;
                                         }
 
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(targetName, additional.Name))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(targetName, additional.Name) && IsGlueInBailiwick(additional, answer.Name, zoneCut))
                                         {
                                             switch (additional.Type)
                                             {
