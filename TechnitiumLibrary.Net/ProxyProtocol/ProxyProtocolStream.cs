@@ -234,6 +234,7 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
         private void ParseVersion1(string value)
         {
             //PROXY TCP4 192.168.0.1 192.168.0.11 56324 443
+            string[] tokens = value.Split(' ');
             _ = PopWord(ref value);
             string addressFamily = PopWord(ref value);
             string sourceAddress = PopWord(ref value);
@@ -261,6 +262,16 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
             }
 
             _socketType = SocketType.Stream;
+
+            // exactly "PROXY <family> <src> <dst> <sport> <dport>": no missing, empty or trailing tokens (UNKNOWN may carry anything and returned above)
+            if (tokens.Length != 6)
+                throw new InvalidDataException("PROXY protocol v1 header has an unexpected number of tokens.");
+
+            foreach (string token in tokens)
+            {
+                if (token.Length == 0)
+                    throw new InvalidDataException("PROXY protocol v1 header has an empty token.");
+            }
 
             if (!TryParseProxyV1Address(sourceAddress, _addressFamily, out IPAddress? parsedSource)
                 || !TryParseProxyV1Address(destinationAddress, _addressFamily, out IPAddress? parsedDestination))
@@ -293,7 +304,11 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 Span<byte> bytes = stackalloc byte[4];
                 for (int i = 0; i < 4; i++)
                 {
-                    if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, null, out bytes[i]))
+                    // digits only (no sign, whitespace, hex), invariant culture, and no leading zeros that inet_aton-style parsers read as octal
+                    if ((parts[i].Length > 1) && (parts[i][0] == '0'))
+                        return false;
+
+                    if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out bytes[i]))
                         return false;
                 }
 
