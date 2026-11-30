@@ -860,10 +860,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         case SocksProxyRequestCommand.Bind:
                             {
                                 IPAddress preferBind = (_localSocket.LocalEndPoint as IPEndPoint)?.Address;
-                                if (_connectionManager is DefaultProxyServerConnectionManager defaultManager)
-                                    _bindHandler = await defaultManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily, preferBind);
-                                else
-                                    _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily);
+                                // managers that cannot honour the preference (interface-bound, chained, ...) ignore it
+                                _bindHandler = await _connectionManager.GetBindHandlerAsync(request.DestinationEndPoint.AddressFamily, preferBind);
 
                                 _bindHandler.SetExpectedRemoteEndPoint(request.DestinationEndPoint);
 

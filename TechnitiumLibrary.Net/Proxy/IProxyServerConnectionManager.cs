@@ -35,6 +35,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
         Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family);
 
+        // preferLocalAddress is the SOCKS control-socket address; a manager that can bind locally uses it to avoid opening the BIND listener on every interface.
+        // Managers that cannot honour it (pinned to an interface, or binding on a remote proxy) ignore it, which is what this default does.
+        Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family, IPAddress? preferLocalAddress)
+        {
+            return GetBindHandlerAsync(family);
+        }
+
         Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP);
     }
 

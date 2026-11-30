@@ -433,7 +433,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family)
         {
-            return GetConnectionManager(family).GetBindHandlerAsync(family);
+            return GetBindHandlerAsync(family, preferLocalAddress: null);
+        }
+
+        // Forwards the preferred local address to the selected child so a locally binding child (Default) can honour it.
+        public Task<IProxyServerBindHandler> GetBindHandlerAsync(AddressFamily family, IPAddress? preferLocalAddress)
+        {
+            return GetConnectionManager(family).GetBindHandlerAsync(family, preferLocalAddress);
         }
 
         public async Task<IProxyServerUdpAssociateHandler> GetUdpAssociateHandlerAsync(EndPoint localEP)
