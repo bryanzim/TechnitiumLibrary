@@ -98,6 +98,16 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        #region private
+
+        // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is the same host as the IPv4 address a.b.c.d; map it back before matching so a bypass rule cannot be sidestepped, or missed, by the address form.
+        private static IPAddress NormalizeAddress(IPAddress address)
+        {
+            return address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+        }
+
+        #endregion
+
         #region public
 
         public bool IsMatching(EndPoint ep)
@@ -106,13 +116,13 @@ namespace TechnitiumLibrary.Net.Proxy
             {
                 case NetProxyBypassItemType.IpAddress:
                     if (ep is IPEndPoint ipep1)
-                        return _ipAddress!.Equals(ipep1.Address);
+                        return NormalizeAddress(_ipAddress!).Equals(NormalizeAddress(ipep1.Address));
 
                     return false;
 
                 case NetProxyBypassItemType.NetworkAddress:
                     if (ep is IPEndPoint ipep2)
-                        return _networkAddress!.Contains(ipep2.Address);
+                        return _networkAddress!.Contains(NormalizeAddress(ipep2.Address));
 
                     return false;
 
