@@ -240,6 +240,8 @@ namespace TechnitiumLibrary.Net.Tests
 
             using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
 
+            Assert.True(handler.ResolvesDomainDestinationsLocally);
+
             await handler.SendToAsync(Datagram, new DomainEndPoint("public.example.com", 53));
 
             FakeUdpHandler inner = local.UdpHandlers[0];
@@ -255,6 +257,29 @@ namespace TechnitiumLibrary.Net.Tests
 
             handler.Dispose();
             Assert.True(inner.Disposed);
+        }
+
+        [Fact]
+        public async Task LocalChildUdpInMixedSetCachesResolvedDestinations()
+        {
+            FakeManager local = new FakeManager(true);
+            using var lb = CreateMixed(local, new FakeManager(false), "93.184.216.34");
+            int resolves = 0;
+            lb.ResolveHostAsync = (host, ct) =>
+            {
+                resolves++;
+                return Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") });
+            };
+
+            using IProxyServerUdpAssociateHandler handler = await lb.GetUdpAssociateHandlerAsync(new IPEndPoint(IPAddress.Any, 0));
+            DomainEndPoint destination = new DomainEndPoint("cached.example.com", 53);
+
+            await handler.SendToAsync(Datagram, destination);
+            await handler.SendToAsync(Datagram, destination);
+
+            Assert.Equal(1, resolves);
+            lock (local.UdpHandlers[0].Sends)
+                Assert.Equal(2, local.UdpHandlers[0].Sends.Count);
         }
 
         [Fact]

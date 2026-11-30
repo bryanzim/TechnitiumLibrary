@@ -478,6 +478,8 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly LoadBalancingProxyServerConnectionManager _owner;
             readonly IProxyServerUdpAssociateHandler _inner;
             readonly AddressFamily _family;
+            readonly Dictionary<string, List<IPAddress>> _resolvedDestinations = new Dictionary<string, List<IPAddress>>(StringComparer.OrdinalIgnoreCase);
+            const int MaxCachedDestinations = 64;
 
             public FilteringUdpAssociateHandler(LoadBalancingProxyServerConnectionManager owner, IProxyServerUdpAssociateHandler inner, AddressFamily family)
             {
@@ -485,6 +487,9 @@ namespace TechnitiumLibrary.Net.Proxy
                 _inner = inner;
                 _family = family;
             }
+
+            public bool ResolvesDomainDestinationsLocally
+            { get { return true; } }
 
             public void Dispose()
             {
@@ -499,15 +504,16 @@ namespace TechnitiumLibrary.Net.Proxy
                     return await _inner.SendToAsync(buffer, remoteEP, cancellationToken);
                 }
 
-                List<IPAddress> candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+                List<IPAddress> candidates = await GetFilteredCandidatesAsync(domain, cancellationToken);
 
                 SocketException? lastException = null;
+                int attempts = Math.Min(candidates.Count, _owner.MaxConnectCandidates);
 
-                foreach (IPAddress candidate in candidates)
+                for (int i = 0; i < attempts; i++)
                 {
                     try
                     {
-                        return await _inner.SendToAsync(buffer, new IPEndPoint(candidate, domain.Port), cancellationToken);
+                        return await _inner.SendToAsync(buffer, new IPEndPoint(candidates[i], domain.Port), cancellationToken);
                     }
                     catch (SocketException ex)
                     {
@@ -516,6 +522,31 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
 
                 throw lastException!;
+            }
+
+            async Task<List<IPAddress>> GetFilteredCandidatesAsync(DomainEndPoint domain, CancellationToken cancellationToken)
+            {
+                string key = domain.Address + "#" + domain.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                lock (_resolvedDestinations)
+                {
+                    if (_resolvedDestinations.TryGetValue(key, out List<IPAddress>? cached))
+                        return cached;
+                }
+
+                List<IPAddress> candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+
+                lock (_resolvedDestinations)
+                {
+                    if (_resolvedDestinations.TryGetValue(key, out List<IPAddress>? cached))
+                        return cached;
+
+                    if (_resolvedDestinations.Count >= MaxCachedDestinations)
+                        _resolvedDestinations.Clear();
+
+                    _resolvedDestinations[key] = candidates;
+                    return candidates;
+                }
             }
 
             public Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)

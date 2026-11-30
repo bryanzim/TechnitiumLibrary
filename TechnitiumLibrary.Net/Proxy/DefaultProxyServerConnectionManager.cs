@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -344,6 +345,8 @@ namespace TechnitiumLibrary.Net.Proxy
             #region variables
 
             readonly Socket _socket;
+            readonly Dictionary<string, EndPoint> _resolvedDestinations = new Dictionary<string, EndPoint>(StringComparer.OrdinalIgnoreCase);
+            const int MaxCachedDestinations = 64;
 
             #endregion
 
@@ -389,10 +392,40 @@ namespace TechnitiumLibrary.Net.Proxy
 
             #region public
 
+            // Default manager resolves DomainEndPoint locally before SendTo.
+            public bool ResolvesDomainDestinationsLocally
+            { get { return true; } }
+
             public async Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default)
             {
-                // Socket.SendTo does not implement DomainEndPoint. Resolve it to an address this socket can send.
-                remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
+                // Socket.SendTo does not implement DomainEndPoint. Resolve it to an address this socket can send (cached per handler).
+                if (remoteEP is DomainEndPoint domain)
+                {
+                    string key = domain.Address + "#" + domain.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    EndPoint? cached;
+
+                    lock (_resolvedDestinations)
+                    {
+                        if (_resolvedDestinations.TryGetValue(key, out cached))
+                            remoteEP = cached;
+                        else
+                            cached = null;
+                    }
+
+                    if (cached is null)
+                    {
+                        remoteEP = await EndPointExtensions.ResolveUdpSendEndPointAsync(remoteEP, _socket.AddressFamily, cancellationToken);
+
+                        lock (_resolvedDestinations)
+                        {
+                            if (_resolvedDestinations.Count >= MaxCachedDestinations)
+                                _resolvedDestinations.Clear();
+
+                            _resolvedDestinations[key] = remoteEP;
+                        }
+                    }
+                }
+
                 return await _socket.SendToAsync(buffer, SocketFlags.None, remoteEP, cancellationToken);
             }
 

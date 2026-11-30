@@ -654,16 +654,19 @@ namespace TechnitiumLibrary.Net.Proxy
                         if (_blockLocalDestinations && HttpProxyServer.IsLocalDestination(result.RemoteEndPoint))
                             continue;
 
-                        if (allowedRemotes is not null)
-                        {
-                            if (recordDestinations == true)
-                            {
-                                if (!await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations))
-                                    continue;
-                            }
-                            else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint, pinnedDomainReplies))
-                                continue;
-                        }
+                                        if (allowedRemotes is not null)
+                                        {
+                                            if (recordDestinations == true)
+                                            {
+                                                // Resolve locally when the connection manager or the UDP handler (e.g. mixed-LB filter) resolves names,
+                                                // so reply allow-lists hold concrete IP:port entries instead of falling back to a port-only pin.
+                                                bool resolveDomains = _connectionManager.ResolvesDestinationsLocally || (dst.ResolvesDomainDestinationsLocally);
+                                                if (!await RememberUdpDestinationAsync(allowedRemotes, result.RemoteEndPoint, resolveDomains, blockLocalDestinations: _blockLocalDestinations))
+                                                    continue;
+                                            }
+                                            else if (!IsAllowedUdpSource(allowedRemotes, result.RemoteEndPoint, pinnedDomainReplies))
+                                                continue;
+                                        }
 
                         idleWatchdog?.Touch();
 
@@ -744,7 +747,8 @@ namespace TechnitiumLibrary.Net.Proxy
                                         return;
                                     }
 
-                                    if (!_authenticationManager!.Authenticate(authenticationRequest.Username, authenticationRequest.Password))
+                                    IPAddress? clientAddress = (_localSocket.RemoteEndPoint as IPEndPoint)?.Address;
+                                    if (!_authenticationManager!.Authenticate(authenticationRequest.Username, authenticationRequest.Password, clientAddress))
                                     {
                                         await new SocksProxyAuthenticationReply(SocksProxyAuthenticationStatus.Failure).WriteToAsync(localStream);
                                         await localStream.FlushAsync();
@@ -986,8 +990,10 @@ namespace TechnitiumLibrary.Net.Proxy
                                         // One idle timer covers both directions: the session ends when no datagram is forwarded either way for the idle period.
                                         using (IdleWatchdog idleWatchdog = new IdleWatchdog(_udpAssociateIdleTimeout))
                                         {
-                                            // Only a chained manager hides the resolved IP of a domain destination; with local resolution every resolved IP is already allow-listed.
-                                            var pinnedDomainReplies = _connectionManager.ResolvesDestinationsLocally ? null : new System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>();
+                                            // Port-only reply pinning is only needed when names stay unresolved end-to-end (chained/Tor). A mixed load balancer
+                                            // may wrap a locally resolving child; that handler reports ResolvesDomainDestinationsLocally and allow-lists IPs instead.
+                                            bool udpResolvesLocally = _connectionManager.ResolvesDestinationsLocally || udpRemoteHandler.ResolvesDomainDestinationsLocally;
+                                            var pinnedDomainReplies = udpResolvesLocally ? null : new System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>();
 
                                             _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false, idleWatchdog, pinnedDomainReplies);
                                             await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true, idleWatchdog);

@@ -65,6 +65,11 @@ namespace TechnitiumLibrary.Net.Proxy
 
     public interface IProxyServerUdpAssociateHandler : IDisposable
     {
+        // True when this handler resolves DomainEndPoint locally before sending (e.g. mixed load-balancer filter wrapper).
+        // Callers that record UDP allow-lists should resolve names too so replies are matched by IP instead of a weak port-only pin.
+        bool ResolvesDomainDestinationsLocally
+        { get { return false; } }
+
         Task<int> SendToAsync(ArraySegment<byte> buffer, EndPoint remoteEP, CancellationToken cancellationToken = default);
 
         Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default);
