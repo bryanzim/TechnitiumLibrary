@@ -38,14 +38,22 @@ namespace TechnitiumLibrary.IO
         readonly Stream _stream1;
         readonly Stream _stream2;
 
+        // A joint with an idle timeout is closed once no data moved in either direction for that long. Without one (the default) the joint lives until a stream ends or fails.
+        readonly TimeSpan? _idleTimeout;
+        CancellationTokenSource? _idleCts;
+
         #endregion
 
         #region constructor
 
-        public Joint(Stream stream1, Stream stream2)
+        public Joint(Stream stream1, Stream stream2, TimeSpan? idleTimeout = null)
         {
+            if (idleTimeout.HasValue && (idleTimeout.Value <= TimeSpan.Zero))
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+
             _stream1 = stream1;
             _stream2 = stream2;
+            _idleTimeout = idleTimeout;
         }
 
         #endregion
@@ -73,9 +81,29 @@ namespace TechnitiumLibrary.IO
 
                 if (disposing)
                 {
-                    Disposing?.Invoke(this, EventArgs.Empty);
-                    _stream1?.Dispose();
-                    _stream2?.Dispose();
+                    // A throwing Disposing handler must not leave the streams (and their sockets) open.
+                    try
+                    {
+                        Disposing?.Invoke(this, EventArgs.Empty);
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            _stream1?.Dispose();
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                _stream2?.Dispose();
+                            }
+                            finally
+                            {
+                                _idleCts?.Dispose();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -103,11 +131,42 @@ namespace TechnitiumLibrary.IO
             { }
         }
 
+        private void TouchIdle()
+        {
+            try
+            {
+                _idleCts?.CancelAfter(_idleTimeout!.Value);
+            }
+            catch (ObjectDisposedException)
+            { }
+        }
+
+        private async Task CopyWithIdleTimeoutAsync(Stream src, Stream dst, CancellationToken cancellationToken)
+        {
+            byte[] buffer = new byte[16 * 1024];
+
+            while (true)
+            {
+                int bytesRead = await src.ReadAsync(buffer.AsMemory(), cancellationToken);
+                if (bytesRead < 1)
+                    return;
+
+                TouchIdle();
+
+                await dst.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                TouchIdle();
+            }
+        }
+
         private async Task CopyToAsync(Stream src, Stream dst)
         {
             try
             {
-                await src.CopyToAsync(dst);
+                if (_idleCts is null)
+                    await src.CopyToAsync(dst);
+                else
+                    await CopyWithIdleTimeoutAsync(src, dst, _idleCts.Token);
+
                 await dst.FlushAsync();
                 ShutdownSend(dst);
             }
@@ -129,6 +188,23 @@ namespace TechnitiumLibrary.IO
 
         public void Start()
         {
+            if (_idleTimeout.HasValue && (_idleCts is null))
+            {
+                CancellationToken idleToken;
+
+                lock (_disposeLock)
+                {
+                    if (_disposed)
+                        return;
+
+                    _idleCts = new CancellationTokenSource(_idleTimeout.Value);
+                    idleToken = _idleCts.Token;
+                }
+
+                //dispose the joint itself on idle so streams that do not honor the cancellation token (blocked reads) are released too
+                idleToken.Register(static state => ((Joint)state!).Dispose(), this);
+            }
+
             _ = CopyToAsync(_stream1, _stream2);
             _ = CopyToAsync(_stream2, _stream1);
         }
