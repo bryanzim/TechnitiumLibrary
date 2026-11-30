@@ -40,10 +40,11 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly TimeSpan _maxDelay;
         readonly TimeSpan _failureDecayInterval;
 
-        // Process-wide failed-auth budget so rotating /64s cannot guess unboundedly.
+        // Per-throttle failed-auth budget so rotating /64s cannot guess unboundedly against this proxy.
+        // Instance-scoped (not process-static) so spray against one server cannot lock out every other proxy in the process.
         internal const int MaxGlobalFailuresPerSecond = 100;
-        static long _globalFailureWindowStartTick;
-        static int _globalFailuresInWindow;
+        long _globalFailureWindowStartTick;
+        int _globalFailuresInWindow;
 
         public ProxyAuthenticationThrottle(IProxyServerAuthenticationManager inner, int maxTrackedClients = 1024, TimeSpan? minDelay = null, TimeSpan? maxDelay = null, TimeSpan? failureDecayInterval = null)
         {
@@ -170,10 +171,10 @@ namespace TechnitiumLibrary.Net.Proxy
             Volatile.Write(ref state.LastDecayTick, now);
         }
 
-        static bool IsGlobalFailureBudgetExhausted()
+        bool IsGlobalFailureBudgetExhausted()
         {
             long now = Environment.TickCount64;
-            lock (typeof(ProxyAuthenticationThrottle))
+            lock (this)
             {
                 if ((now - _globalFailureWindowStartTick) >= 1000)
                 {
@@ -185,10 +186,10 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        static void RecordGlobalFailure()
+        void RecordGlobalFailure()
         {
             long now = Environment.TickCount64;
-            lock (typeof(ProxyAuthenticationThrottle))
+            lock (this)
             {
                 if ((now - _globalFailureWindowStartTick) >= 1000)
                 {
@@ -308,9 +309,9 @@ namespace TechnitiumLibrary.Net.Proxy
             return ProxySessionSourceLimiter.GetKey(clientAddress).ToString();
         }
 
-        internal static void ResetGlobalFailureBudgetForTests()
+        internal void ResetGlobalFailureBudgetForTests()
         {
-            lock (typeof(ProxyAuthenticationThrottle))
+            lock (this)
             {
                 _globalFailureWindowStartTick = 0;
                 _globalFailuresInWindow = 0;
