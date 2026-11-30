@@ -271,9 +271,9 @@ namespace TechnitiumLibrary.Net.Proxy
             return AddressFamily.InterNetwork;
         }
 
-        // Negatively cached peer after an ownership refusal so a local flooder cannot force a UDP-table scan per datagram.
-        IPEndPoint? _deniedTunnelPeer;
-        long _deniedTunnelPeerUntilTick;
+        // Negatively cached peers after an ownership refusal so a local flooder cannot force a UDP-table scan per datagram.
+        readonly Dictionary<string, long> _deniedTunnelPeers = new Dictionary<string, long>(StringComparer.Ordinal);
+        const int MaxDeniedTunnelPeers = 32;
         // Unknown-ownership fail-open window is per peer so one source cannot prime the timer for another.
         IPEndPoint? _ownershipUnknownPeer;
         long _ownershipUnknownSinceTick;
@@ -292,15 +292,17 @@ namespace TechnitiumLibrary.Net.Proxy
             EndPoint current = _tunnelRemoteEP;
             if (current is null)
             {
-                IPEndPoint? denied = _deniedTunnelPeer;
-                if ((denied is not null) && IsExpectedRemote(denied, ipPeer) && (Volatile.Read(ref _deniedTunnelPeerUntilTick) > Environment.TickCount64))
+                string denyKey = ipPeer.Address + "#" + ipPeer.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (_deniedTunnelPeers.TryGetValue(denyKey, out long deniedUntil) && (deniedUntil > Environment.TickCount64))
                     return false;
 
                 bool? owned = TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer);
                 if (owned == false)
                 {
-                    _deniedTunnelPeer = new IPEndPoint(ipPeer.Address, ipPeer.Port);
-                    Volatile.Write(ref _deniedTunnelPeerUntilTick, Environment.TickCount64 + 500);
+                    if (_deniedTunnelPeers.Count >= MaxDeniedTunnelPeers)
+                        _deniedTunnelPeers.Clear();
+
+                    _deniedTunnelPeers[denyKey] = Environment.TickCount64 + 500;
                     _ownershipUnknownPeer = null;
                     _ownershipUnknownSinceTick = 0;
                     return false;
