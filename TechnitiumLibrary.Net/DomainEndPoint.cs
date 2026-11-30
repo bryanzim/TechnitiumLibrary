@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2026  Shreyas Zare (shreyas@technitium.com)
 
@@ -51,7 +51,13 @@ namespace TechnitiumLibrary.Net
                 throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
 
             if (DnsClient.IsDomainNameUnicode(address))
+            {
                 address = DnsClient.ConvertDomainNameToAscii(address);
+
+                //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                if (IPAddress.TryParse(address, out _))
+                    throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
+            }
 
             DnsClient.IsDomainNameValid(address, true);
 
@@ -84,7 +90,24 @@ namespace TechnitiumLibrary.Net
             }
 
             if (DnsClient.IsDomainNameUnicode(parts[0]))
-                parts[0] = DnsClient.ConvertDomainNameToAscii(parts[0]);
+            {
+                try
+                {
+                    parts[0] = DnsClient.ConvertDomainNameToAscii(parts[0]);
+                }
+                catch (ArgumentException)
+                {
+                    ep = null;
+                    return false;
+                }
+
+                //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                if (IPAddress.TryParse(parts[0], out _))
+                {
+                    ep = null;
+                    return false;
+                }
+            }
 
             if (!DnsClient.IsDomainNameValid(parts[0]))
             {
@@ -176,7 +199,13 @@ namespace TechnitiumLibrary.Net
                     throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
 
                 if (DnsClient.IsDomainNameUnicode(value))
+                {
                     value = DnsClient.ConvertDomainNameToAscii(value);
+
+                    //IDN mapping folds fullwidth digits and dots into ASCII, so an IP literal can appear only after conversion
+                    if (IPAddress.TryParse(value, out _))
+                        throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
+                }
 
                 DnsClient.IsDomainNameValid(value, true);
                 _address = value;
