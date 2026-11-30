@@ -144,6 +144,8 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static AsymmetricCryptoKey CreateUsing(RSAParameters parameters)
         {
+            EnsureRsaPublicExponentBound(parameters.Exponent);
+
             RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
             rsa.PersistKeyInCsp = false;
             rsa.ImportParameters(parameters);
@@ -213,6 +215,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         // Upper bound on the RSA modulus accepted from untrusted key data; an enormous modulus makes every verify/encrypt a CPU sink.
         internal const int MaxRsaKeySizeBits = 16384;
 
+        // Public exponents beyond 8 bytes (64 bits) are never used in practice and make every VerifyHash a modular-exponentiation CPU amp.
+        // Aligned with DnssecRsaPublicKey.MaxExponentBytes.
+        internal const int MaxRsaPublicExponentBytes = 8;
+
         internal static int GetRsaXmlModulusBits(string xml)
         {
             const string open = "<Modulus>";
@@ -249,6 +255,44 @@ namespace TechnitiumLibrary.Security.Cryptography
             return ((modulus.Length - i) * 8) - System.Numerics.BitOperations.LeadingZeroCount((uint)modulus[i]) + 24;
         }
 
+        internal static byte[] GetRsaXmlExponentBytes(string xml)
+        {
+            const string open = "<Exponent>";
+            const string close = "</Exponent>";
+
+            int start = xml.IndexOf(open, StringComparison.Ordinal);
+            if (start < 0)
+                return null;
+
+            start += open.Length;
+
+            int end = xml.IndexOf(close, start, StringComparison.Ordinal);
+            if (end < 0)
+                return null;
+
+            try
+            {
+                return Convert.FromBase64String(xml.Substring(start, end - start).Trim());
+            }
+            catch (FormatException)
+            {
+                return null; //left for the XML importer to reject
+            }
+        }
+
+        internal static void EnsureRsaPublicExponentBound(byte[] exponent)
+        {
+            if (exponent is null)
+                throw new CryptoException("RSA public exponent is missing.");
+
+            int i = 0;
+            while ((i < exponent.Length) && (exponent[i] == 0))
+                i++;
+
+            if ((exponent.Length - i) > MaxRsaPublicExponentBytes)
+                throw new CryptoException("RSA public exponent must be at most " + MaxRsaPublicExponentBytes + " bytes.");
+        }
+
         internal static void ImportRsaXml(RSACryptoServiceProvider rsa, string xml)
         {
             if (xml is null)
@@ -258,10 +302,14 @@ namespace TechnitiumLibrary.Security.Cryptography
             if (GetRsaXmlModulusBits(xml) > MaxRsaKeySizeBits)
                 throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
 
+            EnsureRsaPublicExponentBound(GetRsaXmlExponentBytes(xml) ?? Array.Empty<byte>());
+
             rsa.FromXmlString(xml);
 
             if (rsa.KeySize > MaxRsaKeySizeBits)
                 throw new CryptoException("RSA key size must be at most " + MaxRsaKeySizeBits + " bits.");
+
+            EnsureRsaPublicExponentBound(rsa.ExportParameters(false).Exponent);
         }
 
         internal static void EnsurePublicKeyStrength(AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKeyXml)
