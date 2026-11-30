@@ -1,4 +1,4 @@
-﻿/*
+/*
 Technitium Library
 Copyright (C) 2019  Shreyas Zare (shreyas@technitium.com)
 
@@ -261,6 +261,11 @@ namespace TechnitiumLibrary.Security.Cryptography
         internal const int MaxCustomGroupPrimalityChecksPerSecond = 8;
         // Caps overlapping full validations so parallel peers cannot multiply the per-second CPU bound.
         internal const int MaxConcurrentCustomGroupPrimalityChecks = 2;
+        // Caps sieve-passing base-2 Miller-Rabin rounds (the ModPow in IsProbablePrimeQuick) per rolling second.
+        // Sieve rejects stay free; only candidates that reach ModPow are charged, so cheap rejects still cannot lock out legitimate groups.
+        internal const int MaxCheapCustomGroupPrimalityChecksPerSecond = 64;
+        static long _cheapPrimalityWindowStartTick;
+        static int _cheapPrimalityChecksInWindow;
         static long _primalityWindowStartTick;
         static int _primalityChecksInWindow;
         static int _primalityChecksInFlight;
@@ -349,6 +354,38 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
+        static void ChargeCheapPrimalityCheck()
+        {
+            long now = Environment.TickCount64;
+            lock (RejectedCustomModuli)
+            {
+                if ((now - _cheapPrimalityWindowStartTick) >= 1000)
+                {
+                    _cheapPrimalityWindowStartTick = now;
+                    _cheapPrimalityChecksInWindow = 0;
+                }
+
+                if (_cheapPrimalityChecksInWindow >= MaxCheapCustomGroupPrimalityChecksPerSecond)
+                    throw new CryptoException("DiffieHellman custom group validation rate limit exceeded.");
+
+                _cheapPrimalityChecksInWindow++;
+            }
+        }
+
+        // Test seam for the per-second cheap (base-2) check budget.
+        internal static bool TryChargeCheapPrimalityBudgetForTests()
+        {
+            try
+            {
+                ChargeCheapPrimalityCheck();
+                return true;
+            }
+            catch (CryptoException)
+            {
+                return false;
+            }
+        }
+
         // Test seam for the per-second full-validation budget (charged only after the cheap q/p checks in production).
         internal static bool TryChargePrimalityBudgetForTests()
         {
@@ -379,6 +416,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 _primalityWindowStartTick = 0;
                 _primalityChecksInWindow = 0;
+                _cheapPrimalityWindowStartTick = 0;
+                _cheapPrimalityChecksInWindow = 0;
             }
 
             Volatile.Write(ref _primalityChecksInFlight, 0);
@@ -429,6 +468,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             if (!PassesSmallPrimeSieve(n, out BigInteger d, out int s))
                 return false;
+
+            // The sieve is cheap; the ModPow below is not, so charge it against the per-second budget.
+            ChargeCheapPrimalityCheck();
 
             return MillerRabinRound(n, d, s, witness: 2);
         }
