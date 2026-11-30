@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -173,30 +174,56 @@ namespace TechnitiumLibrary.Net.Proxy
             }
 
             //create datagram
-            byte[] datagram = new byte[address.Length + 6 + buffer.Count];
+            int datagramLength = address.Length + 6 + buffer.Count;
+            byte[] datagram = ArrayPool<byte>.Shared.Rent(datagramLength);
 
-            datagram[2] = 0x00;
-            datagram[3] = (byte)type;
+            try
+            {
+                datagram[0] = 0x00;
+                datagram[1] = 0x00;
+                datagram[2] = 0x00;
+                datagram[3] = (byte)type;
 
-            Buffer.BlockCopy(address, 0, datagram, 4, address.Length);
+                Buffer.BlockCopy(address, 0, datagram, 4, address.Length);
 
-            byte[] portBytes = BitConverter.GetBytes(port);
-            Array.Reverse(portBytes);
-            Buffer.BlockCopy(portBytes, 0, datagram, 4 + address.Length, 2);
+                datagram[4 + address.Length] = (byte)(port >> 8);
+                datagram[4 + address.Length + 1] = (byte)port;
 
-            buffer.CopyTo(datagram, 4 + address.Length + 2);
+                buffer.CopyTo(datagram, 4 + address.Length + 2);
 
-            //send datagram
-            return await _udpSocket.SendToAsync(datagram, SocketFlags.None, relayEP, cancellationToken);
+                //send datagram
+                return await _udpSocket.SendToAsync(new ArraySegment<byte>(datagram, 0, datagramLength), SocketFlags.None, relayEP, cancellationToken);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(datagram, clearArray: true);
+            }
         }
+
+        // Largest SOCKS5 UDP request header: RSV(2) + FRAG(1) + ATYP(1) + length(1) + 255 byte domain + port(2).
+        internal const int MaxUdpHeaderLength = 262;
 
         public async Task<SocketReceiveFromResult> ReceiveFromAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken = default)
         {
-            byte[] datagram = new byte[262 + buffer.Count];
+            // A fresh array per datagram churns the large object heap for big buffers; borrow one for the call and clear it so relayed data does not linger in the pool.
+            int datagramLength = MaxUdpHeaderLength + buffer.Count;
+            byte[] datagram = ArrayPool<byte>.Shared.Rent(datagramLength);
 
+            try
+            {
+                return await ReceiveFromAsync(datagram, datagramLength, buffer, cancellationToken);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(datagram, clearArray: true);
+            }
+        }
+
+        private async Task<SocketReceiveFromResult> ReceiveFromAsync(byte[] datagram, int datagramLength, ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
             while (true)
             {
-            SocketReceiveFromResult result = await _udpSocket.ReceiveFromAsync(datagram, SocketFlags.None, SocketExtensions.GetEndPointAnyFor(_udpSocket.AddressFamily), cancellationToken);
+            SocketReceiveFromResult result = await _udpSocket.ReceiveFromAsync(new ArraySegment<byte>(datagram, 0, datagramLength), SocketFlags.None, SocketExtensions.GetEndPointAnyFor(_udpSocket.AddressFamily), cancellationToken);
 
             if (!IsFromRelay(result.RemoteEndPoint))
             {
