@@ -1082,7 +1082,7 @@ namespace TechnitiumLibrary.Net.Dns
                                                 continue;
                                         }
 
-                                        if (DnsDatagram.EqualsIgnoreCaseAscii(nsDomain, additional.Name))
+                                        if (DnsDatagram.EqualsIgnoreCaseAscii(nsDomain, additional.Name) && IsGlueInBailiwick(additional, answer.Name, zoneCut))
                                         {
                                             switch (additional.Type)
                                             {
@@ -1382,7 +1382,8 @@ namespace TechnitiumLibrary.Net.Dns
                                                     //add glue from additional section
                                                     foreach (DnsResourceRecord additional in response.Additional)
                                                     {
-                                                        if (DnsDatagram.EqualsIgnoreCaseAscii(nsDomain, additional.Name))
+                                                        //the referring server is only authoritative for its own zone, so glue for a name outside it (unless DNSSEC validated) is not trusted
+                                                        if (DnsDatagram.EqualsIgnoreCaseAscii(nsDomain, additional.Name) && IsGlueInBailiwick(additional, authority.Name, zoneCut))
                                                         {
                                                             switch (additional.Type)
                                                             {
