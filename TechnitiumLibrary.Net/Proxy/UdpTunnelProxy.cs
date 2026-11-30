@@ -157,7 +157,7 @@ namespace TechnitiumLibrary.Net.Proxy
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
                 Dispose();
             }
         }
@@ -186,7 +186,7 @@ namespace TechnitiumLibrary.Net.Proxy
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
                 Dispose();
             }
         }
@@ -222,7 +222,7 @@ namespace TechnitiumLibrary.Net.Proxy
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
                 Dispose();
             }
         }
@@ -253,7 +253,7 @@ namespace TechnitiumLibrary.Net.Proxy
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(buffer);
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
                 Dispose();
             }
         }
