@@ -196,6 +196,25 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region static
 
+        // smallest wire size of a question (root name + type + class) and of a resource record (root name + type + class + ttl + rdlength)
+        const int MIN_QUESTION_RECORD_SIZE = 5;
+        const int MIN_RESOURCE_RECORD_SIZE = 11;
+
+        static void RejectImplausibleRecordCount(Stream s, int count, int minRecordSize, string section, Action readRecord)
+        {
+            //header counts are attacker controlled; never size an array from them unless the remaining bytes could hold that many records
+            long remaining = s.Length - s.Position;
+
+            if ((remaining >= 0) && (((long)count * minRecordSize) <= remaining))
+                return;
+
+            //the records cannot all fit so parsing must fail; read them one at a time so the specific malformed/truncated record error surfaces without allocating for the declared count
+            for (int i = 0; i < count; i++)
+                readRecord();
+
+            throw new DnsClientException("DNS datagram header declares more " + section + " records than the message can contain.");
+        }
+
         public static DnsDatagram ReadFrom(Stream s)
         {
             if (s.Position > 0)
@@ -238,6 +257,8 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, QDCOUNT, MIN_QUESTION_RECORD_SIZE, "question", () => new DnsQuestionRecord(s));
+
                     DnsQuestionRecord[] question = new DnsQuestionRecord[QDCOUNT];
 
                     for (int i = 0; i < question.Length; i++)
@@ -255,6 +276,8 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, ANCOUNT, MIN_RESOURCE_RECORD_SIZE, "answer", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] answer = new DnsResourceRecord[ANCOUNT];
 
                     for (int i = 0; i < answer.Length; i++)
@@ -269,6 +292,8 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, NSCOUNT, MIN_RESOURCE_RECORD_SIZE, "authority", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] authority = new DnsResourceRecord[NSCOUNT];
 
                     for (int i = 0; i < authority.Length; i++)
@@ -283,6 +308,8 @@ namespace TechnitiumLibrary.Net.Dns
                 }
                 else
                 {
+                    RejectImplausibleRecordCount(s, ARCOUNT, MIN_RESOURCE_RECORD_SIZE, "additional", () => new DnsResourceRecord(s, allowEmptyUpdateRData));
+
                     DnsResourceRecord[] additional = new DnsResourceRecord[ARCOUNT];
 
                     for (int i = 0; i < additional.Length; i++)
