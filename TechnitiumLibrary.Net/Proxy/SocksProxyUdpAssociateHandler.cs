@@ -409,34 +409,39 @@ namespace TechnitiumLibrary.Net.Proxy
 
             Task<int>? recvTask = null;
 
-            int timeoutValue = timeout;
-            int retry = 0;
-            while (retry < retries) //retry loop
+            try
             {
-                if (expBackoffTimeout)
-                    timeoutValue = timeout * (1 << retry);
-
-                retry++;
-
-                //send request
-                await SendToAsync(request, remoteEP, cancellationToken);
-
-                //receive with timeout
-                if (recvTask is null)
-                    recvTask = ReceiveFromAsync(cancellationTokenSource.Token);
-
-                if ((await Task.WhenAny(recvTask, Task.Delay(timeoutValue, cancellationTokenSource.Token)) == recvTask) || (recvTask.Status == TaskStatus.RanToCompletion))
+                int timeoutValue = timeout;
+                int retry = 0;
+                while (retry < retries) //retry loop
                 {
-                    cancellationTokenSource.Cancel(); //to stop delay task
-                    return await recvTask;
+                    if (expBackoffTimeout)
+                        timeoutValue = timeout * (1 << retry);
+
+                    retry++;
+
+                    //send request
+                    await SendToAsync(request, remoteEP, cancellationToken);
+
+                    //receive with timeout
+                    if (recvTask is null)
+                        recvTask = ReceiveFromAsync(cancellationTokenSource.Token);
+
+                    if ((await Task.WhenAny(recvTask, Task.Delay(timeoutValue, cancellationTokenSource.Token)) == recvTask) || (recvTask.Status == TaskStatus.RanToCompletion))
+                        return await recvTask;
+
+                    //recv timed out
                 }
 
-                //recv timed out
+                throw new SocketException((int)SocketError.TimedOut);
             }
+            finally
+            {
+                cancellationTokenSource.Cancel(); //to stop delay task and recv task
 
-            cancellationTokenSource.Cancel(); //to stop recv task
-
-            throw new SocketException((int)SocketError.TimedOut);
+                //the receive may still be writing into the caller's response buffer: wait for it to finish before returning
+                await SocketExtensions.WaitForReceiveToFinishAsync(recvTask);
+            }
         }
 
         #endregion
