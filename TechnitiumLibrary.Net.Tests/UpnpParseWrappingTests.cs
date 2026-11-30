@@ -23,6 +23,41 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseExternalAddress(value));
         }
 
+        [Theory]
+        [InlineData("127.1")]
+        [InlineData("2130706433")]
+        [InlineData("0x7f.0.0.1")]
+        [InlineData("0177.0.0.1")]
+        [InlineData("010.0.0.1")]
+        [InlineData("1.2.3")]
+        [InlineData("+1.2.3.4")]
+        [InlineData("1.2.3.4 ")]
+        [InlineData("1.2.3.4.")]
+        [InlineData("[::1]")]
+        [InlineData("fe80::1%eth0")]
+        [InlineData("::1 ")]
+        [InlineData("1")]
+        public void ShorthandAndNonCanonicalAddressesAreRejected(string value)
+        {
+            Assert.False(InternetGatewayDevice.TryParseStrictIPAddress(value, out _));
+
+            if (value.Trim() == value)
+                Assert.Throws<InternetGatewayDeviceException>(() => InternetGatewayDevice.ParseIPAddress(value, "NewInternalClient"));
+        }
+
+        [Theory]
+        [InlineData("0.0.0.0")]
+        [InlineData("10.0.0.1")]
+        [InlineData("255.255.255.255")]
+        [InlineData("::1")]
+        [InlineData("2001:db8::1")]
+        [InlineData("::ffff:192.0.2.1")]
+        public void CanonicalAddressesAreAccepted(string value)
+        {
+            Assert.True(InternetGatewayDevice.TryParseStrictIPAddress(value, out IPAddress address));
+            Assert.Equal(IPAddress.Parse(value), address);
+        }
+
         [Fact]
         public void ValidAddressesStillParse()
         {

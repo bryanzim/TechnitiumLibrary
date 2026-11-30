@@ -266,10 +266,55 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         internal static IPAddress ParseIPAddress(string value, string elementName)
         {
-            if ((value is null) || !IPAddress.TryParse(value.Trim(), out IPAddress address))
+            if ((value is null) || !TryParseStrictIPAddress(value.Trim(), out IPAddress address))
                 throw new InternetGatewayDeviceException("UPnP device response has an invalid " + elementName + " value.");
 
             return address;
+        }
+
+        // IPAddress.TryParse accepts inet_aton shorthand ("127.1", "2130706433", "0x7f.1", octal "0177.0.0.1"), bracketed IPv6 and scope ids.
+        // A device-supplied address is used to pick forwarding targets, so only canonical dotted-quad IPv4 or plain IPv6 text is accepted.
+        internal static bool TryParseStrictIPAddress(string value, out IPAddress address)
+        {
+            address = null;
+
+            if (string.IsNullOrEmpty(value))
+                return false;
+
+            if (value.IndexOf(':') >= 0)
+            {
+                foreach (char c in value)
+                {
+                    bool ok = ((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f')) || ((c >= 'A') && (c <= 'F')) || (c == ':') || (c == '.');
+                    if (!ok)
+                        return false;
+                }
+
+                if (!IPAddress.TryParse(value, out IPAddress parsed) || (parsed.AddressFamily != AddressFamily.InterNetworkV6))
+                    return false;
+
+                address = parsed;
+                return true;
+            }
+
+            string[] parts = value.Split('.');
+            if (parts.Length != 4)
+                return false;
+
+            byte[] bytes = new byte[4];
+
+            for (int i = 0; i < 4; i++)
+            {
+                // digits only, and no leading zeros that inet_aton-style parsers read as octal
+                if ((parts[i].Length > 1) && (parts[i][0] == '0'))
+                    return false;
+
+                if (!byte.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out bytes[i]))
+                    return false;
+            }
+
+            address = new IPAddress(bytes);
+            return true;
         }
 
         internal static IPAddress ParseIPAddressNode(XmlNode node, string elementName)
