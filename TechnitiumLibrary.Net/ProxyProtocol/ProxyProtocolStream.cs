@@ -81,7 +81,34 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
 
         #region static
 
-        public async static Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, CancellationToken cancellationToken = default)
+        public static Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, CancellationToken cancellationToken = default)
+        {
+            return ReadHeaderAsync(baseStream, cancellationToken);
+        }
+
+        /// <summary>
+        /// Reads the PROXY header with an overall deadline so a peer that sends the header one byte at a time (or never completes it) cannot hold the connection.
+        /// </summary>
+        /// <exception cref="TimeoutException">The complete header was not received within <paramref name="headerTimeout"/>.</exception>
+        public static async Task<ProxyProtocolStream> CreateAsServerAsync(Stream baseStream, TimeSpan headerTimeout, CancellationToken cancellationToken = default)
+        {
+            if (headerTimeout <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(headerTimeout));
+
+            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(headerTimeout);
+
+            try
+            {
+                return await ReadHeaderAsync(baseStream, deadline.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+            {
+                throw new TimeoutException("Timed out reading the PROXY protocol header.");
+            }
+        }
+
+        private static async Task<ProxyProtocolStream> ReadHeaderAsync(Stream baseStream, CancellationToken cancellationToken)
         {
             ProxyProtocolStream proxy = new ProxyProtocolStream(baseStream);
 
