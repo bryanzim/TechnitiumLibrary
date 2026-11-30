@@ -12,7 +12,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void RememberedIpDestinationsAcceptOnlyThatPeer()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             SocksProxyServer.RememberUdpDestination(allowed, new IPEndPoint(IPAddress.Parse("1.1.1.5"), 53));
 
             Assert.True(SocksProxyServer.IsAllowedUdpSource(allowed, new IPEndPoint(IPAddress.Parse("1.1.1.5"), 53)));
@@ -23,7 +23,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void DomainDestinationsDoNotAcceptRepliesByPortAlone()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             SocksProxyServer.RememberUdpDestination(allowed, new DomainEndPoint("dns.example", 853));
 
             Assert.False(SocksProxyServer.IsAllowedUdpSource(allowed, new IPEndPoint(IPAddress.Parse("1.1.1.9"), 853)));
@@ -32,7 +32,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainDestinationsAcceptResolvedIpPeers()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             SocksProxyServer.RememberUdpDestination(allowed, new IPEndPoint(IPAddress.Parse("1.1.1.9"), 853));
             Assert.True(SocksProxyServer.IsAllowedUdpSource(allowed, new IPEndPoint(IPAddress.Parse("1.1.1.9"), 853)));
             await Task.CompletedTask;
@@ -41,7 +41,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainDestinationIsResolvedOnlyOnFirstSight()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             DomainEndPoint destination = new DomainEndPoint("localhost", 5300);
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, destination);
@@ -58,7 +58,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainDestinationIsNotResolvedLocallyWhenManagerResolvesRemotely()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("localhost", 5300), resolveDomains: false);
 
@@ -69,7 +69,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainDestinationRejectedByCapIsNotResolved()
         {
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < SocksProxyServer.MaxUdpAllowedRemotes; i++)
                 allowed["10.0.0.1:" + (10000 + i)] = 0;
 
@@ -83,7 +83,7 @@ namespace TechnitiumLibrary.Net.Tests
         public void UdpAllowListIsCapped()
         {
             Assert.Equal(256, SocksProxyServer.MaxUdpAllowedRemotes);
-            var allowed = new ConcurrentDictionary<string, byte>(System.StringComparer.OrdinalIgnoreCase);
+            var allowed = new ConcurrentDictionary<string, long>(System.StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < SocksProxyServer.MaxUdpAllowedRemotes + 50; i++)
                 SocksProxyServer.RememberUdpDestination(allowed, new IPEndPoint(IPAddress.Parse("1.2.3." + (i % 250 + 1)), 10000 + i));
 

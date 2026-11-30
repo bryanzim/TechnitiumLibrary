@@ -71,9 +71,9 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task GlobalFailureBudgetBlocksAcrossSources()
         {
-            ProxyAuthenticationThrottle.ResetGlobalFailureBudgetForTests();
             AlwaysFailAuth inner = new AlwaysFailAuth();
             ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.Zero, maxDelay: TimeSpan.Zero);
+            throttle.ResetGlobalFailureBudgetForTests();
 
             for (int i = 0; i < ProxyAuthenticationThrottle.MaxGlobalFailuresPerSecond; i++)
             {
@@ -84,10 +84,10 @@ namespace TechnitiumLibrary.Net.Tests
             int callsAtBudget = inner.Calls;
             Assert.Equal(ProxyAuthenticationThrottle.MaxGlobalFailuresPerSecond, callsAtBudget);
 
-            // Next source is rejected by the process-wide budget without calling the inner manager.
+            // Next source is rejected by this throttle's budget without calling the inner manager.
             Assert.False(await throttle.AuthenticateAsync("u", "bad", IPAddress.Parse("203.0.113.50")));
             Assert.Equal(callsAtBudget, inner.Calls);
-            ProxyAuthenticationThrottle.ResetGlobalFailureBudgetForTests();
+            throttle.ResetGlobalFailureBudgetForTests();
         }
 
         sealed class AlwaysFailAuth : IProxyServerAuthenticationManager

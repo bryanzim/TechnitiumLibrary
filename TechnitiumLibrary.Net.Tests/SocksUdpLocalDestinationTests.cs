@@ -20,7 +20,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task RememberUdpDestinationAsyncSkipsLocalWhenBlocked()
         {
-            ConcurrentDictionary<string, byte> allowed = new ConcurrentDictionary<string, byte>();
+            ConcurrentDictionary<string, long> allowed = new ConcurrentDictionary<string, long>();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new IPEndPoint(IPAddress.Loopback, 53), resolveDomains: false, blockLocalDestinations: true);
             Assert.Empty(allowed);

@@ -9,14 +9,14 @@ namespace TechnitiumLibrary.Net.Tests
 {
     public sealed class SocksUdpDomainReplyPinTests
     {
-        static ConcurrentDictionary<string, byte> NewAllowed() => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        static ConcurrentDictionary<string, long> NewAllowed() => new ConcurrentDictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         static IPEndPoint Ep(string ip, int port) => new IPEndPoint(IPAddress.Parse(ip), port);
 
         [Fact]
         public async Task FirstReplyIpIsPinnedForARemotelyResolvedDomainPort()
         {
-            ConcurrentDictionary<string, byte> allowed = NewAllowed();
+            ConcurrentDictionary<string, long> allowed = NewAllowed();
             ConcurrentDictionary<int, IPEndPoint> pins = new ConcurrentDictionary<int, IPEndPoint>();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("dns.example", 853), resolveDomains: false);
@@ -34,7 +34,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task ARepliesPortWithoutARecordedDomainIsNotPinned()
         {
-            ConcurrentDictionary<string, byte> allowed = NewAllowed();
+            ConcurrentDictionary<string, long> allowed = NewAllowed();
             ConcurrentDictionary<int, IPEndPoint> pins = new ConcurrentDictionary<int, IPEndPoint>();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("dns.example", 853), resolveDomains: false);
@@ -46,7 +46,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task AnIpDestinationPortDoesNotEnableDomainPinning()
         {
-            ConcurrentDictionary<string, byte> allowed = NewAllowed();
+            ConcurrentDictionary<string, long> allowed = NewAllowed();
             ConcurrentDictionary<int, IPEndPoint> pins = new ConcurrentDictionary<int, IPEndPoint>();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, Ep("1.1.1.5", 53), resolveDomains: false);
@@ -59,7 +59,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task LocallyResolvedDomainsKeepExactMatchingAndNeverPin()
         {
-            ConcurrentDictionary<string, byte> allowed = NewAllowed();
+            ConcurrentDictionary<string, long> allowed = NewAllowed();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("dns.example", 853), resolveDomains: true, resolver: (host, token) => Task.FromResult(new[] { IPAddress.Parse("1.1.1.9") }));
 
@@ -70,7 +70,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task DomainSourcesStillMatchTheirRecordedKey()
         {
-            ConcurrentDictionary<string, byte> allowed = NewAllowed();
+            ConcurrentDictionary<string, long> allowed = NewAllowed();
             ConcurrentDictionary<int, IPEndPoint> pins = new ConcurrentDictionary<int, IPEndPoint>();
 
             await SocksProxyServer.RememberUdpDestinationAsync(allowed, new DomainEndPoint("dns.example", 853), resolveDomains: false);
