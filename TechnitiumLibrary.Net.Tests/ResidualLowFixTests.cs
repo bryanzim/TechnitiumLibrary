@@ -9,7 +9,7 @@ using Xunit;
 
 namespace TechnitiumLibrary.Net.Tests
 {
-    public sealed class ZzResidualLowFixTests
+    public sealed class ResidualLowFixTests
     {
         [Fact]
         public void LegacySymmetricAlgorithmsRequireOptIn()
