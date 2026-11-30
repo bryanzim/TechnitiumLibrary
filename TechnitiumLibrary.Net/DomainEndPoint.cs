@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -59,7 +60,7 @@ namespace TechnitiumLibrary.Net
                     throw new ArgumentException("Address must be a domain name: " + address, nameof(address));
             }
 
-            DnsClient.IsDomainNameValid(address, true);
+            IsNetworkHostNameValid(address, true);
 
             _address = address;
             _port = port;
@@ -73,6 +74,25 @@ namespace TechnitiumLibrary.Net
         #endregion
 
         #region static
+
+        // A network host name is a connect target, so it is stricter than DnsClient.IsDomainNameValid, which also accepts a wildcard label ("*") and "/" for
+        // record owner names (wildcard records, classless reverse zones). Neither is a resolvable host name, and "/" or "*" in a name would be forwarded to
+        // the system resolver or a proxy as-is.
+        internal static bool IsNetworkHostNameValid(string name, bool throwException = false)
+        {
+            if (!DnsClient.IsDomainNameValid(name, throwException))
+                return false;
+
+            if ((name.IndexOf('/') >= 0) || (name.IndexOf('*') >= 0))
+            {
+                if (throwException)
+                    throw new DnsClientException("Invalid host name [" + name + "]: wildcard and path characters are not allowed.");
+
+                return false;
+            }
+
+            return true;
+        }
 
         public static bool TryParse(string value, [NotNullWhen(true)] out DomainEndPoint? ep)
         {
@@ -109,7 +129,7 @@ namespace TechnitiumLibrary.Net
                 }
             }
 
-            if (!DnsClient.IsDomainNameValid(parts[0]))
+            if (!IsNetworkHostNameValid(parts[0]))
             {
                 ep = null;
                 return false;
@@ -121,7 +141,7 @@ namespace TechnitiumLibrary.Net
             {
                 port = 0;
             }
-            else if (!ushort.TryParse(parts[1], out port))
+            else if (!ushort.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out port)) //digits only: no sign, whitespace or culture-specific forms
             {
                 ep = null;
                 return false;
@@ -207,7 +227,7 @@ namespace TechnitiumLibrary.Net
                         throw new ArgumentException("Address must be a domain name: " + value, nameof(value));
                 }
 
-                DnsClient.IsDomainNameValid(value, true);
+                IsNetworkHostNameValid(value, true);
                 _address = value;
             }
         }
