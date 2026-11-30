@@ -385,6 +385,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                         _destinationAddress = new IPAddress(new Span<byte>(_buffer, 32, 16));
                         _sourcePort = (ushort)(_buffer[48] << 8 | _buffer[49]);
                         _destinationPort = (ushort)(_buffer[50] << 8 | _buffer[51]);
+
+                        // same policy as v1 TCP6: an IPv4-mapped address in an IPv6 block would let a peer present an IPv4 identity (for example 127.0.0.1) through the IPv6 form
+                        if (_sourceAddress.IsIPv4MappedToIPv6 || _destinationAddress.IsIPv4MappedToIPv6)
+                            throw new InvalidDataException("PROXY protocol v2 IPv6 address block contains an IPv4-mapped address.");
                     }
                     break;
 
