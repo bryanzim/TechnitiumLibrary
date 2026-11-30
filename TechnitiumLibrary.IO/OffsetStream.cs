@@ -41,6 +41,12 @@ namespace TechnitiumLibrary.IO
 
         public OffsetStream(Stream stream, long offset = 0, long length = 0, bool readOnly = false, bool ownsStream = false)
         {
+            if (offset < 0)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+
+            if (length < 0)
+                throw new ArgumentOutOfRangeException(nameof(length));
+
             if ((offset != 0) && ((stream == null) || !stream.CanSeek))
                 throw new ArgumentException("A non-zero offset requires a seekable base stream.", nameof(offset));
 
@@ -249,6 +255,9 @@ namespace TechnitiumLibrary.IO
         {
             if (_readOnly)
                 throw new InvalidOperationException("OffsetStream is read only.");
+
+            if (value < 0)
+                throw new ArgumentOutOfRangeException(nameof(value));
 
             _stream.SetLength(_offset + value);
             _length = value;
