@@ -218,6 +218,29 @@ namespace TechnitiumLibrary.Net.BitTorrent
             }
         }
 
+        // The announced client address is only meaningful (and safe to reveal) on a direct connection. Behind a proxy the local address is an internal one,
+        // and sending it would disclose the host's address to the tracker and to anyone observing the announce; the tracker then uses the address it sees.
+        internal static string GetClientAddressQuery(IPEndPoint clientEP, bool useProxy)
+        {
+            if (useProxy || (clientEP is null))
+                return string.Empty;
+
+            switch (clientEP.Address.ToString())
+            {
+                case "0.0.0.0":
+                case "127.0.0.1":
+                case "::":
+                case "::1":
+                    return string.Empty;
+
+                default:
+                    if (clientEP.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                        return "&ipv6=" + clientEP.Address.ToString();
+                    else
+                        return "&ip=" + clientEP.Address.ToString();
+            }
+        }
+
         internal static void ApplyAnnounceIntervals(Dictionary<string, Bencoding> fields, ref int interval, ref int minInterval)
         {
             if (fields == null)
@@ -251,22 +274,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
             queryString = separator + "info_hash=" + PercentEncode(_infoHash) +
                           "&peer_id=" + PercentEncode(_clientID.PeerID);
 
-            switch (clientEP.Address.ToString())
-            {
-                case "0.0.0.0":
-                case "127.0.0.1":
-                case "::":
-                case "::1":
-                    break;
-
-                default:
-                    if (clientEP.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-                        queryString += "&ipv6=" + clientEP.Address.ToString();
-                    else
-                        queryString += "&ip=" + clientEP.Address.ToString();
-
-                    break;
-            }
+            queryString += GetClientAddressQuery(clientEP, _proxy is not null);
 
             queryString += "&port=" + clientEP.Port +
                         "&uploaded=0&downloaded=0&left=0&corrupt=0" +

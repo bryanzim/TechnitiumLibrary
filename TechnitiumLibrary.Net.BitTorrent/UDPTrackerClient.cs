@@ -116,19 +116,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 request[83] = Convert.ToByte(@event);
 
                 //ip address 32bit
-                if (clientEP.Address.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    switch (clientEP.Address.ToString())
-                    {
-                        case "0.0.0.0":
-                        case "127.0.0.1":
-                            break;
-
-                        default:
-                            Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
-                            break;
-                    }
-                }
+                WriteClientAddress(request, clientEP, _proxy is not null);
 
                 //key 32bit
                 Buffer.BlockCopy(_clientID.ClientKey, 0, request, 88, 4);
@@ -170,6 +158,42 @@ namespace TechnitiumLibrary.Net.BitTorrent
             byte[] response = new byte[bytesReceived];
             Buffer.BlockCopy(buffer, 0, response, 0, bytesReceived);
             return response;
+        }
+
+        // The ip address field of the announce request stays zero (the tracker uses the source address it sees) when the request goes through a proxy,
+        // so the host's own address is not disclosed. It is also zero for unspecified and loopback addresses and for IPv6.
+        internal static void WriteClientAddress(byte[] request, IPEndPoint clientEP, bool useProxy)
+        {
+            if (useProxy || (clientEP is null) || (clientEP.Address.AddressFamily != AddressFamily.InterNetwork))
+                return;
+
+            switch (clientEP.Address.ToString())
+            {
+                case "0.0.0.0":
+                case "127.0.0.1":
+                    break;
+
+                default:
+                    Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
+                    break;
+            }
+        }
+
+        // Windows reports an ICMP port-unreachable as a ConnectionReset on a later receive of an unconnected UDP socket, which would abort the announce.
+        internal static Socket CreateTrackerSocket(AddressFamily addressFamily)
+        {
+            Socket socket = new Socket(addressFamily, SocketType.Dgram, ProtocolType.Udp);
+
+            try
+            {
+                UdpSocketHelper.TryDisableConnectionReset(socket);
+                return socket;
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
 
         static bool IsTrackerDatagram(byte[] response, int received, byte[] transactionID, byte expectedAction)
@@ -293,7 +317,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if ((trackerEP is IPEndPoint resolved) && IsDiscardedPeerAddress(resolved.Address))
                     throw new TrackerClientException("Tracker URI host is not allowed.");
 
-                udpSocket = new Socket(trackerEP.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                udpSocket = CreateTrackerSocket(trackerEP.AddressFamily);
             }
             else
             {
