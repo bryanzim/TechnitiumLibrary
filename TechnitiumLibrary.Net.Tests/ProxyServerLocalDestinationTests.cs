@@ -55,10 +55,34 @@ namespace TechnitiumLibrary.Net.Tests
         [InlineData("localdomain.example.com", false)]
         [InlineData("notlocal.example", false)]
         [InlineData("internal.example.com", false)]
-        [InlineData("arpa", false)]
+        [InlineData("arpa", true)]
+        [InlineData("fileserver", true)]
+        [InlineData("intranet", true)]
+        [InlineData("ip6-localhost", true)]
+        [InlineData("ip6-loopback", true)]
+        [InlineData("ip6-localnet", true)]
+        [InlineData("wiki.corp", true)]
+        [InlineData("wiki.intranet", true)]
+        [InlineData("tv.home", true)]
+        [InlineData("vault.private", true)]
+        [InlineData("www.example.com", false)]
+        [InlineData("example.org", false)]
+        [InlineData("corp.example.com", false)]
+        [InlineData("home.example.com", false)]
+        [InlineData("private.example.com", false)]
+        [InlineData("ip6-localhost.example.com", false)]
         public void DomainNamesAreClassified(string host, bool local)
         {
             Assert.Equal(local, HttpProxyServer.IsLocalDestination(new DomainEndPoint(host, 80)));
+        }
+
+        [Theory]
+        [InlineData("fileserver.", true)]
+        [InlineData("IP6-LOCALHOST.", true)]
+        [InlineData("www.example.com.", false)]
+        public void TrailingDotIsIgnoredWhenClassifyingHostNames(string host, bool local)
+        {
+            Assert.Equal(local, HttpProxyServer.IsInternalHostName(host) || HttpProxyServer.IsLoopbackHostName(host));
         }
 
         [Fact]

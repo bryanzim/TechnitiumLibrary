@@ -396,16 +396,23 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
-        static readonly string[] _internalHostExactNames = ["localhost.localdomain", "metadata", "metadata.goog", "instance-data"];
-        static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa"];
+        static readonly string[] _internalHostExactNames = ["localhost.localdomain", "ip6-localhost", "ip6-loopback", "ip6-localnet", "metadata", "metadata.goog", "instance-data"];
+        static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa", ".corp", ".intranet", ".home", ".private"];
 
-        // Host names that name the local machine, the local network, or a cloud metadata service (localhost.localdomain, *.local, *.internal, *.lan, *.home.arpa, metadata.goog, instance-data).
+        // Host names that name the local machine, the local network, or a cloud metadata service: any single-label name (resolved via search domains or hosts files),
+        // localhost.localdomain, ip6-*, *.local, *.internal, *.lan, *.home.arpa, *.corp, *.intranet, *.home, *.private, metadata.goog, instance-data.
         internal static bool IsInternalHostName(string host)
         {
             if (string.IsNullOrWhiteSpace(host))
                 return false;
 
             host = host.Trim().TrimEnd('.');
+
+            if (host.Length == 0)
+                return false;
+
+            if (host.IndexOf('.') < 0)
+                return true; //single-label name
 
             foreach (string name in _internalHostExactNames)
             {
@@ -432,6 +439,8 @@ namespace TechnitiumLibrary.Net.Proxy
 
             host = host.Trim().TrimEnd('.');
             return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                || host.Equals("ip6-localhost", StringComparison.OrdinalIgnoreCase)
+                || host.Equals("ip6-loopback", StringComparison.OrdinalIgnoreCase)
                 || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase);
         }
 
