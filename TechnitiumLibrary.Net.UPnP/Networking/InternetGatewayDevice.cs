@@ -215,10 +215,82 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                 InternetGatewayDevice[] igDevices = new InternetGatewayDevice[devices.Count];
                 devices.Values.CopyTo(igDevices, 0);
 
+                // Prefer the OS default gateway when the caller did not name a specific device.
+                if (expectedDeviceIP is null)
+                    PreferDefaultGateway(igDevices, localIP);
+
                 return igDevices;
             }
 
             return Array.Empty<InternetGatewayDevice>();
+        }
+
+        internal static void PreferDefaultGateway(InternetGatewayDevice[] devices, IPAddress localIP, IPAddress preferredGateway = null)
+        {
+            if ((devices is null) || (devices.Length < 2))
+                return;
+
+            IPAddress preferred = preferredGateway ?? TryGetDefaultGatewayAddress(localIP);
+            if (preferred is null)
+                return;
+
+            int preferredIndex = -1;
+            for (int i = 0; i < devices.Length; i++)
+            {
+                if (devices[i].DeviceIP.Equals(preferred))
+                {
+                    preferredIndex = i;
+                    break;
+                }
+            }
+
+            if (preferredIndex <= 0)
+                return;
+
+            InternetGatewayDevice first = devices[0];
+            devices[0] = devices[preferredIndex];
+            devices[preferredIndex] = first;
+        }
+
+        internal static IPAddress TryGetDefaultGatewayAddress(IPAddress localIP)
+        {
+            if (localIP is null)
+                return null;
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface networkInterface in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (networkInterface.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up)
+                        continue;
+
+                    System.Net.NetworkInformation.IPInterfaceProperties properties = networkInterface.GetIPProperties();
+                    bool hasLocal = false;
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in properties.UnicastAddresses)
+                    {
+                        if (unicast.Address.Equals(localIP))
+                        {
+                            hasLocal = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasLocal)
+                        continue;
+
+                    foreach (System.Net.NetworkInformation.GatewayIPAddressInformation gateway in properties.GatewayAddresses)
+                    {
+                        if ((gateway.Address is not null) && (gateway.Address.AddressFamily == localIP.AddressFamily) && IsUsableUnicast(gateway.Address))
+                            return gateway.Address;
+                    }
+                }
+            }
+            catch
+            {
+                // Interface enumeration is best effort.
+            }
+
+            return null;
         }
 
         #endregion
