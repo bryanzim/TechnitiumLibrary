@@ -283,6 +283,18 @@ namespace TechnitiumLibrary.Net.BitTorrent
             return false;
         }
 
+        // True for an address that must not be announced to a tracker: unspecified, loopback, broadcast and every private/special-use range.
+        internal static bool IsPrivateClientAddress(IPAddress address)
+        {
+            if (address is null)
+                return true;
+
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) || IPAddress.IsLoopback(address))
+                return true;
+
+            return NetUtilities.IsPrivateIP(address);
+        }
+
         internal static int ClampTrackerCount(long value)
         {
             if (value < 0)

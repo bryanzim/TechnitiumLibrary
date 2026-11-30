@@ -161,22 +161,16 @@ namespace TechnitiumLibrary.Net.BitTorrent
         }
 
         // The ip address field of the announce request stays zero (the tracker uses the source address it sees) when the request goes through a proxy,
-        // so the host's own address is not disclosed. It is also zero for unspecified and loopback addresses and for IPv6.
+        // so the host's own address is not disclosed. It is also zero for unspecified, loopback and private LAN addresses and for IPv6.
         internal static void WriteClientAddress(byte[] request, IPEndPoint clientEP, bool useProxy)
         {
             if (useProxy || (clientEP is null) || (clientEP.Address.AddressFamily != AddressFamily.InterNetwork))
                 return;
 
-            switch (clientEP.Address.ToString())
-            {
-                case "0.0.0.0":
-                case "127.0.0.1":
-                    break;
+            if (IsPrivateClientAddress(clientEP.Address))
+                return;
 
-                default:
-                    Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
-                    break;
-            }
+            Buffer.BlockCopy(clientEP.Address.GetAddressBytes(), 0, request, 84, 4);
         }
 
         // Windows reports an ICMP port-unreachable as a ConnectionReset on a later receive of an unconnected UDP socket, which would abort the announce.

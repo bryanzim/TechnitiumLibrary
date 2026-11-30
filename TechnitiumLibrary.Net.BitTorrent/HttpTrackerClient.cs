@@ -225,20 +225,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if (useProxy || (clientEP is null))
                 return string.Empty;
 
-            switch (clientEP.Address.ToString())
-            {
-                case "0.0.0.0":
-                case "127.0.0.1":
-                case "::":
-                case "::1":
-                    return string.Empty;
+            // Unspecified, loopback and private LAN addresses are not routable by the tracker and would only disclose the internal network layout.
+            if (IsPrivateClientAddress(clientEP.Address))
+                return string.Empty;
 
-                default:
-                    if (clientEP.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-                        return "&ipv6=" + clientEP.Address.ToString();
-                    else
-                        return "&ip=" + clientEP.Address.ToString();
-            }
+            if (clientEP.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+                return "&ipv6=" + clientEP.Address.ToString();
+            else
+                return "&ip=" + clientEP.Address.ToString();
         }
 
         internal static void ApplyAnnounceIntervals(Dictionary<string, Bencoding> fields, ref int interval, ref int minInterval)

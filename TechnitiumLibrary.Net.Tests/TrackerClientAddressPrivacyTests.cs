@@ -9,14 +9,14 @@ namespace TechnitiumLibrary.Net.Tests
 {
     public sealed class TrackerClientAddressPrivacyTests
     {
-        static readonly IPEndPoint PublicEP = new IPEndPoint(IPAddress.Parse("198.51.100.20"), 6881);
-        static readonly IPEndPoint PublicV6EP = new IPEndPoint(IPAddress.Parse("2001:db8::20"), 6881);
+        static readonly IPEndPoint PublicEP = new IPEndPoint(IPAddress.Parse("8.8.8.8"), 6881);
+        static readonly IPEndPoint PublicV6EP = new IPEndPoint(IPAddress.Parse("2606:4700:4700::1111"), 6881);
 
         [Fact]
         public void HttpAnnounceCarriesTheClientAddressOnADirectConnection()
         {
-            Assert.Equal("&ip=198.51.100.20", HttpTrackerClient.GetClientAddressQuery(PublicEP, useProxy: false));
-            Assert.Equal("&ipv6=2001:db8::20", HttpTrackerClient.GetClientAddressQuery(PublicV6EP, useProxy: false));
+            Assert.Equal("&ip=8.8.8.8", HttpTrackerClient.GetClientAddressQuery(PublicEP, useProxy: false));
+            Assert.Equal("&ipv6=2606:4700:4700::1111", HttpTrackerClient.GetClientAddressQuery(PublicV6EP, useProxy: false));
         }
 
         [Fact]
@@ -36,6 +36,34 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(string.Empty, HttpTrackerClient.GetClientAddressQuery(new IPEndPoint(IPAddress.Parse(address), 6881), useProxy: false));
         }
 
+        [Theory]
+        [InlineData("10.1.2.3")]
+        [InlineData("172.16.5.5")]
+        [InlineData("192.168.1.77")]
+        [InlineData("169.254.10.10")]
+        [InlineData("100.64.0.9")]
+        [InlineData("fd00::20")]
+        [InlineData("fe80::20")]
+        public void HttpAnnounceOmitsPrivateLanAddresses(string address)
+        {
+            Assert.Equal(string.Empty, HttpTrackerClient.GetClientAddressQuery(new IPEndPoint(IPAddress.Parse(address), 6881), useProxy: false));
+        }
+
+        [Theory]
+        [InlineData("10.1.2.3")]
+        [InlineData("172.16.5.5")]
+        [InlineData("192.168.1.77")]
+        [InlineData("169.254.10.10")]
+        [InlineData("100.64.0.9")]
+        public void UdpAnnounceLeavesTheClientAddressZeroForPrivateLanAddresses(string address)
+        {
+            byte[] request = new byte[98];
+
+            UdpTrackerClient.WriteClientAddress(request, new IPEndPoint(IPAddress.Parse(address), 6881), useProxy: false);
+
+            Assert.Equal(new byte[] { 0, 0, 0, 0 }, request[84..88]);
+        }
+
         [Fact]
         public void UdpAnnounceCarriesTheClientAddressOnADirectConnection()
         {
@@ -43,7 +71,7 @@ namespace TechnitiumLibrary.Net.Tests
 
             UdpTrackerClient.WriteClientAddress(request, PublicEP, useProxy: false);
 
-            Assert.Equal(new byte[] { 198, 51, 100, 20 }, request[84..88]);
+            Assert.Equal(new byte[] { 8, 8, 8, 8 }, request[84..88]);
         }
 
         [Fact]
@@ -59,7 +87,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Theory]
         [InlineData("0.0.0.0")]
         [InlineData("127.0.0.1")]
-        [InlineData("2001:db8::20")]
+        [InlineData("2606:4700:4700::1111")]
         public void UdpAnnounceLeavesTheClientAddressZeroForUnspecifiedLoopbackAndIPv6(string address)
         {
             byte[] request = new byte[98];
