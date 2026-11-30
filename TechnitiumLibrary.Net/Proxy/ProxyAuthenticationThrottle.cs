@@ -38,19 +38,29 @@ namespace TechnitiumLibrary.Net.Proxy
         readonly int _maxTrackedClients;
         readonly TimeSpan _minDelay;
         readonly TimeSpan _maxDelay;
+        readonly TimeSpan _failureDecayInterval;
 
-        public ProxyAuthenticationThrottle(IProxyServerAuthenticationManager inner, int maxTrackedClients = 1024, TimeSpan? minDelay = null, TimeSpan? maxDelay = null)
+        // Process-wide failed-auth budget so rotating /64s cannot guess unboundedly.
+        internal const int MaxGlobalFailuresPerSecond = 100;
+        static long _globalFailureWindowStartTick;
+        static int _globalFailuresInWindow;
+
+        public ProxyAuthenticationThrottle(IProxyServerAuthenticationManager inner, int maxTrackedClients = 1024, TimeSpan? minDelay = null, TimeSpan? maxDelay = null, TimeSpan? failureDecayInterval = null)
         {
             _inner = inner ?? throw new ArgumentNullException(nameof(inner));
             _maxTrackedClients = maxTrackedClients < 1 ? 1024 : maxTrackedClients;
             _minDelay = minDelay ?? TimeSpan.FromMilliseconds(200);
             _maxDelay = maxDelay ?? TimeSpan.FromSeconds(2);
+            _failureDecayInterval = failureDecayInterval ?? TimeSpan.FromSeconds(60);
 
             if (_minDelay < TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(minDelay));
 
             if (_maxDelay < _minDelay)
                 throw new ArgumentOutOfRangeException(nameof(maxDelay));
+
+            if (_failureDecayInterval < TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(failureDecayInterval));
         }
 
         public bool Authenticate(string username, string password)
@@ -75,7 +85,13 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (Volatile.Read(ref state.Evicted) != 0)
                         continue;
 
+                    DecayFailuresIfNeeded(state);
+
                     if (IsBlocked(state))
+                        return false;
+
+                    // When spray has filled the process-wide failure budget, fail closed without calling the inner manager.
+                    if (IsGlobalFailureBudgetExhausted())
                         return false;
 
                     return FinishAuthenticate(state, _inner.Authenticate(username, password, clientAddress));
@@ -104,7 +120,12 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (Volatile.Read(ref state.Evicted) != 0)
                         continue;
 
+                    DecayFailuresIfNeeded(state);
+
                     if (IsBlocked(state))
+                        return false;
+
+                    if (IsGlobalFailureBudgetExhausted())
                         return false;
 
                     bool ok = await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
@@ -120,6 +141,63 @@ namespace TechnitiumLibrary.Net.Proxy
         static bool IsBlocked(SourceState state)
         {
             return Volatile.Read(ref state.BlockedUntilTick) > Environment.TickCount64;
+        }
+
+        void DecayFailuresIfNeeded(SourceState state)
+        {
+            long now = Environment.TickCount64;
+            long lastDecay = Volatile.Read(ref state.LastDecayTick);
+            long intervalMs = (long)_failureDecayInterval.TotalMilliseconds;
+            if (intervalMs <= 0)
+                return;
+
+            if (lastDecay == 0)
+            {
+                Volatile.Write(ref state.LastDecayTick, now);
+                return;
+            }
+
+            long elapsed = now - lastDecay;
+            if (elapsed < intervalMs)
+                return;
+
+            int steps = (int)Math.Min(elapsed / intervalMs, 8);
+            int failures = Volatile.Read(ref state.Failures);
+            for (int i = 0; i < steps && failures > 0; i++)
+                failures /= 2;
+
+            Volatile.Write(ref state.Failures, failures);
+            Volatile.Write(ref state.LastDecayTick, now);
+        }
+
+        static bool IsGlobalFailureBudgetExhausted()
+        {
+            long now = Environment.TickCount64;
+            lock (typeof(ProxyAuthenticationThrottle))
+            {
+                if ((now - _globalFailureWindowStartTick) >= 1000)
+                {
+                    _globalFailureWindowStartTick = now;
+                    _globalFailuresInWindow = 0;
+                }
+
+                return _globalFailuresInWindow >= MaxGlobalFailuresPerSecond;
+            }
+        }
+
+        static void RecordGlobalFailure()
+        {
+            long now = Environment.TickCount64;
+            lock (typeof(ProxyAuthenticationThrottle))
+            {
+                if ((now - _globalFailureWindowStartTick) >= 1000)
+                {
+                    _globalFailureWindowStartTick = now;
+                    _globalFailuresInWindow = 0;
+                }
+
+                _globalFailuresInWindow++;
+            }
         }
 
         bool FinishAuthenticate(SourceState state, bool ok)
@@ -138,6 +216,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 return true;
             }
 
+            RecordGlobalFailure();
             int nextFailures = Interlocked.Increment(ref state.Failures);
             long delayMs = (long)DelayFor(nextFailures).TotalMilliseconds;
             Volatile.Write(ref state.BlockedUntilTick, Environment.TickCount64 + delayMs);
@@ -156,14 +235,14 @@ namespace TechnitiumLibrary.Net.Proxy
             return TimeSpan.FromMilliseconds(ms);
         }
 
-        // Evict oldest idle, unblocked states only. Never dispose a gate another caller may still hold:
-        // mark Evicted and drop from the map; callers that raced see Evicted and retry on a fresh state.
+        // Evict oldest idle states. Expired blocks are eligible; active penalty windows are kept until they expire,
+        // unless the table is still over capacity after removing idle unblocked entries.
         void TrimIfNeeded(string protectKey)
         {
             if (_states.Count <= _maxTrackedClients)
                 return;
 
-            List<(string Key, SourceState State, long LastUsed)> idle = new List<(string, SourceState, long)>();
+            List<(string Key, SourceState State, long LastUsed, bool Blocked)> candidates = new List<(string, SourceState, long, bool)>();
             foreach (KeyValuePair<string, SourceState> kv in _states)
             {
                 if (string.Equals(kv.Key, protectKey, StringComparison.Ordinal))
@@ -173,26 +252,33 @@ namespace TechnitiumLibrary.Net.Proxy
                 if (Volatile.Read(ref state.Evicted) != 0)
                     continue;
 
-                if (IsBlocked(state))
-                    continue;
-
-                // CurrentCount == 1 means no caller holds the gate.
                 if (state.Gate.CurrentCount != 1)
                     continue;
 
-                idle.Add((kv.Key, state, Volatile.Read(ref state.LastUsedTick)));
+                candidates.Add((kv.Key, state, Volatile.Read(ref state.LastUsedTick), IsBlocked(state)));
             }
 
-            idle.Sort(static (a, b) => a.LastUsed.CompareTo(b.LastUsed));
+            // Prefer unblocked, then oldest.
+            candidates.Sort(static (a, b) =>
+            {
+                int blockedCmp = a.Blocked.CompareTo(b.Blocked);
+                if (blockedCmp != 0)
+                    return blockedCmp;
+
+                return a.LastUsed.CompareTo(b.LastUsed);
+            });
 
             int over = _states.Count - _maxTrackedClients;
-            int removeCount = Math.Max(over, Math.Min(idle.Count, _states.Count / 2));
+            int removeCount = Math.Max(over, Math.Min(candidates.Count, _states.Count / 2));
 
-            for (int i = 0; (i < idle.Count) && (removeCount > 0); i++)
+            for (int i = 0; (i < candidates.Count) && (removeCount > 0); i++)
             {
-                (string key, SourceState state, _) = idle[i];
+                (string key, SourceState state, _, bool blocked) = candidates[i];
 
-                // Re-check under the gate so an in-flight Authenticate is never evicted mid-use.
+                // Keep currently blocked states unless we have no other candidates left.
+                if (blocked && (removeCount < over))
+                    continue;
+
                 if (!state.Gate.Wait(0))
                     continue;
 
@@ -201,15 +287,11 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (Volatile.Read(ref state.Evicted) != 0)
                         continue;
 
-                    if (IsBlocked(state))
-                        continue;
-
                     if (!_states.TryRemove(key, out SourceState? removed) || !ReferenceEquals(removed, state))
                         continue;
 
                     Volatile.Write(ref state.Evicted, 1);
                     removeCount--;
-                    // Intentionally do not Dispose: waiters observe Evicted and retry with a new SourceState.
                 }
                 finally
                 {
@@ -226,12 +308,22 @@ namespace TechnitiumLibrary.Net.Proxy
             return ProxySessionSourceLimiter.GetKey(clientAddress).ToString();
         }
 
+        internal static void ResetGlobalFailureBudgetForTests()
+        {
+            lock (typeof(ProxyAuthenticationThrottle))
+            {
+                _globalFailureWindowStartTick = 0;
+                _globalFailuresInWindow = 0;
+            }
+        }
+
         sealed class SourceState
         {
             public readonly SemaphoreSlim Gate = new SemaphoreSlim(1, 1);
             public int Failures;
             public long BlockedUntilTick;
             public long LastUsedTick;
+            public long LastDecayTick;
             public int Evicted;
         }
     }
