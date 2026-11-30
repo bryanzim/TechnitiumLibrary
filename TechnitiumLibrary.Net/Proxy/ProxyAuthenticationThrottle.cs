@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,19 +64,26 @@ namespace TechnitiumLibrary.Net.Proxy
             if (key is null)
                 return _inner.Authenticate(username, password, clientAddress);
 
-            SourceState state = _states.GetOrAdd(key, _ => new SourceState());
-            TrimIfNeeded();
-            state.Gate.Wait();
-            try
+            while (true)
             {
-                if (IsBlocked(state))
-                    return false;
+                SourceState state = _states.GetOrAdd(key, _ => new SourceState());
+                Volatile.Write(ref state.LastUsedTick, Environment.TickCount64);
+                TrimIfNeeded(key);
+                state.Gate.Wait();
+                try
+                {
+                    if (Volatile.Read(ref state.Evicted) != 0)
+                        continue;
 
-                return FinishAuthenticate(state, _inner.Authenticate(username, password, clientAddress));
-            }
-            finally
-            {
-                state.Gate.Release();
+                    if (IsBlocked(state))
+                        return false;
+
+                    return FinishAuthenticate(state, _inner.Authenticate(username, password, clientAddress));
+                }
+                finally
+                {
+                    state.Gate.Release();
+                }
             }
         }
 
@@ -85,20 +93,27 @@ namespace TechnitiumLibrary.Net.Proxy
             if (key is null)
                 return await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
 
-            SourceState state = _states.GetOrAdd(key, _ => new SourceState());
-            TrimIfNeeded();
-            await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
+            while (true)
             {
-                if (IsBlocked(state))
-                    return false;
+                SourceState state = _states.GetOrAdd(key, _ => new SourceState());
+                Volatile.Write(ref state.LastUsedTick, Environment.TickCount64);
+                TrimIfNeeded(key);
+                await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (Volatile.Read(ref state.Evicted) != 0)
+                        continue;
 
-                bool ok = await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
-                return FinishAuthenticate(state, ok);
-            }
-            finally
-            {
-                state.Gate.Release();
+                    if (IsBlocked(state))
+                        return false;
+
+                    bool ok = await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
+                    return FinishAuthenticate(state, ok);
+                }
+                finally
+                {
+                    state.Gate.Release();
+                }
             }
         }
 
@@ -141,19 +156,65 @@ namespace TechnitiumLibrary.Net.Proxy
             return TimeSpan.FromMilliseconds(ms);
         }
 
-        void TrimIfNeeded()
+        // Evict oldest idle, unblocked states only. Never dispose a gate another caller may still hold:
+        // mark Evicted and drop from the map; callers that raced see Evicted and retry on a fresh state.
+        void TrimIfNeeded(string protectKey)
         {
             if (_states.Count <= _maxTrackedClients)
                 return;
 
-            int remove = _states.Count / 2;
-            foreach (string key in _states.Keys)
+            List<(string Key, SourceState State, long LastUsed)> idle = new List<(string, SourceState, long)>();
+            foreach (KeyValuePair<string, SourceState> kv in _states)
             {
-                if (remove-- <= 0)
-                    break;
+                if (string.Equals(kv.Key, protectKey, StringComparison.Ordinal))
+                    continue;
 
-                if (_states.TryRemove(key, out SourceState? removed))
-                    removed.Gate.Dispose();
+                SourceState state = kv.Value;
+                if (Volatile.Read(ref state.Evicted) != 0)
+                    continue;
+
+                if (IsBlocked(state))
+                    continue;
+
+                // CurrentCount == 1 means no caller holds the gate.
+                if (state.Gate.CurrentCount != 1)
+                    continue;
+
+                idle.Add((kv.Key, state, Volatile.Read(ref state.LastUsedTick)));
+            }
+
+            idle.Sort(static (a, b) => a.LastUsed.CompareTo(b.LastUsed));
+
+            int over = _states.Count - _maxTrackedClients;
+            int removeCount = Math.Max(over, Math.Min(idle.Count, _states.Count / 2));
+
+            for (int i = 0; (i < idle.Count) && (removeCount > 0); i++)
+            {
+                (string key, SourceState state, _) = idle[i];
+
+                // Re-check under the gate so an in-flight Authenticate is never evicted mid-use.
+                if (!state.Gate.Wait(0))
+                    continue;
+
+                try
+                {
+                    if (Volatile.Read(ref state.Evicted) != 0)
+                        continue;
+
+                    if (IsBlocked(state))
+                        continue;
+
+                    if (!_states.TryRemove(key, out SourceState? removed) || !ReferenceEquals(removed, state))
+                        continue;
+
+                    Volatile.Write(ref state.Evicted, 1);
+                    removeCount--;
+                    // Intentionally do not Dispose: waiters observe Evicted and retry with a new SourceState.
+                }
+                finally
+                {
+                    state.Gate.Release();
+                }
             }
         }
 
@@ -170,6 +231,8 @@ namespace TechnitiumLibrary.Net.Proxy
             public readonly SemaphoreSlim Gate = new SemaphoreSlim(1, 1);
             public int Failures;
             public long BlockedUntilTick;
+            public long LastUsedTick;
+            public int Evicted;
         }
     }
 }

@@ -12,7 +12,8 @@ namespace TechnitiumLibrary.Net.Tests
         public async Task SuccessfulAuthenticationHalvesFailureScore()
         {
             CountingAuth inner = new CountingAuth(succeedAfterFailures: 1);
-            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.FromMilliseconds(1), maxDelay: TimeSpan.FromMilliseconds(1));
+            // Zero delays so the success path is not racing a 1ms penalty window.
+            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, minDelay: TimeSpan.Zero, maxDelay: TimeSpan.Zero);
             IPAddress client = IPAddress.Parse("203.0.113.9");
 
             Assert.False(await throttle.AuthenticateAsync("u", "bad", client));
@@ -52,6 +53,19 @@ namespace TechnitiumLibrary.Net.Tests
             IProxyServerAuthenticationManager auth = new AlwaysOkAuth();
             Assert.True(auth.Authenticate("a", "b"));
             Assert.True(await auth.AuthenticateAsync("a", "b", null));
+        }
+
+        [Fact]
+        public async Task TrimDoesNotDisposeLiveGatesOrThrowUnderSourceChurn()
+        {
+            AlwaysOkAuth inner = new AlwaysOkAuth();
+            ProxyAuthenticationThrottle throttle = new ProxyAuthenticationThrottle(inner, maxTrackedClients: 8, minDelay: TimeSpan.FromMilliseconds(1), maxDelay: TimeSpan.FromMilliseconds(1));
+
+            for (int i = 0; i < 200; i++)
+            {
+                IPAddress client = new IPAddress(new byte[] { 203, 0, (byte)(i >> 8), (byte)i });
+                Assert.True(await throttle.AuthenticateAsync("u", "p", client));
+            }
         }
 
         sealed class AlwaysFailAuth : IProxyServerAuthenticationManager
