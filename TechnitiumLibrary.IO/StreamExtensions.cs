@@ -160,9 +160,17 @@ namespace TechnitiumLibrary.IO
             return DateTime.UnixEpoch.AddMilliseconds(value);
         }
 
-        public static void WriteDateTime(this Stream s, DateTime date)
+        // DateTime.MaxValue rounds up to one millisecond past MaxUnixMilliseconds, which ReadDateTime rejects; clamp so every DateTime round-trips.
+        static long DateTimeToUnixMilliseconds(DateTime date)
         {
             long value = Convert.ToInt64((date.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds);
+
+            return Math.Clamp(value, MinUnixMilliseconds, MaxUnixMilliseconds);
+        }
+
+        public static void WriteDateTime(this Stream s, DateTime date)
+        {
+            long value = DateTimeToUnixMilliseconds(date);
 
             Span<byte> buffer = stackalloc byte[8];
             BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
@@ -172,7 +180,7 @@ namespace TechnitiumLibrary.IO
 
         public static async Task WriteDateTimeAsync(this Stream s, DateTime date)
         {
-            long value = Convert.ToInt64((date.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds);
+            long value = DateTimeToUnixMilliseconds(date);
 
             byte[] buffer = new byte[8];
             BinaryPrimitives.WriteInt64LittleEndian(buffer, value);

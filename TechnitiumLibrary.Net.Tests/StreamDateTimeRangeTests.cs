@@ -27,6 +27,73 @@ namespace TechnitiumLibrary.Net.Tests
             await Assert.ThrowsAsync<InvalidDataException>(() => Encode(value).ReadDateTimeAsync());
         }
 
+        [Fact]
+        public async Task DateTimeMaxValueRoundTripsWithoutAnInvalidDataException()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                stream.WriteDateTime(DateTime.MaxValue);
+                stream.Position = 0;
+                Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(253402300799999L), stream.ReadDateTime());
+            }
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                await stream.WriteDateTimeAsync(DateTime.MaxValue);
+                stream.Position = 0;
+                Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(253402300799999L), await stream.ReadDateTimeAsync());
+            }
+        }
+
+        [Fact]
+        public async Task DateTimeMinValueRoundTrips()
+        {
+            DateTime min = new DateTime(DateTime.MinValue.Ticks, DateTimeKind.Utc);
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                stream.WriteDateTime(min);
+                stream.Position = 0;
+                Assert.Equal(min, stream.ReadDateTime());
+            }
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                await stream.WriteDateTimeAsync(min);
+                stream.Position = 0;
+                Assert.Equal(min, await stream.ReadDateTimeAsync());
+            }
+        }
+
+        [Fact]
+        public void WrittenValueIsClampedToTheReadableRange()
+        {
+            using (MemoryStream stream = new MemoryStream())
+            {
+                stream.WriteDateTime(new DateTime(DateTime.MaxValue.Ticks, DateTimeKind.Utc));
+                Assert.Equal(253402300799999L, BinaryPrimitives.ReadInt64LittleEndian(stream.ToArray()));
+            }
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                stream.WriteDateTime(new DateTime(DateTime.MinValue.Ticks, DateTimeKind.Utc));
+                Assert.Equal(-62135596800000L, BinaryPrimitives.ReadInt64LittleEndian(stream.ToArray()));
+            }
+        }
+
+        [Fact]
+        public void OrdinaryDateTimeKeepsMillisecondPrecision()
+        {
+            DateTime value = new DateTime(2026, 11, 29, 12, 34, 56, 789, DateTimeKind.Utc);
+
+            using (MemoryStream stream = new MemoryStream())
+            {
+                stream.WriteDateTime(value);
+                stream.Position = 0;
+                Assert.Equal(value, stream.ReadDateTime());
+            }
+        }
+
         [Theory]
         [InlineData(0L)]
         [InlineData(1700000000000L)]
