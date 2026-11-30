@@ -272,7 +272,7 @@ namespace TechnitiumLibrary.IO
                             Task<int> started = s.ReadAsync(buffer, 0, BUFFER_SIZE, cancellationToken1);
                             readTask = started;
                             return started;
-                        }, Convert.ToInt32(idleTimeout.TotalMilliseconds), cancellationToken);
+                        }, TaskExtensions.ToTimeoutMilliseconds(idleTimeout), cancellationToken);
                     }
                     catch (TimeoutException)
                     {

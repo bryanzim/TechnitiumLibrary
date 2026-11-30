@@ -25,6 +25,23 @@ namespace TechnitiumLibrary
 {
     public static class TaskExtensions
     {
+        /// <summary>
+        /// Converts a timeout to the whole milliseconds that <see cref="TimeoutAsync(Func{CancellationToken, Task}, int, CancellationToken)"/> accepts.
+        /// Convert.ToInt32(timeout.TotalMilliseconds) throws OverflowException above about 24.8 days and rounds a positive sub-millisecond timeout down to zero (no timeout).
+        /// </summary>
+        /// <returns>0 for a zero or negative timeout, at least 1 for a positive one, and <see cref="int.MaxValue"/> for anything longer.</returns>
+        public static int ToTimeoutMilliseconds(TimeSpan timeout)
+        {
+            if (timeout <= TimeSpan.Zero)
+                return 0;
+
+            double milliseconds = Math.Ceiling(timeout.TotalMilliseconds);
+            if (milliseconds >= int.MaxValue)
+                return int.MaxValue;
+
+            return (int)milliseconds;
+        }
+
         public static async Task TimeoutAsync(Func<CancellationToken, Task> func, int timeout, CancellationToken cancellationToken = default)
         {
             using CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource();
@@ -39,8 +56,10 @@ namespace TechnitiumLibrary
                     timeoutCancellationTokenSource.Cancel(); //to stop running task
                     await task;
                 }
-                catch (OperationCanceledException)
-                { }
+                catch
+                {
+                    //the abandoned task may fail with any exception (ObjectDisposedException, IOException, SocketException, ...) once it is cancelled; it is observed here and must not replace the timeout result
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new TimeoutException();
@@ -65,8 +84,10 @@ namespace TechnitiumLibrary
                     timeoutCancellationTokenSource.Cancel(); //to stop running task
                     await task;
                 }
-                catch (OperationCanceledException)
-                { }
+                catch
+                {
+                    //the abandoned task may fail with any exception (ObjectDisposedException, IOException, SocketException, ...) once it is cancelled; it is observed here and must not replace the timeout result
+                }
 
                 cancellationToken.ThrowIfCancellationRequested();
                 throw new TimeoutException();

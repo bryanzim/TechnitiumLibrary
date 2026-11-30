@@ -189,7 +189,7 @@ namespace TechnitiumLibrary.Net
             try
             {
                 int bytesRead;
-                int idleMilliseconds = idleTimeout.HasValue ? Convert.ToInt32(idleTimeout.Value.TotalMilliseconds) : 0;
+                int idleMilliseconds = idleTimeout.HasValue ? TaskExtensions.ToTimeoutMilliseconds(idleTimeout.Value) : 0;
 
                 while (true)
                 {

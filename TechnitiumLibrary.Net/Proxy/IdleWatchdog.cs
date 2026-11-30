@@ -26,6 +26,8 @@ namespace TechnitiumLibrary.Net.Proxy
     // One watchdog is shared by every copy loop of a session so activity in one direction keeps the session alive.
     internal sealed class IdleWatchdog : IDisposable
     {
+        internal static readonly TimeSpan MaxIdleTimeout = TimeSpan.FromMilliseconds(int.MaxValue);
+
         readonly CancellationTokenSource _cts = new CancellationTokenSource();
         readonly CancellationToken _token;
         readonly TimeSpan _idleTimeout;
@@ -36,9 +38,10 @@ namespace TechnitiumLibrary.Net.Proxy
             if (idleTimeout <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(idleTimeout));
 
-            _idleTimeout = idleTimeout;
+            // CancelAfter throws for a period beyond about 49 days (for example TimeSpan.MaxValue); about 24.8 days is effectively "never" for an idle timer.
+            _idleTimeout = (idleTimeout > MaxIdleTimeout) ? MaxIdleTimeout : idleTimeout;
             _token = _cts.Token; // captured so a copy loop still running after Dispose reads a cancelled token instead of hitting a disposed source
-            _cts.CancelAfter(idleTimeout);
+            _cts.CancelAfter(_idleTimeout);
         }
 
         public CancellationToken Token
