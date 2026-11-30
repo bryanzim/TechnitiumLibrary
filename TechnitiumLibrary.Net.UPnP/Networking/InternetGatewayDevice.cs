@@ -131,7 +131,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
                                 IPAddress deviceIP = (remoteEP as IPEndPoint).Address;
 
                                 // Fail closed: only fetch Location when its host is the SSDP sender.
-                                if (!IsTrustedDeviceUri(descriptionUri, deviceIP))
+                                if (!IsTrustedDeviceUri(descriptionUri, deviceIP, localIP, expectedDeviceIP))
                                     continue;
 
                                 // A specific device was requested: do not fetch descriptions from any other sender.
@@ -168,11 +168,11 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANIPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                        controlUrlWanIP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP);
+                                        controlUrlWanIP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP, localIP, expectedDeviceIP);
 
                                     node = desc.SelectSingleNode("//tns:service[tns:serviceType=\"urn:schemas-upnp-org:service:WANPPPConnection:1\"]/tns:controlURL/text()", nsMgr);
                                     if (node != null)
-                                        controlUrlWanPPP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP);
+                                        controlUrlWanPPP = TryCreateTrustedControlUri(descriptionUri, node.Value, deviceIP, localIP, expectedDeviceIP);
 
                                     if ((controlUrlWanIP != null) || (controlUrlWanPPP != null))
                                     {
@@ -381,14 +381,19 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
 
         internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP)
         {
+            return IsTrustedDeviceUri(uri, deviceIP, null, null);
+        }
+
+        internal static bool IsTrustedDeviceUri(Uri uri, IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
+        {
             if ((uri is null) || (deviceIP is null) || !uri.IsAbsoluteUri)
                 return false;
 
             if ((uri.Scheme != Uri.UriSchemeHttp) && (uri.Scheme != Uri.UriSchemeHttps))
                 return false;
 
-            // Only accept SSDP responders on private/link-local space; loopback is refused unless the test seam is enabled.
-            if (!IsTrustedSsdpSender(deviceIP))
+            // Only accept SSDP responders on RFC1918/link-local space (or the explicitly expected device); loopback is refused unless the test seam is enabled.
+            if (!IsTrustedSsdpSender(deviceIP, localIP, expectedDeviceIP))
                 return false;
 
             if (!IPAddress.TryParse(uri.Host, out IPAddress hostIP))
@@ -408,10 +413,105 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             if (IPAddress.IsLoopback(deviceIP))
                 return AllowLoopbackSsdpSender;
 
-            return NetUtilities.IsPrivateIP(deviceIP);
+            if (deviceIP.IsIPv4MappedToIPv6)
+                deviceIP = deviceIP.MapToIPv4();
+
+            switch (deviceIP.AddressFamily)
+            {
+                case AddressFamily.InterNetwork:
+                    byte[] ip = deviceIP.GetAddressBytes();
+
+                    // RFC 1918: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+                    if (ip[0] == 10)
+                        return true;
+
+                    if ((ip[0] == 172) && ((ip[1] & 0xF0) == 16))
+                        return true;
+
+                    if ((ip[0] == 192) && (ip[1] == 168))
+                        return true;
+
+                    // 169.254.0.0/16 link-local
+                    return (ip[0] == 169) && (ip[1] == 254);
+
+                case AddressFamily.InterNetworkV6:
+                    return deviceIP.IsIPv6LinkLocal;
+
+                default:
+                    return false;
+            }
         }
 
-        static Uri TryCreateTrustedControlUri(Uri descriptionUri, string controlUrl, IPAddress deviceIP)
+        // Besides the RFC1918/link-local set, an explicitly requested device address is trusted even on other unicast space (e.g. CGNAT),
+        // while this host's own addresses are never accepted as a gateway so a local process cannot answer for it.
+        internal static bool IsTrustedSsdpSender(IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
+        {
+            if (deviceIP is null)
+                return false;
+
+            // Loopback is only ever accepted through the test seam, and is by definition an own-interface address.
+            if (IPAddress.IsLoopback(deviceIP))
+                return AllowLoopbackSsdpSender;
+
+            if (IsTrustedSsdpSender(deviceIP))
+                return !IsOwnInterfaceAddress(deviceIP, localIP) || deviceIP.Equals(expectedDeviceIP);
+
+            if (expectedDeviceIP is null)
+                return false;
+
+            if (IPAddress.IsLoopback(deviceIP) || !deviceIP.Equals(expectedDeviceIP))
+                return false;
+
+            return IsUsableUnicast(deviceIP);
+        }
+
+        static bool IsUsableUnicast(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+            {
+                byte[] ip = address.GetAddressBytes();
+
+                // 0.0.0.0/8, multicast 224.0.0.0/4, reserved 240.0.0.0/4 (includes broadcast)
+                return (ip[0] != 0) && (ip[0] < 224);
+            }
+
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+                return !address.Equals(IPAddress.IPv6Any) && !address.IsIPv6Multicast;
+
+            return false;
+        }
+
+        internal static bool IsOwnInterfaceAddress(IPAddress address, IPAddress localIP)
+        {
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+
+            if ((localIP is not null) && address.Equals(localIP))
+                return true;
+
+            try
+            {
+                foreach (System.Net.NetworkInformation.NetworkInterface networkInterface in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation unicast in networkInterface.GetIPProperties().UnicastAddresses)
+                    {
+                        if (address.Equals(unicast.Address))
+                            return true;
+                    }
+                }
+            }
+            catch
+            {
+                // Interface enumeration is best effort; the localIP comparison above still applies.
+            }
+
+            return false;
+        }
+
+        static Uri TryCreateTrustedControlUri(Uri descriptionUri, string controlUrl, IPAddress deviceIP, IPAddress localIP, IPAddress expectedDeviceIP)
         {
             if (string.IsNullOrWhiteSpace(controlUrl))
                 return null;
@@ -422,7 +522,7 @@ namespace TechnitiumLibrary.Net.UPnP.Networking
             else
                 controlUri = new Uri(descriptionUri, controlUrl);
 
-            if (!IsTrustedDeviceUri(controlUri, deviceIP))
+            if (!IsTrustedDeviceUri(controlUri, deviceIP, localIP, expectedDeviceIP))
                 return null;
 
             return controlUri;
