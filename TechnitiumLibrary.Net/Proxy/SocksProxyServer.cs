@@ -192,21 +192,31 @@ namespace TechnitiumLibrary.Net.Proxy
 
         internal static void RememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination)
         {
+            TryRememberUdpDestination(allowedRemotes, destination);
+        }
+
+        // Returns true when the destination is in the allow-list afterwards (newly recorded or already known); false when the cap rejected it.
+        static bool TryRememberUdpDestination(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination)
+        {
             if ((allowedRemotes is null) || (destination is null))
-                return;
+                return false;
 
-            string key = UdpPeerKey(destination);
+            string? key = UdpPeerKey(destination);
             if (key is null)
-                return;
+                return false;
 
-            if (!allowedRemotes.ContainsKey(key) && (allowedRemotes.Count >= MaxUdpAllowedRemotes))
-                return;
+            if (allowedRemotes.ContainsKey(key))
+                return true;
+
+            if (allowedRemotes.Count >= MaxUdpAllowedRemotes)
+                return false;
 
             allowedRemotes[key] = 0;
+            return true;
         }
 
         // Returns false when the destination must not be forwarded (local/blocked). True means recorded or already known.
-        internal static async Task<bool> RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false)
+        internal static async Task<bool> RememberUdpDestinationAsync(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint destination, bool resolveDomains = true, CancellationToken cancellationToken = default, bool blockLocalDestinations = false, Func<string, CancellationToken, Task<IPAddress[]>>? resolver = null)
         {
             if ((allowedRemotes is null) || (destination is null))
                 return false;
@@ -223,6 +233,10 @@ namespace TechnitiumLibrary.Net.Proxy
             if (allowedRemotes.ContainsKey(key))
                 return true;
 
+            // At the cap nothing new can be recorded, so the datagram is dropped without spending a DNS lookup on it.
+            if (allowedRemotes.Count >= MaxUdpAllowedRemotes)
+                return false;
+
             // Resolve domain destinations once so replies must match a concrete IP:port (no port-only fallback).
             // Chained/Tor managers resolve remotely, so a local lookup would only leak the name.
             if ((destination is DomainEndPoint domain) && resolveDomains)
@@ -230,7 +244,7 @@ namespace TechnitiumLibrary.Net.Proxy
                 IPAddress[] addresses;
                 try
                 {
-                    addresses = await System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken).ConfigureAwait(false);
+                    addresses = await (resolver is null ? System.Net.Dns.GetHostAddressesAsync(domain.Address, cancellationToken) : resolver(domain.Address, cancellationToken)).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -244,19 +258,20 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (blockLocalDestinations && HttpProxyServer.IsLocalDestination(resolved))
                         continue;
 
-                    RememberUdpDestination(allowedRemotes, resolved);
-                    remembered++;
+                    if (TryRememberUdpDestination(allowedRemotes, resolved))
+                        remembered++;
                 }
+
+                //the domain key itself is recorded so later datagrams skip the lookup; forward only if something was actually recorded
+                bool domainRemembered = TryRememberUdpDestination(allowedRemotes, destination);
 
                 if (blockLocalDestinations && (remembered == 0))
                     return false;
 
-                RememberUdpDestination(allowedRemotes, destination);
-                return true;
+                return domainRemembered || (remembered > 0);
             }
 
-            RememberUdpDestination(allowedRemotes, destination);
-            return allowedRemotes.ContainsKey(key);
+            return TryRememberUdpDestination(allowedRemotes, destination);
         }
 
         internal static bool IsAllowedUdpSource(System.Collections.Concurrent.ConcurrentDictionary<string, byte> allowedRemotes, EndPoint source)
