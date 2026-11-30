@@ -70,6 +70,19 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         protected TrackerClient(Uri trackerURI, byte[] infoHash, TrackerClientID clientID, int customUpdateInterval)
         {
+            ArgumentNullException.ThrowIfNull(trackerURI);
+            ArgumentNullException.ThrowIfNull(infoHash);
+            ArgumentNullException.ThrowIfNull(clientID);
+
+            if (infoHash.Length != InfoHashLength)
+                throw new ArgumentException("Info hash must be " + InfoHashLength + " bytes.", nameof(infoHash));
+
+            if ((clientID.PeerID is null) || (clientID.PeerID.Length != TrackerClientID.PeerIDLength))
+                throw new ArgumentException("Client ID peer ID must be " + TrackerClientID.PeerIDLength + " bytes.", nameof(clientID));
+
+            if ((clientID.ClientKey is null) || (clientID.ClientKey.Length != TrackerClientID.ClientKeyLength))
+                throw new ArgumentException("Client ID client key must be " + TrackerClientID.ClientKeyLength + " bytes.", nameof(clientID));
+
             _trackerURI = trackerURI;
 
             _infoHash = infoHash;
@@ -129,6 +142,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     throw new TrackerClientException("Tracker client only supports HTTP & UDP protocols.");
             }
         }
+
+        internal const int InfoHashLength = 20;
 
         internal const int MinAnnounceIntervalSeconds = 30;
         internal const int MaxAnnounceIntervalSeconds = 3600;

@@ -44,13 +44,22 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         public TrackerClientID(byte[] peerID, byte[] clientKey, string httpUserAgent, string httpAcceptEncoding, int numWant, bool compact, bool noPeerID)
         {
-            _peerID = peerID;
-            _clientKey = clientKey;
+            ArgumentNullException.ThrowIfNull(peerID);
+            ArgumentNullException.ThrowIfNull(clientKey);
+
+            if (peerID.Length != PeerIDLength)
+                throw new ArgumentException("Peer ID must be " + PeerIDLength + " bytes.", nameof(peerID));
+
+            if (clientKey.Length != ClientKeyLength)
+                throw new ArgumentException("Client key must be " + ClientKeyLength + " bytes.", nameof(clientKey));
+
+            _peerID = (byte[])peerID.Clone();
+            _clientKey = (byte[])clientKey.Clone();
 
             _httpUserAgent = httpUserAgent;
             _httpAcceptEncoding = httpAcceptEncoding;
 
-            _numWant = numWant;
+            _numWant = ClampNumWant(numWant);
             _compact = compact;
             _noPeerID = noPeerID;
         }
@@ -64,21 +73,30 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         #region private
 
+        // BinaryReader.ReadBytes returns fewer bytes than requested at end of stream, which would leave a short peer id or client key that later
+        // overflows or under-fills the announce request; read the exact length or fail.
+        private static byte[] ReadExactly(BinaryReader bR, int count)
+        {
+            byte[] buffer = new byte[count];
+            bR.BaseStream.ReadExactly(buffer);
+            return buffer;
+        }
+
         private void ReadFrom(BinaryReader bR)
         {
-            if (Encoding.ASCII.GetString(bR.ReadBytes(2)) != "ID")
-                throw new Exception("Invalid TrackerClientID data format.");
+            if (Encoding.ASCII.GetString(ReadExactly(bR, 2)) != "ID")
+                throw new InvalidDataException("Invalid TrackerClientID data format.");
 
             switch (bR.ReadByte())
             {
                 case 1:
-                    _peerID = bR.ReadBytes(20);
-                    _clientKey = bR.ReadBytes(4);
+                    _peerID = ReadExactly(bR, PeerIDLength);
+                    _clientKey = ReadExactly(bR, ClientKeyLength);
 
                     _httpUserAgent = bR.ReadString();
                     _httpAcceptEncoding = bR.ReadString();
 
-                    _numWant = bR.ReadInt32();
+                    _numWant = ClampNumWant(bR.ReadInt32());
                     _compact = bR.ReadBoolean();
                     _noPeerID = bR.ReadBoolean();
                     break;
@@ -91,6 +109,22 @@ namespace TechnitiumLibrary.Net.BitTorrent
         #endregion
 
         #region public static
+
+        public const int PeerIDLength = 20;
+        public const int ClientKeyLength = 4;
+        public const int MaxNumWant = 200;
+
+        // num_want sizes the UDP response buffer and the peer list the tracker is asked for, so a negative or huge persisted value is clamped.
+        public static int ClampNumWant(int numWant)
+        {
+            if (numWant < 0)
+                return 0;
+
+            if (numWant > MaxNumWant)
+                return MaxNumWant;
+
+            return numWant;
+        }
 
         public static byte[] GenerateClientKey()
         {
