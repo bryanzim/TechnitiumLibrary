@@ -1780,6 +1780,28 @@ namespace TechnitiumLibrary.Net.Dns
             return signedDatagram;
         }
 
+        /// <summary>
+        /// Verifies a signed request and reports the name of the configured key that authenticated it.
+        /// </summary>
+        /// <param name="keys">The configured keys, indexed by lower case key name.</param>
+        /// <param name="unsignedRequest">The request with the TSIG record removed when verification succeeds; otherwise <c>null</c>.</param>
+        /// <param name="errorResponse">The error response to send when verification fails; otherwise <c>null</c>.</param>
+        /// <param name="verifiedKeyName">The name of the configured key whose MAC was verified when this method returns <c>true</c>; otherwise <c>null</c>. Use this value, not <see cref="TsigKeyName"/>, for authorization decisions.</param>
+        /// <returns><c>true</c> when the request was authenticated by a configured key.</returns>
+        public bool VerifySignedRequest(IReadOnlyDictionary<string, TsigKey> keys, [NotNullWhen(true)] out DnsDatagram? unsignedRequest, [NotNullWhen(false)] out DnsDatagram? errorResponse, [NotNullWhen(true)] out string? verifiedKeyName)
+        {
+            if (!VerifySignedRequest(keys, out unsignedRequest, out errorResponse))
+            {
+                verifiedKeyName = null;
+                return false;
+            }
+
+            //verification succeeded so the TSIG record name resolves to the configured key that was used to verify the MAC
+            DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
+            verifiedKeyName = keys[ToLowerInvariantAscii(tsigRecord.Name)].KeyName;
+            return true;
+        }
+
         public bool VerifySignedRequest(IReadOnlyDictionary<string, TsigKey> keys, [NotNullWhen(true)] out DnsDatagram? unsignedRequest, [NotNullWhen(false)] out DnsDatagram? errorResponse)
         {
             if (IsResponse)
@@ -2646,6 +2668,12 @@ namespace TechnitiumLibrary.Net.Dns
             }
         }
 
+        /// <summary>
+        /// The key name carried by the TSIG record of this datagram, exactly as received on the wire. This value is <b>unverified</b>:
+        /// it is attacker controlled until the signature is checked and must not be used for authentication or authorization. Use the
+        /// <c>verifiedKeyName</c> output of <see cref="VerifySignedRequest(IReadOnlyDictionary{string, TsigKey}, out DnsDatagram?, out DnsDatagram?, out string?)"/> instead.
+        /// The datagram returned by a successful verification has the TSIG record removed, so this property is <c>null</c> on it.
+        /// </summary>
         public string? TsigKeyName
         {
             get
