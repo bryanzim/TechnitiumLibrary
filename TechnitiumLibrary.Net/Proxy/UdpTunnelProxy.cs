@@ -272,7 +272,8 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         // Pin the first local tunnel peer so another process cannot hijack the return path.
-        // Only loopback peers are eligible; when ownership is known false (Windows PID lookup), refuse the pin.
+        // Only loopback peers are eligible; when ownership is known false (Windows UDP PID lookup), refuse the pin.
+        // Ownership is checked only on the pin attempt so every later datagram does not re-enumerate the UDP table.
         bool TryPinTunnelRemote(EndPoint remoteEndPoint)
         {
             if (remoteEndPoint is null)
@@ -281,12 +282,12 @@ namespace TechnitiumLibrary.Net.Proxy
             if (remoteEndPoint is not IPEndPoint ipPeer || !IPAddress.IsLoopback(ipPeer.Address))
                 return false;
 
-            if (TunnelProxy.PeerOwnedByCurrentProcess(ipPeer) == false)
-                return false;
-
             EndPoint current = _tunnelRemoteEP;
             if (current is null)
             {
+                if (TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer) == false)
+                    return false;
+
                 _tunnelRemoteEP = remoteEndPoint;
                 return true;
             }

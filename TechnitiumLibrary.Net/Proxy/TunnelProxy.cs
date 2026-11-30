@@ -208,6 +208,10 @@ namespace TechnitiumLibrary.Net.Proxy
         // Default uses a Windows TCP table PID lookup; tests may replace this.
         internal static Func<IPEndPoint, bool?> PeerOwnedByCurrentProcess { get; set; } = TryGetWindowsPeerOwnedByCurrentProcess;
 
+        // UDP tunnels use the UDP owner-PID table. The TCP table never contains a UDP peer, so reusing PeerOwnedByCurrentProcess would never refuse.
+        // Tests may replace this.
+        internal static Func<IPEndPoint, bool?> UdpPeerOwnedByCurrentProcess { get; set; } = TryGetWindowsUdpPeerOwnedByCurrentProcess;
+
         internal static bool IsExpectedTunnelPeer(EndPoint? peer, AddressFamily tunnelFamily)
         {
             return IsExpectedTunnelPeerAsync(peer, tunnelFamily, CancellationToken.None).GetAwaiter().GetResult();
@@ -257,6 +261,28 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        // Returns true/false when the Windows UDP owner-PID table identifies the peer; null when unavailable or the row is missing.
+        internal static bool? TryGetWindowsUdpPeerOwnedByCurrentProcess(IPEndPoint peer)
+        {
+            if (!OperatingSystem.IsWindows() || (peer is null))
+                return null;
+
+            try
+            {
+                return UdpPeerOwner.IsOwnedByProcess(peer, Environment.ProcessId);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static int NetworkOrderPort(uint portField)
+        {
+            // The port fields are stored in network byte order in the low-order 16 bits.
+            return (int)(((portField & 0xFF) << 8) | ((portField >> 8) & 0xFF));
+        }
+
         static class TcpPeerOwner
         {
             const int AF_INET = 2;
@@ -289,12 +315,6 @@ namespace TechnitiumLibrary.Net.Proxy
 
             [DllImport("iphlpapi.dll", SetLastError = true)]
             static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
-
-            static int NetworkOrderPort(uint portField)
-            {
-                // The port fields are stored in network byte order in the low-order 16 bits.
-                return (int)(((portField & 0xFF) << 8) | ((portField >> 8) & 0xFF));
-            }
 
             public static bool? IsOwnedByProcess(IPEndPoint peer, int processId)
             {
@@ -338,6 +358,101 @@ namespace TechnitiumLibrary.Net.Proxy
                         for (int i = 0; i < count; i++)
                         {
                             MIB_TCP6ROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_TCP6ROW_OWNER_PID>(row);
+                            if (NetworkOrderPort(entry.localPort) != peerPort)
+                            {
+                                row += stride;
+                                continue;
+                            }
+
+                            Span<byte> local = stackalloc byte[16];
+                            BitConverter.TryWriteBytes(local.Slice(0, 4), entry.localAddr0);
+                            BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
+                            BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
+                            BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
+                            if (local.SequenceEqual(peerBytes))
+                                return unchecked((int)entry.owningPid) == processId;
+
+                            row += stride;
+                        }
+                    }
+
+                    return null; // peer row not found yet
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+        }
+
+        static class UdpPeerOwner
+        {
+            const int AF_INET = 2;
+            const int AF_INET6 = 23;
+            const int UDP_TABLE_OWNER_PID = 1;
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct MIB_UDPROW_OWNER_PID
+            {
+                public uint localAddr;
+                public uint localPort;
+                public uint owningPid;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            struct MIB_UDP6ROW_OWNER_PID
+            {
+                public uint localAddr0, localAddr1, localAddr2, localAddr3;
+                public uint localScopeId;
+                public uint localPort;
+                public uint owningPid;
+            }
+
+            [DllImport("iphlpapi.dll", SetLastError = true)]
+            static extern uint GetExtendedUdpTable(IntPtr pUdpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+            public static bool? IsOwnedByProcess(IPEndPoint peer, int processId)
+            {
+                int family = peer.AddressFamily == AddressFamily.InterNetworkV6 ? AF_INET6 : AF_INET;
+                int size = 0;
+                uint result = GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
+                if ((result != 122) && (result != 0)) // ERROR_INSUFFICIENT_BUFFER or success
+                    return null;
+
+                IntPtr buffer = Marshal.AllocHGlobal(size);
+                try
+                {
+                    result = GetExtendedUdpTable(buffer, ref size, false, family, UDP_TABLE_OWNER_PID, 0);
+                    if (result != 0)
+                        return null;
+
+                    int count = Marshal.ReadInt32(buffer);
+                    IntPtr row = buffer + 4;
+                    int peerPort = peer.Port;
+
+                    if (family == AF_INET)
+                    {
+                        byte[] peerBytes = peer.Address.GetAddressBytes();
+                        uint peerAddr = BitConverter.ToUInt32(peerBytes, 0);
+                        int stride = Marshal.SizeOf<MIB_UDPROW_OWNER_PID>();
+
+                        for (int i = 0; i < count; i++)
+                        {
+                            MIB_UDPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(row);
+                            if ((NetworkOrderPort(entry.localPort) == peerPort) && (entry.localAddr == peerAddr))
+                                return unchecked((int)entry.owningPid) == processId;
+
+                            row += stride;
+                        }
+                    }
+                    else
+                    {
+                        byte[] peerBytes = peer.Address.GetAddressBytes();
+                        int stride = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
+
+                        for (int i = 0; i < count; i++)
+                        {
+                            MIB_UDP6ROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDP6ROW_OWNER_PID>(row);
                             if (NetworkOrderPort(entry.localPort) != peerPort)
                             {
                                 row += stride;

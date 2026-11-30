@@ -155,6 +155,40 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task ALoopbackPeerKnownNotOwnedIsNotPinned()
+        {
+            Func<IPEndPoint, bool?> previous = TunnelProxy.UdpPeerOwnedByCurrentProcess;
+            try
+            {
+                TunnelProxy.UdpPeerOwnedByCurrentProcess = static _ => false;
+
+                using (Socket remote = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                using (Socket peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                using (Socket client = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                {
+                    remote.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                    client.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+                    using (UdpTunnelProxy tunnel = new UdpTunnelProxy(remote, peer.LocalEndPoint))
+                    {
+                        await client.SendToAsync(new byte[] { 1, 2, 3 }, SocketFlags.None, tunnel.TunnelEndPoint);
+
+                        byte[] buffer = new byte[16];
+                        using (CancellationTokenSource timeout = new CancellationTokenSource(300))
+                        {
+                            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => peer.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), timeout.Token).AsTask());
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                TunnelProxy.UdpPeerOwnedByCurrentProcess = previous;
+            }
+        }
+
+        [Fact]
         public async Task DatagramsFromAnotherRemoteAreDropped()
         {
             using (Socket remote = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
