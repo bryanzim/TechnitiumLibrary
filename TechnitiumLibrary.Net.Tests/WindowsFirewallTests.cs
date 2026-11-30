@@ -121,6 +121,78 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void FailedNameVerificationAfterRenameRestoresTheOriginalName()
+        {
+            string current = "Technitium DNS";
+            bool removeCalled = false;
+
+            bool removed = FirewallRuleSelection.TryRemoveAfterRename(
+                name => current = name,
+                () => throw new InvalidOperationException("COM read failed"),
+                "Technitium DNS",
+                "Technitium DNS#deadbeef",
+                () => removeCalled = true);
+
+            Assert.False(removed);
+            Assert.False(removeCalled);
+            Assert.Equal("Technitium DNS", current);
+        }
+
+        [Fact]
+        public void UnexpectedNameAfterRenameRestoresTheOriginalNameWithoutRemoving()
+        {
+            string current = "Technitium DNS";
+            bool removeCalled = false;
+
+            bool removed = FirewallRuleSelection.TryRemoveAfterRename(
+                name => current = name,
+                () => "some other name",
+                "Technitium DNS",
+                "Technitium DNS#deadbeef",
+                () => removeCalled = true);
+
+            Assert.False(removed);
+            Assert.False(removeCalled);
+            Assert.Equal("Technitium DNS", current);
+        }
+
+        [Fact]
+        public void FailedRenameLeavesTheRuleAloneAndSkipsRemove()
+        {
+            int setCalls = 0;
+            bool removeCalled = false;
+
+            bool removed = FirewallRuleSelection.TryRemoveAfterRename(
+                name => { setCalls++; throw new InvalidOperationException("COM set failed"); },
+                () => "Technitium DNS",
+                "Technitium DNS",
+                "Technitium DNS#deadbeef",
+                () => removeCalled = true);
+
+            Assert.False(removed);
+            Assert.False(removeCalled);
+            Assert.Equal(1, setCalls);
+        }
+
+        [Fact]
+        public void SuccessfulRenameAndRemoveReturnsTrue()
+        {
+            string current = "Technitium DNS";
+            bool removeCalled = false;
+
+            bool removed = FirewallRuleSelection.TryRemoveAfterRename(
+                name => current = name,
+                () => current,
+                "Technitium DNS",
+                "Technitium DNS#deadbeef",
+                () => removeCalled = true);
+
+            Assert.True(removed);
+            Assert.True(removeCalled);
+            Assert.Equal("Technitium DNS#deadbeef", current);
+        }
+
+        [Fact]
         public void LegacyPortRulesCoverEveryProfile()
         {
             int[] profiles = FirewallRuleSelection.LegacyProfiles;

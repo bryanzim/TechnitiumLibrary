@@ -204,6 +204,16 @@ namespace TechnitiumLibrary.Net.Firewall
             return name.Substring(0, limit - suffix.Length) + suffix;
         }
 
+        static void RestoreName(Action<string> setName, string originalName)
+        {
+            try
+            {
+                setName(originalName);
+            }
+            catch
+            { }
+        }
+
         // Rename then remove. If remove fails, restore the original name so a live rule is not left mangled.
         internal static bool TryRemoveAfterRename(Action<string> setName, Func<string> getName, string originalName, string uniqueName, Action remove)
         {
@@ -216,23 +226,21 @@ namespace TechnitiumLibrary.Net.Firewall
                 return false;
             }
 
-            if (!string.Equals(getName(), uniqueName, StringComparison.Ordinal))
-                return false;
-
+            // The rule is renamed from here on, so any failure (verifying the name or removing) must put the original name back.
             try
             {
+                if (!string.Equals(getName(), uniqueName, StringComparison.Ordinal))
+                {
+                    RestoreName(setName, originalName);
+                    return false;
+                }
+
                 remove();
                 return true;
             }
             catch
             {
-                try
-                {
-                    setName(originalName);
-                }
-                catch
-                { }
-
+                RestoreName(setName, originalName);
                 return false;
             }
         }
