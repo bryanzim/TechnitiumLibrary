@@ -34,6 +34,8 @@ namespace TechnitiumLibrary.Security.Cryptography
         SymmetricCryptoKey _containerKey;
         PBKDF2 _kdf;
         HMAC _hmac;
+        // 3 = legacy shared AES/HMAC key (still writable so a re-save stays readable); 4 = split keys.
+        byte _containerFormatVersion;
 
         #endregion
 
@@ -153,6 +155,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                             throw new CryptoException("Invalid password or data tampered.");
 
                         _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
+                        _containerFormatVersion = 3;
                         ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
                     }
                     break;
@@ -196,6 +199,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                         _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
                         CryptographicOperations.ZeroMemory(encKey);
+                        _containerFormatVersion = 4;
                         ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
                     }
                     break;
@@ -399,7 +403,10 @@ namespace TechnitiumLibrary.Security.Cryptography
                 RandomNumberGenerator.Fill(iv);
                 _containerKey.IV = iv;
 
-                s.WriteByte(4); // version 4: separate encryption and MAC keys; authenticates the header
+                // Keep writing the loaded format so a legacy v3 container re-saved with the shared key stays readable.
+                // SetPassword upgrades the in-memory keys and format to version 4.
+                byte formatVersion = (_containerFormatVersion == 3) ? (byte)3 : (byte)4;
+                s.WriteByte(formatVersion);
                 s.WriteByte((byte)_containerKey.Algorithm); //CryptoAlgoName
                 s.WriteByte(Convert.ToByte(_containerKey.KeySize / 8)); //KeySizeBytes
                 s.WriteByte(Convert.ToByte(_containerKey.IV.Length)); //IV Size
@@ -472,6 +479,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             _kdf = kdf;
             _containerKey = containerKey;
             _hmac = hmac;
+            _containerFormatVersion = 4;
 
             oldContainerKey?.Dispose();
             oldKdf?.Dispose();
@@ -493,6 +501,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 _containerKey = null;
                 _kdf = null;
                 _hmac = null;
+                _containerFormatVersion = 0;
 
                 oldContainerKey.Dispose();
                 oldKdf?.Dispose();
