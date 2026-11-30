@@ -47,6 +47,19 @@ namespace TechnitiumLibrary.ByteTree
         }
     }
 
+    /// <summary>
+    /// Lock-free byte trie.
+    /// <para>
+    /// Memory use: every node that has at least one child owns a child array of <c>keySpace</c> references, and nodes are not path-compressed.
+    /// Two keys that share a prefix of <c>n</c> bytes therefore allocate about <c>n</c> stem nodes of <c>keySpace * IntPtr.Size</c> bytes each.
+    /// A key is at most <see cref="MaxKeyLength"/> bytes, so one colliding pair costs at most about <c>MaxKeyLength * keySpace * IntPtr.Size</c> bytes
+    /// (roughly 80KB for a DNS key space of 38 and roughly 520KB for the default 256 on 64-bit), and a caller that stores untrusted keys is responsible for
+    /// bounding the number of entries (for example the DNS cache entry limit). Use the smallest key space that covers the key alphabet.
+    /// </para>
+    /// <para>
+    /// Stem nodes left behind by <c>TryRemove</c> are not reclaimed unless the implementation calls <c>CleanThisBranch</c>.
+    /// </para>
+    /// </summary>
     public abstract class ByteTree<TKey, TValue> : IEnumerable<TValue?> where TValue : class?
     {
         #region variables
