@@ -38,8 +38,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         const int SOCKET_POOL_SIZE = 2500;
         static ushort[]? _socketPoolExcludedPorts;
-        static PooledSocket[]? _ipv4PooledSockets;
-        static PooledSocket[]? _ipv6PooledSockets;
+        static volatile PooledSocket[]? _ipv4PooledSockets;
+        static volatile PooledSocket[]? _ipv6PooledSockets;
         static readonly object _poolLock = new object();
 
         #endregion
@@ -158,22 +158,28 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             PooledSocket[]? pooledSockets;
 
-            switch (serverEP.AddressFamily)
+            lock (_poolLock)
             {
-                case AddressFamily.InterNetwork:
-                    pooledSockets = _ipv4PooledSockets;
-                    break;
+                switch (serverEP.AddressFamily)
+                {
+                    case AddressFamily.InterNetwork:
+                        pooledSockets = _ipv4PooledSockets;
+                        break;
 
-                case AddressFamily.InterNetworkV6:
-                    pooledSockets = _ipv6PooledSockets;
-                    break;
+                    case AddressFamily.InterNetworkV6:
+                        pooledSockets = _ipv6PooledSockets;
+                        break;
 
-                default:
-                    throw new NotSupportedException();
+                    default:
+                        throw new NotSupportedException();
+                }
+
+                if (pooledSockets is null)
+                    return new PooledSocket(serverEP.AddressFamily); //pooling not enabled; return new socket
+
+                // Snapshot under the lock so DisposeSocketPool cannot null the array mid-scan.
+                pooledSockets = pooledSockets;
             }
-
-            if (pooledSockets is null)
-                return new PooledSocket(serverEP.AddressFamily); //pooling not enabled; return new socket
 
             int j = RandomNumberGenerator.GetInt32(SOCKET_POOL_SIZE);
 
