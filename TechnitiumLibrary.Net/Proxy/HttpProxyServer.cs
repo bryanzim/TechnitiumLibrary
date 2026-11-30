@@ -436,11 +436,23 @@ namespace TechnitiumLibrary.Net.Proxy
         /// True for loopback, private, link-local, CGNAT, multicast, unspecified and cloud-metadata literals, plus localhost-style and metadata host names.
         /// </summary>
         /// <remarks>
+        /// Blocked statically (no DNS lookup): IP literals (including the integer/hex/octal forms <see cref="IPAddress.TryParse(string, out IPAddress)"/> accepts and
+        /// bracketed IPv6); localhost-style and local-zone names (single-label names, <c>*.localhost</c>, <c>*.local</c>, <c>*.internal</c>, <c>*.lan</c>,
+        /// <c>*.home.arpa</c>, <c>*.localdomain</c>, <c>*.corp</c>, <c>*.intranet</c>, <c>*.home</c>, <c>*.private</c>, <c>*.svc</c>, reverse <c>*.in-addr.arpa</c>/<c>*.ip6.arpa</c>,
+        /// metadata names); and names that embed a private/loopback/link-local/metadata IP literal as wildcard-DNS style labels such as
+        /// <c>10.0.0.5.nip.io</c>, <c>app.169.254.169.254.xip.io</c>, <c>10-0-0-5.sslip.io</c>, <c>app-127-0-0-1.nip.io</c> or <c>fe80--1.sslip.io</c>
+        /// (see <see cref="HasEmbeddedLocalIPLiteral"/>). Still best-effort only: any other name (including a name whose A/AAAA record points at a private
+        /// address, DNS rebinding, or an encoded form not listed above) is not caught here.
+        /// <para>
         /// This is a best-effort check on the literal address or the host NAME only; it never resolves anything. On paths where the name is handed to a
         /// remotely resolving upstream (HTTP/SOCKS proxy, Tor, a mixed load balancer picking such a child) a name that is not on the denylist but resolves
         /// to a local/private address at the upstream is not caught, so the upstream must enforce egress policy itself. Paths that resolve locally
         /// (see <see cref="ResolveDestinationNotSelfAsync"/> and the filtered connect in <see cref="LoadBalancingProxyServerConnectionManager"/>) additionally
         /// check the resolved addresses.
+        /// </para>
+        /// <para>
+        /// Names that cannot be resolved locally (e.g. <c>.onion</c>) are never flagged unless they match one of the static rules above.
+        /// </para>
         /// </remarks>
         internal static bool IsLocalDestination(EndPoint destination)
         {
@@ -457,10 +469,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
                         host = host.Trim().TrimEnd('.');
 
+                        if ((host.Length > 2) && (host[0] == '[') && (host[^1] == ']'))
+                            host = host.Substring(1, host.Length - 2);
+
                         if (IPAddress.TryParse(host, out IPAddress? literal))
                             return NetUtilities.IsPrivateIP(literal);
 
-                        return IsLoopbackHostName(host) || IsInternalHostName(host);
+                        return IsLoopbackHostName(host) || IsInternalHostName(host) || HasEmbeddedLocalIPLiteral(host);
                     }
 
                 default:
@@ -469,7 +484,7 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         static readonly string[] _internalHostExactNames = ["localhost.localdomain", "ip6-localhost", "ip6-loopback", "ip6-localnet", "metadata", "metadata.goog", "instance-data"];
-        static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa", ".corp", ".intranet", ".home", ".private"];
+        static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa", ".corp", ".intranet", ".home", ".private", ".svc", ".in-addr.arpa", ".ip6.arpa"];
 
         // Host names that name the local machine, the local network, or a cloud metadata service: any single-label name (resolved via search domains or hosts files),
         // localhost.localdomain, ip6-*, *.local, *.internal, *.lan, *.home.arpa, *.corp, *.intranet, *.home, *.private, metadata.goog, instance-data.
@@ -502,6 +517,109 @@ namespace TechnitiumLibrary.Net.Proxy
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// True when the host name embeds an IP literal in wildcard-DNS style (nip.io, xip.io, sslip.io, traefik.me, ...) that is private/loopback/link-local/metadata:
+        /// four consecutive dot-separated decimal labels (<c>10.0.0.5.nip.io</c>, <c>www.10.0.0.5</c>), four consecutive dash-separated decimal groups inside a label
+        /// (<c>10-0-0-5.sslip.io</c>, <c>app-10-0-0-5.nip.io</c>), or a dash-encoded IPv6 label (<c>fe80--1.sslip.io</c>). Never resolves anything.
+        /// </summary>
+        internal static bool HasEmbeddedLocalIPLiteral(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            string[] labels = host.Split('.');
+
+            //contiguous dotted quad in labels
+            for (int i = 0; i + 4 <= labels.Length; i++)
+            {
+                if (TryParseDecimalQuad(labels, i, out IPAddress? quad) && NetUtilities.IsPrivateIP(quad))
+                    return true;
+            }
+
+            foreach (string label in labels)
+            {
+                if (label.IndexOf('-') < 0)
+                    continue;
+
+                //dash separated quad anywhere in the label
+                string[] parts = label.Split('-');
+                for (int i = 0; i + 4 <= parts.Length; i++)
+                {
+                    if (TryParseDecimalQuad(parts, i, out IPAddress? quad) && NetUtilities.IsPrivateIP(quad))
+                        return true;
+                }
+
+                //dash encoded IPv6 (sslip.io style), e.g. fe80--1 or --1 or 0-0-0-0-0-0-0-1
+                if (IsDashEncodedIPv6Candidate(label) && IPAddress.TryParse(label.Replace('-', ':'), out IPAddress? v6) && (v6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6))
+                {
+                    if (NetUtilities.IsPrivateIP(v6))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        static bool IsDashEncodedIPv6Candidate(string label)
+        {
+            if (label.Length < 3)
+                return false;
+
+            foreach (char c in label)
+            {
+                if (!(c == '-' || char.IsAsciiHexDigit(c)))
+                    return false;
+            }
+
+            int dashes = 0;
+            foreach (char c in label)
+            {
+                if (c == '-')
+                    dashes++;
+            }
+
+            return dashes >= 2;
+        }
+
+        static bool TryParseDecimalQuad(string[] parts, int start, out IPAddress? address)
+        {
+            Span<byte> octets = stackalloc byte[4];
+
+            for (int i = 0; i < 4; i++)
+            {
+                string part = parts[start + i];
+                if ((part.Length < 1) || (part.Length > 3))
+                {
+                    address = null;
+                    return false;
+                }
+
+                int value = 0;
+                foreach (char c in part)
+                {
+                    if (!char.IsAsciiDigit(c))
+                    {
+                        address = null;
+                        return false;
+                    }
+
+                    value = (value * 10) + (c - '0');
+                }
+
+                if (value > 255)
+                {
+                    address = null;
+                    return false;
+                }
+
+                octets[i] = (byte)value;
+            }
+
+            address = new IPAddress(octets);
+            return true;
         }
 
         internal static bool IsLoopbackHostName(string host)
