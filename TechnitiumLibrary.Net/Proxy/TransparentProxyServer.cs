@@ -374,7 +374,10 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (_blockLocalDestinations && HttpProxyServer.IsLocalDestination(originalDestinationEP))
                         return;
 
-                    _remoteSocket = await _connectionManager.ConnectAsync(originalDestinationEP);
+                    // Dispose can run while connect is still in flight; assign under the same lock Dispose uses.
+                    Socket remote = await _connectionManager.ConnectAsync(originalDestinationEP);
+                    if (!HttpProxyServer.TryAssignSocket(_disposeLock, ref _disposed, ref _remoteSocket, remote))
+                        return;
 
                     _ = _localSocket.PipeToAsync(_remoteSocket, 64 * 1024, HttpProxyServer.ForwardBodyIdleTimeout).ContinueWith(delegate (Task prevTask) { Dispose(); });
                     dontDispose = true;
