@@ -495,9 +495,10 @@ namespace TechnitiumLibrary.Net.Proxy
             readonly LoadBalancingProxyServerConnectionManager _owner;
             readonly IProxyServerUdpAssociateHandler _inner;
             readonly AddressFamily _family;
-            readonly Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates)>>(StringComparer.OrdinalIgnoreCase);
-            readonly LinkedList<(string Key, List<IPAddress>? Candidates)> _resolvedOrder = new LinkedList<(string Key, List<IPAddress>? Candidates)>();
+            readonly Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates, long ExpiresTick)>> _resolvedDestinations = new Dictionary<string, LinkedListNode<(string Key, List<IPAddress>? Candidates, long ExpiresTick)>>(StringComparer.OrdinalIgnoreCase);
+            readonly LinkedList<(string Key, List<IPAddress>? Candidates, long ExpiresTick)> _resolvedOrder = new LinkedList<(string Key, List<IPAddress>? Candidates, long ExpiresTick)>();
             const int MaxCachedDestinations = 256;
+            const int NegativeResolveTtlMs = 30000;
 
             public FilteringUdpAssociateHandler(LoadBalancingProxyServerConnectionManager owner, IProxyServerUdpAssociateHandler inner, AddressFamily family)
             {
@@ -548,14 +549,22 @@ namespace TechnitiumLibrary.Net.Proxy
 
                 lock (_resolvedDestinations)
                 {
-                    if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, List<IPAddress>? Candidates)>? node))
+                    if (_resolvedDestinations.TryGetValue(key, out LinkedListNode<(string Key, List<IPAddress>? Candidates, long ExpiresTick)>? node))
                     {
-                        _resolvedOrder.Remove(node);
-                        _resolvedOrder.AddFirst(node);
-                        if (node.Value.Candidates is null)
-                            throw new SocketException((int)SocketError.AccessDenied);
+                        if ((node.Value.Candidates is null) && (node.Value.ExpiresTick > 0) && (Environment.TickCount64 >= node.Value.ExpiresTick))
+                        {
+                            _resolvedOrder.Remove(node);
+                            _resolvedDestinations.Remove(key);
+                        }
+                        else
+                        {
+                            _resolvedOrder.Remove(node);
+                            _resolvedOrder.AddFirst(node);
+                            if (node.Value.Candidates is null)
+                                throw new SocketException((int)SocketError.AccessDenied);
 
-                        return node.Value.Candidates;
+                            return node.Value.Candidates;
+                        }
                     }
                 }
 
@@ -563,6 +572,10 @@ namespace TechnitiumLibrary.Net.Proxy
                 try
                 {
                     candidates = await _owner.ResolveFilteredAsync(domain, _family, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
                 }
                 catch (SocketException)
                 {
@@ -583,12 +596,13 @@ namespace TechnitiumLibrary.Net.Proxy
 
                     while (_resolvedDestinations.Count >= MaxCachedDestinations)
                     {
-                        LinkedListNode<(string Key, List<IPAddress>? Candidates)> last = _resolvedOrder.Last!;
+                        LinkedListNode<(string Key, List<IPAddress>? Candidates, long ExpiresTick)> last = _resolvedOrder.Last!;
                         _resolvedOrder.RemoveLast();
                         _resolvedDestinations.Remove(last.Value.Key);
                     }
 
-                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, candidates));
+                    long expires = (candidates is null) ? Environment.TickCount64 + NegativeResolveTtlMs : 0;
+                    _resolvedDestinations[key] = _resolvedOrder.AddFirst((key, candidates, expires));
                 }
             }
 
