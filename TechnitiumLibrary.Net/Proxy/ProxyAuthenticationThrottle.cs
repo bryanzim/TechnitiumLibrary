@@ -59,7 +59,24 @@ namespace TechnitiumLibrary.Net.Proxy
 
         public bool Authenticate(string username, string password, IPAddress? clientAddress)
         {
-            return AuthenticateAsync(username, password, clientAddress, CancellationToken.None).GetAwaiter().GetResult();
+            string? key = ClientKey(clientAddress);
+            if (key is null)
+                return _inner.Authenticate(username, password, clientAddress);
+
+            SourceState state = _states.GetOrAdd(key, _ => new SourceState());
+            TrimIfNeeded();
+            state.Gate.Wait();
+            try
+            {
+                if (IsBlocked(state))
+                    return false;
+
+                return FinishAuthenticate(state, _inner.Authenticate(username, password, clientAddress));
+            }
+            finally
+            {
+                state.Gate.Release();
+            }
         }
 
         public async Task<bool> AuthenticateAsync(string username, string password, IPAddress? clientAddress, CancellationToken cancellationToken = default)
@@ -70,41 +87,46 @@ namespace TechnitiumLibrary.Net.Proxy
 
             SourceState state = _states.GetOrAdd(key, _ => new SourceState());
             TrimIfNeeded();
-
             await state.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                long now = Environment.TickCount64;
-                long blockedUntil = Volatile.Read(ref state.BlockedUntilTick);
-                if (blockedUntil > now)
-                {
-                    // Stay in the penalty window without sleeping a pool thread: reject until the window ends.
-                    // Callers that prefer to wait can retry after BlockedUntil.
+                if (IsBlocked(state))
                     return false;
-                }
 
                 bool ok = await _inner.AuthenticateAsync(username, password, clientAddress, cancellationToken).ConfigureAwait(false);
-
-                if (ok)
-                {
-                    // Successful auth ends the block but keeps a reduced failure score so a stolen session
-                    // cannot fully reset a hot source by alternating one good password with guesses.
-                    int failures = Volatile.Read(ref state.Failures);
-                    if (failures > 0)
-                        Volatile.Write(ref state.Failures, failures / 2);
-                    Volatile.Write(ref state.BlockedUntilTick, 0);
-                    return true;
-                }
-
-                int nextFailures = Interlocked.Increment(ref state.Failures);
-                long delayMs = (long)DelayFor(nextFailures).TotalMilliseconds;
-                Volatile.Write(ref state.BlockedUntilTick, Environment.TickCount64 + delayMs);
-                return false;
+                return FinishAuthenticate(state, ok);
             }
             finally
             {
                 state.Gate.Release();
             }
+        }
+
+        static bool IsBlocked(SourceState state)
+        {
+            return Volatile.Read(ref state.BlockedUntilTick) > Environment.TickCount64;
+        }
+
+        bool FinishAuthenticate(SourceState state, bool ok)
+        {
+            if (IsBlocked(state))
+                return false;
+
+            if (ok)
+            {
+                // Successful auth ends the block but keeps a reduced failure score so a stolen session
+                // cannot fully reset a hot source by alternating one good password with guesses.
+                int failures = Volatile.Read(ref state.Failures);
+                if (failures > 0)
+                    Volatile.Write(ref state.Failures, failures / 2);
+                Volatile.Write(ref state.BlockedUntilTick, 0);
+                return true;
+            }
+
+            int nextFailures = Interlocked.Increment(ref state.Failures);
+            long delayMs = (long)DelayFor(nextFailures).TotalMilliseconds;
+            Volatile.Write(ref state.BlockedUntilTick, Environment.TickCount64 + delayMs);
+            return false;
         }
 
         TimeSpan DelayFor(int failures)
