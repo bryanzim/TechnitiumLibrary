@@ -683,6 +683,55 @@ namespace TechnitiumLibrary.Net.Proxy
 
         #endregion
 
+        // Copies a request body to the origin using the session watchdog shared with the origin-to-client copy: bytes moved here keep the
+        // download direction alive and download traffic keeps a slow upload alive. Fails with TimeoutException once the watchdog fires.
+        internal static async Task CopyBodyWithWatchdogAsync(Stream source, Stream destination, IdleWatchdog watchdog, bool chunked = false)
+        {
+            byte[] buffer = new byte[chunked ? 8192 : 64 * 1024];
+
+            while (true)
+            {
+                int bytesRead;
+
+                try
+                {
+                    bytesRead = await source.ReadAsync(buffer, 0, buffer.Length, watchdog.Token);
+                }
+                catch (OperationCanceledException) when (watchdog.IsIdle)
+                {
+                    throw new TimeoutException();
+                }
+
+                if (bytesRead < 1)
+                    break;
+
+                watchdog.Touch();
+
+                try
+                {
+                    if (chunked)
+                    {
+                        await destination.WriteAsync(Encoding.ASCII.GetBytes(bytesRead.ToString("X") + "\r\n"), watchdog.Token);
+                        await destination.WriteAsync(buffer.AsMemory(0, bytesRead), watchdog.Token);
+                        await destination.WriteAsync(Encoding.ASCII.GetBytes("\r\n"), watchdog.Token);
+                    }
+                    else
+                    {
+                        await destination.WriteAsync(buffer.AsMemory(0, bytesRead), watchdog.Token);
+                    }
+                }
+                catch (OperationCanceledException) when (watchdog.IsIdle)
+                {
+                    throw new TimeoutException();
+                }
+
+                watchdog.Touch();
+            }
+
+            if (chunked)
+                await destination.WriteAsync(Encoding.ASCII.GetBytes("0\r\n\r\n"), watchdog.Token);
+        }
+
         internal sealed class OriginCopyGate
         {
             int _generation;
@@ -754,6 +803,10 @@ namespace TechnitiumLibrary.Net.Proxy
             Socket _remoteSocket;
             readonly OriginCopyGate _originCopy = new OriginCopyGate();
 
+            // One watchdog per plain-HTTP session, shared by the origin-to-client copy and the request-body forward so traffic in either
+            // direction keeps a long upload (or a long download) alive. Created lazily; disposed with the session.
+            IdleWatchdog? _httpIdleWatchdog;
+
             #endregion
 
             #region constructor
@@ -790,6 +843,7 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         _localSocket?.Dispose();
                         _remoteSocket?.Dispose();
+                        _httpIdleWatchdog?.Dispose();
                     }
 
                     _disposed = true;
@@ -996,6 +1050,9 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             ep = await ResolveDestinationNotSelfAsync(ep, _proxyLocalEP, _connectionManager.ResolvesDestinationsLocally, blockLocalDestinations: _blockLocalDestinations);
 
+                            IdleWatchdog idleWatchdog = _httpIdleWatchdog ??= new IdleWatchdog(ForwardBodyIdleTimeout);
+                            idleWatchdog.Touch();
+
                             if (!CanReuseUpstream(ep, username, lastEP, lastUsername, _remoteSocket?.Connected ?? false))
                             {
                                 int originGeneration = await _originCopy.StopAndWaitAsync(delegate
@@ -1027,7 +1084,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 lastUsername = username;
 
                                 //copy remote socket to local socket only after the previous copy has stopped writing
-                                Task originCopy = _remoteSocket.CopyToAsync(_localSocket, 64 * 1024, ForwardBodyIdleTimeout);
+                                Task originCopy = SocketExtensions.CopyWithWatchdogAsync(_remoteSocket, _localSocket, 64 * 1024, idleWatchdog);
                                 _originCopy.Attach(originCopy);
                                 _ = originCopy.ContinueWith(delegate (Task prevTask)
                                 {
@@ -1060,10 +1117,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             if (httpRequest.InputStream != null)
                             {
-                                if (framing.Chunked)
-                                    await WriteChunkedBodyAsync(httpRequest.InputStream, remoteStream);
-                                else
-                                    await httpRequest.InputStream.CopyToAsync(remoteStream, ForwardBodyIdleTimeout);
+                                await CopyBodyWithWatchdogAsync(httpRequest.InputStream, remoteStream, idleWatchdog, framing.Chunked);
                             }
 
                             await remoteStream.FlushAsync();
@@ -1081,24 +1135,6 @@ namespace TechnitiumLibrary.Net.Proxy
                     if (!dontDispose)
                         Dispose();
                 }
-            }
-
-            static async Task WriteChunkedBodyAsync(Stream body, Stream destination)
-            {
-                byte[] buffer = new byte[8192];
-
-                while (true)
-                {
-                    int bytesRead = await body.ReadAsync(buffer);
-                    if (bytesRead < 1)
-                        break;
-
-                    await destination.WriteAsync(Encoding.ASCII.GetBytes(bytesRead.ToString("X") + "\r\n"));
-                    await destination.WriteAsync(buffer.AsMemory(0, bytesRead));
-                    await destination.WriteAsync(Encoding.ASCII.GetBytes("\r\n"));
-                }
-
-                await destination.WriteAsync(Encoding.ASCII.GetBytes("0\r\n\r\n"));
             }
 
             #endregion
