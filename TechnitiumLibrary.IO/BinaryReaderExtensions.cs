@@ -27,11 +27,15 @@ namespace TechnitiumLibrary.IO
     {
         const int MaxBufferLength = 16 * 1024 * 1024;
 
+        // A non-seekable stream cannot confirm the remaining length, so a peer-supplied length prefix is only trusted as far as data actually arrives:
+        // the buffer grows in steps of at most this size instead of allocating the full (up to 16MB) length up-front.
+        const int ChunkLength = 64 * 1024;
+
         public static byte[] ReadBuffer(this BinaryReader bR)
         {
             int length = ReadLength(bR);
             EnsureBufferLength(bR.BaseStream, length);
-            return bR.BaseStream.ReadExactly(length);
+            return ReadBounded(bR.BaseStream, length);
         }
 
         public static byte[] ReadExactBytes(this BinaryReader bR, int count)
@@ -44,11 +48,7 @@ namespace TechnitiumLibrary.IO
 
             EnsureBufferLength(bR.BaseStream, count);
 
-            byte[] buffer = bR.ReadBytes(count);
-            if (buffer.Length != count)
-                throw new EndOfStreamException();
-
-            return buffer;
+            return ReadBounded(bR.BaseStream, count);
         }
 
         public static int ReadLength(this BinaryReader bR)
@@ -74,6 +74,29 @@ namespace TechnitiumLibrary.IO
             {
                 return length1;
             }
+        }
+
+        static byte[] ReadBounded(Stream s, int length)
+        {
+            if (s.CanSeek || (length <= ChunkLength))
+                return s.ReadExactly(length); //remaining length was verified (seekable) or the allocation is already small
+
+            byte[] buffer = new byte[ChunkLength];
+            int filled = 0;
+
+            while (filled < length)
+            {
+                if (filled == buffer.Length)
+                    Array.Resize(ref buffer, (int)Math.Min((long)buffer.Length * 2, length)); //grow only after the previous chunk was fully received
+
+                int read = s.Read(buffer, filled, buffer.Length - filled);
+                if (read < 1)
+                    throw new EndOfStreamException();
+
+                filled += read;
+            }
+
+            return buffer;
         }
 
         static void EnsureBufferLength(Stream s, int length)
