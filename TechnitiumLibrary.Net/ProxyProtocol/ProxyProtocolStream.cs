@@ -220,6 +220,10 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                         throw new InvalidOperationException();
                 }
 
+                // The parse above ran on everything buffered so far, including the final read that filled the buffer.
+                if (proxy._length >= proxy._buffer.Length)
+                    break;
+
                 bytesRead = await baseStream.ReadAsync(proxy._buffer.AsMemory(proxy._length, proxy._buffer.Length - proxy._length), cancellationToken);
                 if (bytesRead < 1)
                     throw new EndOfStreamException();
@@ -227,7 +231,7 @@ namespace TechnitiumLibrary.Net.ProxyProtocol
                 proxy._length += bytesRead;
                 proxy._offset = proxy._length - bytesRead;
             }
-            while (proxy._length < proxy._buffer.Length);
+            while (true);
 
             throw new InvalidDataException("Failed to parse PROXY protocol from the stream.");
         }
