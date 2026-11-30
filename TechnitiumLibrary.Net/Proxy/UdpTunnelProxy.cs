@@ -271,6 +271,10 @@ namespace TechnitiumLibrary.Net.Proxy
             return AddressFamily.InterNetwork;
         }
 
+        // Negatively cached peer after an ownership refusal so a local flooder cannot force a UDP-table scan per datagram.
+        IPEndPoint? _deniedTunnelPeer;
+        long _deniedTunnelPeerUntilTick;
+
         // Pin the first local tunnel peer so another process cannot hijack the return path.
         // Only loopback peers are eligible; when ownership is known false (Windows UDP PID lookup), refuse the pin.
         // Ownership is checked only on the pin attempt so every later datagram does not re-enumerate the UDP table.
@@ -285,8 +289,16 @@ namespace TechnitiumLibrary.Net.Proxy
             EndPoint current = _tunnelRemoteEP;
             if (current is null)
             {
-                if (TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer) == false)
+                IPEndPoint? denied = _deniedTunnelPeer;
+                if ((denied is not null) && IsExpectedRemote(denied, ipPeer) && (Volatile.Read(ref _deniedTunnelPeerUntilTick) > Environment.TickCount64))
                     return false;
+
+                if (TunnelProxy.UdpPeerOwnedByCurrentProcess(ipPeer) == false)
+                {
+                    _deniedTunnelPeer = new IPEndPoint(ipPeer.Address, ipPeer.Port);
+                    Volatile.Write(ref _deniedTunnelPeerUntilTick, Environment.TickCount64 + 500);
+                    return false;
+                }
 
                 _tunnelRemoteEP = remoteEndPoint;
                 return true;

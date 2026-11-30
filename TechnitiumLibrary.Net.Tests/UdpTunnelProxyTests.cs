@@ -155,6 +155,23 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void WindowsUdpOwnershipRecognizesWildcardBoundSenders()
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            using (Socket sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+            {
+                // Auto-bind to 0.0.0.0:ephemeral; the peer is observed as 127.0.0.1:port.
+                sender.SendTo(new byte[] { 1 }, new IPEndPoint(IPAddress.Loopback, 1));
+                IPEndPoint local = (IPEndPoint)sender.LocalEndPoint!;
+                IPEndPoint seenAsLoopback = new IPEndPoint(IPAddress.Loopback, local.Port);
+
+                Assert.True(TunnelProxy.TryGetWindowsUdpPeerOwnedByCurrentProcess(seenAsLoopback));
+            }
+        }
+
+        [Fact]
         public async Task ALoopbackPeerKnownNotOwnedIsNotPinned()
         {
             Func<IPEndPoint, bool?> previous = TunnelProxy.UdpPeerOwnedByCurrentProcess;

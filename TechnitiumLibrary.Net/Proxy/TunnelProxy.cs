@@ -430,6 +430,12 @@ namespace TechnitiumLibrary.Net.Proxy
                     IntPtr row = buffer + 4;
                     int peerPort = peer.Port;
 
+                    // Auto-bound UDP sockets appear as 0.0.0.0:port / [::]:port even when the peer is seen as 127.0.0.1:port.
+                    // Match exact and wildcard rows; any foreign PID on those rows means not owned by us.
+                    bool sawSelf = false;
+                    bool sawOther = false;
+                    bool sawAny = false;
+
                     if (family == AF_INET)
                     {
                         byte[] peerBytes = peer.Address.GetAddressBytes();
@@ -439,8 +445,14 @@ namespace TechnitiumLibrary.Net.Proxy
                         for (int i = 0; i < count; i++)
                         {
                             MIB_UDPROW_OWNER_PID entry = Marshal.PtrToStructure<MIB_UDPROW_OWNER_PID>(row);
-                            if ((NetworkOrderPort(entry.localPort) == peerPort) && (entry.localAddr == peerAddr))
-                                return unchecked((int)entry.owningPid) == processId;
+                            if ((NetworkOrderPort(entry.localPort) == peerPort) && ((entry.localAddr == peerAddr) || (entry.localAddr == 0)))
+                            {
+                                sawAny = true;
+                                if (unchecked((int)entry.owningPid) == processId)
+                                    sawSelf = true;
+                                else
+                                    sawOther = true;
+                            }
 
                             row += stride;
                         }
@@ -449,6 +461,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     {
                         byte[] peerBytes = peer.Address.GetAddressBytes();
                         int stride = Marshal.SizeOf<MIB_UDP6ROW_OWNER_PID>();
+                        Span<byte> local = stackalloc byte[16];
+                        Span<byte> wildcard = stackalloc byte[16];
 
                         for (int i = 0; i < count; i++)
                         {
@@ -459,17 +473,29 @@ namespace TechnitiumLibrary.Net.Proxy
                                 continue;
                             }
 
-                            Span<byte> local = stackalloc byte[16];
                             BitConverter.TryWriteBytes(local.Slice(0, 4), entry.localAddr0);
                             BitConverter.TryWriteBytes(local.Slice(4, 4), entry.localAddr1);
                             BitConverter.TryWriteBytes(local.Slice(8, 4), entry.localAddr2);
                             BitConverter.TryWriteBytes(local.Slice(12, 4), entry.localAddr3);
-                            if (local.SequenceEqual(peerBytes))
-                                return unchecked((int)entry.owningPid) == processId;
+                            bool isWildcard = local.SequenceEqual(wildcard);
+                            if (local.SequenceEqual(peerBytes) || isWildcard)
+                            {
+                                sawAny = true;
+                                if (unchecked((int)entry.owningPid) == processId)
+                                    sawSelf = true;
+                                else
+                                    sawOther = true;
+                            }
 
                             row += stride;
                         }
                     }
+
+                    if (sawOther)
+                        return false;
+
+                    if (sawSelf)
+                        return true;
 
                     return null; // peer row not found yet
                 }
