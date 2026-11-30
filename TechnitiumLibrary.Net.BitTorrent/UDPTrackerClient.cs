@@ -215,8 +215,12 @@ namespace TechnitiumLibrary.Net.BitTorrent
             if ((length < 8) || (buffer[0] != 0) || (buffer[1] != 0) || (buffer[2] != 0) || (buffer[3] != 3))
                 return;
 
-            string message = Encoding.UTF8.GetString(buffer, 8, length - 8);
-            if (message.Length == 0)
+            //the message is attacker-controlled: truncate and strip control characters the same way as the HTTP tracker failure reason
+            string message = length > 8
+                ? TrackerClient.FormatTrackerFailureReason(new Bencoding(BencodingType.String, buffer.AsSpan(8, Math.Min(length - 8, 256)).ToArray()))
+                : "";
+
+            if (message.Trim().Length == 0)
                 message = "Tracker returned an error.";
 
             throw new TrackerClientException(message);

@@ -672,10 +672,32 @@ namespace TechnitiumLibrary.Net.Mail
             throw new Pop3Exception(message);
         }
 
+        internal const int MaxServerTextLength = 256;
+
+        // The text after -ERR is server-controlled: truncate it and replace control characters (CR/LF/ESC/NUL...) so it cannot forge log lines or
+        // terminal output when the exception message is shown, the same way as TrackerClient.FormatTrackerFailureReason.
+        internal static string FormatServerText(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return "";
+
+            if (text.Length > MaxServerTextLength)
+                text = text.Substring(0, MaxServerTextLength);
+
+            char[] buffer = text.ToCharArray();
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                if ((buffer[i] < 0x20) || (buffer[i] == 0x7F))
+                    buffer[i] = ' ';
+            }
+
+            return new string(buffer);
+        }
+
         static string Pop3ErrorText(string response)
         {
             if ((response.Length > 5) && (response[4] == ' '))
-                return response.Substring(5);
+                return FormatServerText(response.Substring(5));
 
             return "";
         }
