@@ -37,6 +37,7 @@ namespace TechnitiumLibrary.Net.Tests
                             await peer.SendToAsync(new byte[] { 0, 0, 0, 0x02, 0, 0 }, SocketFlags.None, udp.LocalEndPoint); // unknown ATYP
                             await peer.SendToAsync(new byte[] { 0, 0, 0, 0x01, 127, 0, 0 }, SocketFlags.None, udp.LocalEndPoint); // truncated IPv4
                             await peer.SendToAsync(new byte[] { 0, 0, 0, 0x03, 5, (byte)'a' }, SocketFlags.None, udp.LocalEndPoint); // truncated domain
+                            await peer.SendToAsync(new byte[] { 0, 0, 0, 0x03, 1, 0xC3, 0, 53, 1 }, SocketFlags.None, udp.LocalEndPoint); // non-ASCII domain
                             await peer.SendToAsync(Ipv4Datagram(IPAddress.Loopback, 53, new byte[] { 0x68, 0x69 }), SocketFlags.None, udp.LocalEndPoint);
 
                             byte[] buffer = new byte[16];

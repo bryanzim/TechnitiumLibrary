@@ -21,7 +21,6 @@ using System;
 using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Dns;
@@ -305,7 +304,17 @@ namespace TechnitiumLibrary.Net.Proxy
                             Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
                             Array.Reverse(port);
 
-                            string domain = Encoding.ASCII.GetString(address);
+                            string domain;
+                            try
+                            {
+                                // Match SOCKS TCP endpoint parsing: reject empty/non-ASCII domain bytes (RFC 1928).
+                                domain = SocksProxyServer.DecodeAsciiDomainName(address);
+                            }
+                            catch (SocksProxyException)
+                            {
+                                continue;
+                            }
+
                             ushort domainPort = BitConverter.ToUInt16(port, 0);
                             if (IPAddress.TryParse(domain, out IPAddress ipAddress))
                                 remoteEP = new IPEndPoint(ipAddress, domainPort);
