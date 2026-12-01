@@ -278,9 +278,17 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             try
             {
-                //add transaction in lock
-                while (!_transactions.TryAdd(request.Identifier, transaction))
-                    request.SetRandomIdentifier();
+                //RFC 8945 §4.3: the TSIG MAC covers the message ID, so an already signed query cannot be remapped onto a free ID.
+                if (request.IsSigned)
+                {
+                    if (!_transactions.TryAdd(request.Identifier, transaction))
+                        throw new IOException("Cannot change the DNS message ID of a TSIG-signed query for name server [" + _server.ToString() + "]; the identifier is already in use.");
+                }
+                else
+                {
+                    while (!_transactions.TryAdd(request.Identifier, transaction))
+                        request.SetRandomIdentifier();
+                }
 
                 //get connection
                 Stream tcpStream = await GetConnectionAsync(cancellationToken);
@@ -368,9 +376,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                 retry++;
 
+                Transaction? transaction = null;
+
                 try
                 {
-                    Transaction transaction = new Transaction(request);
+                    transaction = new Transaction(request);
 
                     Task<bool> sendAsyncTask = SendDnsDatagramAsync(request, timeout, transaction, cancellationToken);
                     if (firstSendAsyncTask is null)
@@ -458,8 +468,12 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 }
                 finally
                 {
-                    if (_transactions.TryRemove(request.Identifier, out Transaction? transaction))
+                    if (transaction is not null)
+                    {
+                        //Only this attempt's transaction. A signed query that lost the ID race must not drop the transaction that already owns it.
+                        _transactions.TryRemove(new KeyValuePair<ushort, Transaction>(request.Identifier, transaction));
                         transaction.Dispose();
+                    }
                 }
             }
 
