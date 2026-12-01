@@ -24,6 +24,11 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal((ushort)60485, dnsKey.ComputedKeyTag);
             Assert.Equal((ushort)60485, ds.KeyTag);
             Assert.Equal("2BB183AF5F22588179A53B0A98631FAD1A292118", Convert.ToHexString(ds.Digest));
+            Assert.True(dnsKey.IsDnsKeyValid("dskey.example.com", ds));
+
+            byte[] tampered = (byte[])ds.Digest.Clone();
+            tampered[0] ^= 0xFF;
+            Assert.False(dnsKey.IsDnsKeyValid("dskey.example.com", new DnsDSRecordData(ds.KeyTag, ds.Algorithm, ds.DigestType, tampered)));
         }
 
         [Fact]

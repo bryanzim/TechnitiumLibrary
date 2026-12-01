@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -349,9 +350,8 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         // When names are resolved by the chained proxy the allow-list only holds the "domain:port" key, so a reply from the resolved IP can never match it.
-        // The first reply IP seen for a recorded domain port is pinned, and every later reply for that port must come from the same IP:port, so a
-        // different host (or a spoofed source) cannot answer on that port. Without a recorded domain on the port nothing is accepted.
-        internal static bool IsAllowedUdpSource(ConcurrentDictionary<string, long> allowedRemotes, EndPoint source, ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies)
+        // Pin per domain:port destination (not per port alone) so two DNS names on port 53 cannot share one attacker-won pin.
+        internal static bool IsAllowedUdpSource(ConcurrentDictionary<string, long> allowedRemotes, EndPoint source, ConcurrentDictionary<string, IPEndPoint>? pinnedDomainReplies)
         {
             if (IsAllowedUdpSource(allowedRemotes, source))
                 return true;
@@ -359,25 +359,32 @@ namespace TechnitiumLibrary.Net.Proxy
             if ((pinnedDomainReplies is null) || (allowedRemotes is null) || (source is not IPEndPoint sourceIp))
                 return false;
 
-            if (!HasDomainKeyForPort(allowedRemotes, sourceIp.Port))
-                return false;
-
             IPAddress address = sourceIp.Address.IsIPv4MappedToIPv6 ? sourceIp.Address.MapToIPv4() : sourceIp.Address;
-            IPEndPoint pinned = pinnedDomainReplies.GetOrAdd(sourceIp.Port, new IPEndPoint(address, sourceIp.Port));
-
-            return pinned.Address.Equals(address);
-        }
-
-        static bool HasDomainKeyForPort(ConcurrentDictionary<string, long> allowedRemotes, int port)
-        {
-            string suffix = ":" + port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            IPEndPoint candidate = new IPEndPoint(address, sourceIp.Port);
+            string suffix = ":" + sourceIp.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
             foreach (string key in allowedRemotes.Keys)
             {
                 if (key.StartsWith('!'))
                     continue;
 
-                if (key.EndsWith(suffix, StringComparison.Ordinal) && !IsIpPeerKey(key))
+                if (!key.EndsWith(suffix, StringComparison.Ordinal) || IsIpPeerKey(key))
+                    continue;
+
+                if (pinnedDomainReplies.TryGetValue(key, out IPEndPoint? existing) && existing.Address.Equals(address) && (existing.Port == sourceIp.Port))
+                    return true;
+            }
+
+            foreach (string key in allowedRemotes.Keys)
+            {
+                if (key.StartsWith('!'))
+                    continue;
+
+                if (!key.EndsWith(suffix, StringComparison.Ordinal) || IsIpPeerKey(key))
+                    continue;
+
+                IPEndPoint pinned = pinnedDomainReplies.GetOrAdd(key, candidate);
+                if (pinned.Address.Equals(address) && (pinned.Port == sourceIp.Port))
                     return true;
             }
 
@@ -427,9 +434,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         byte[] addressBytes = new byte[4];
                         await s.ReadExactlyAsync(addressBytes, 0, 4, cancellationToken);
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
 
-                        return new IPEndPoint(new IPAddress(addressBytes), BitConverter.ToUInt16(buffer, 0));
+                        return new IPEndPoint(new IPAddress(addressBytes), BinaryPrimitives.ReadUInt16BigEndian(buffer));
                     }
 
                 case SocksAddressType.IPv6Address:
@@ -437,9 +443,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         byte[] addressBytes = new byte[16];
                         await s.ReadExactlyAsync(addressBytes, 0, 16, cancellationToken);
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
 
-                        return new IPEndPoint(new IPAddress(addressBytes), BitConverter.ToUInt16(buffer, 0));
+                        return new IPEndPoint(new IPAddress(addressBytes), BinaryPrimitives.ReadUInt16BigEndian(buffer));
                     }
 
                 case SocksAddressType.DomainName:
@@ -450,12 +455,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         string domain = DecodeAsciiDomainName(addressBytes);
 
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
+                        ushort port = BinaryPrimitives.ReadUInt16BigEndian(buffer);
 
                         if (IPAddress.TryParse(domain, out IPAddress? address)) //some socks clients send ip address with domain address type
-                            return new IPEndPoint(address, BitConverter.ToUInt16(buffer, 0));
+                            return new IPEndPoint(address, port);
                         else
-                            return new DomainEndPoint(domain, BitConverter.ToUInt16(buffer, 0));
+                            return new DomainEndPoint(domain, port);
                     }
 
                 default:
@@ -508,8 +513,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new NotSupportedException("Address Family not supported.");
             }
 
-            byte[] portBytes = BitConverter.GetBytes(port);
-            Array.Reverse(portBytes);
+            byte[] portBytes = new byte[2];
+            BinaryPrimitives.WriteUInt16BigEndian(portBytes, port);
 
             await s.WriteAsync(new byte[] { (byte)addressType }, cancellationToken);
             await s.WriteAsync(address, cancellationToken);
@@ -717,7 +722,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
             // When allowedRemotes is set, client→remote traffic records destinations and remote→client
             // traffic is dropped unless the source was previously recorded (or matches by port for domains).
-            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, ConcurrentDictionary<string, long>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null, ConcurrentDictionary<int, IPEndPoint>? pinnedDomainReplies = null)
+            private async Task CopyUdpAsync(IProxyServerUdpAssociateHandler src, IProxyServerUdpAssociateHandler dst, ConcurrentDictionary<string, long>? allowedRemotes, bool? recordDestinations, IdleWatchdog? idleWatchdog = null, ConcurrentDictionary<string, IPEndPoint>? pinnedDomainReplies = null)
             {
                 try
                 {
@@ -1090,7 +1095,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                             // Port-only reply pinning is only needed when names stay unresolved end-to-end (chained/Tor). A mixed load balancer
                                             // may wrap a locally resolving child; that handler reports ResolvesDomainDestinationsLocally and allow-lists IPs instead.
                                             bool udpResolvesLocally = _connectionManager.ResolvesDestinationsLocally || udpRemoteHandler.ResolvesDomainDestinationsLocally;
-                                            var pinnedDomainReplies = udpResolvesLocally ? null : new System.Collections.Concurrent.ConcurrentDictionary<int, IPEndPoint>();
+                                            var pinnedDomainReplies = udpResolvesLocally ? null : new ConcurrentDictionary<string, IPEndPoint>(StringComparer.OrdinalIgnoreCase);
 
                                             _ = CopyUdpAsync(udpRemoteHandler, udpLocalHandler, allowedRemotes, recordDestinations: false, idleWatchdog, pinnedDomainReplies);
                                             await CopyUdpAsync(udpLocalHandler, udpRemoteHandler, allowedRemotes, recordDestinations: true, idleWatchdog);

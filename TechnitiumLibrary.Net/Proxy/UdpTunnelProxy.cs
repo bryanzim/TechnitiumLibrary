@@ -318,20 +318,12 @@ namespace TechnitiumLibrary.Net.Proxy
                 }
 
                 // owned == null: row missing or lookup unavailable.
-                // On Windows, do not pin yet (closes the close-before-scan and dual-stack miss races); after 1s of unknowns
-                // for this same peer fail open so a broken UDP table cannot wedge the tunnel. Off Windows, pin as before.
+                // On Windows, never pin on unknown ownership (missing row must not fail open). Off Windows there is no owner-PID API.
                 if (OperatingSystem.IsWindows())
                 {
-                    long now = Environment.TickCount64;
-                    if ((_ownershipUnknownPeer is null) || !IsExpectedRemote(_ownershipUnknownPeer, ipPeer))
-                    {
-                        _ownershipUnknownPeer = new IPEndPoint(ipPeer.Address, ipPeer.Port);
-                        _ownershipUnknownSinceTick = now;
-                        return false;
-                    }
-
-                    if ((now - _ownershipUnknownSinceTick) < 1000)
-                        return false;
+                    _ownershipUnknownPeer = new IPEndPoint(ipPeer.Address, ipPeer.Port);
+                    _ownershipUnknownSinceTick = Environment.TickCount64;
+                    return false;
                 }
 
                 _ownershipUnknownPeer = null;

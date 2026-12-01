@@ -43,6 +43,8 @@ namespace TechnitiumLibrary.IO
 
         public static void WriteBuffer(this BinaryWriter bW, byte[] buffer)
         {
+            ArgumentNullException.ThrowIfNull(buffer);
+
             WriteLength(bW, buffer.Length);
             bW.Write(buffer, 0, buffer.Length);
         }

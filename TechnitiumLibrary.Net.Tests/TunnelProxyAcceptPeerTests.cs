@@ -17,9 +17,11 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 TunnelProxy.PeerOwnedByCurrentProcess = static _ => null;
 
-                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
-                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("127.8.9.10"), 5000), AddressFamily.InterNetwork));
-                Assert.True(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetworkV6));
+                // Windows fails closed when ownership stays unknown; non-Windows has no owner-PID API and still accepts.
+                bool expectUnknownLoopback = !OperatingSystem.IsWindows();
+                Assert.Equal(expectUnknownLoopback, TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Loopback, 5000), AddressFamily.InterNetwork));
+                Assert.Equal(expectUnknownLoopback, TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("127.8.9.10"), 5000), AddressFamily.InterNetwork));
+                Assert.Equal(expectUnknownLoopback, TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.IPv6Loopback, 5000), AddressFamily.InterNetworkV6));
 
                 Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("203.0.113.5"), 5000), AddressFamily.InterNetwork));
                 Assert.False(TunnelProxy.IsExpectedTunnelPeer(new IPEndPoint(IPAddress.Parse("2001:db8::1"), 5000), AddressFamily.InterNetworkV6));

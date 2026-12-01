@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -121,15 +122,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 //key 32bit
                 Buffer.BlockCopy(_clientID.ClientKey, 0, request, 88, 4);
 
-                //num_want
-                byte[] numWant = BitConverter.GetBytes(_clientID.NumWant);
-                Array.Reverse(numWant);
-                Buffer.BlockCopy(numWant, 0, request, 92, 4);
-
-                //port 16bit
-                byte[] portBuffer = BitConverter.GetBytes(clientEP.Port);
-                Array.Reverse(portBuffer);
-                Buffer.BlockCopy(portBuffer, 2, request, 96, 2);
+                //num_want and port are network byte order (BEP 15)
+                BinaryPrimitives.WriteInt32BigEndian(request.AsSpan(92, 4), _clientID.NumWant);
+                BinaryPrimitives.WriteUInt16BigEndian(request.AsSpan(96, 2), (ushort)clientEP.Port);
             }
 
             byte[] buffer = new byte[GetAnnounceResponseBufferSize(_clientID.NumWant)];
@@ -284,16 +279,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 return;
 
             byte[] ipBuffer = new byte[4];
-            byte[] portBuffer = new byte[2];
             int n = 0;
 
             while (responseLength > (25 + 6 * n))
             {
                 Buffer.BlockCopy(response, 20 + 6 * n, ipBuffer, 0, 4);
-                Buffer.BlockCopy(response, 24 + 6 * n, portBuffer, 0, 2);
-                Array.Reverse(portBuffer);
+                ushort port = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(24 + 6 * n, 2));
 
-                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
+                AddPeer(new IPAddress(ipBuffer), port, peers);
                 n++;
             }
         }
@@ -304,16 +297,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 return;
 
             byte[] ipBuffer = new byte[16];
-            byte[] portBuffer = new byte[2];
             int n = 0;
 
             while (responseLength > (37 + 18 * n))
             {
                 Buffer.BlockCopy(response, 20 + 18 * n, ipBuffer, 0, 16);
-                Buffer.BlockCopy(response, 36 + 18 * n, portBuffer, 0, 2);
-                Array.Reverse(portBuffer);
+                ushort port = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(36 + 18 * n, 2));
 
-                AddPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
+                AddPeer(new IPAddress(ipBuffer), port, peers);
                 n++;
             }
         }
@@ -379,19 +370,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                         RandomNumberGenerator.Fill(_transactionID);
                         byte[] announceResponse = await GetAnnounceResponseAsync(udpSocket, proxyHandler, trackerEP, _transactionID, _connectionId, @event, clientEP);
 
-                        byte[] buffer = new byte[4];
-
-                        Buffer.BlockCopy(announceResponse, 8, buffer, 0, 4);
-                        Array.Reverse(buffer);
-                        _interval = ClampInterval(BitConverter.ToInt32(buffer, 0));
-
-                        Buffer.BlockCopy(announceResponse, 12, buffer, 0, 4);
-                        Array.Reverse(buffer);
-                        _leachers = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
-
-                        Buffer.BlockCopy(announceResponse, 16, buffer, 0, 4);
-                        Array.Reverse(buffer);
-                        _seeders = ClampTrackerCount(BitConverter.ToInt32(buffer, 0));
+                        _interval = ClampInterval(BinaryPrimitives.ReadInt32BigEndian(announceResponse.AsSpan(8, 4)));
+                        _leachers = ClampTrackerCount(BinaryPrimitives.ReadInt32BigEndian(announceResponse.AsSpan(12, 4)));
+                        _seeders = ClampTrackerCount(BinaryPrimitives.ReadInt32BigEndian(announceResponse.AsSpan(16, 4)));
 
                         _peers.Clear();
 

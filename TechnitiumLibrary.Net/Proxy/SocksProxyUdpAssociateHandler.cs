@@ -19,9 +19,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using TechnitiumLibrary.Net.Dns;
@@ -272,12 +272,9 @@ namespace TechnitiumLibrary.Net.Proxy
                         {
                             byte[] address = new byte[4];
                             Buffer.BlockCopy(datagram, 3 + 1, address, 0, 4);
+                            ushort port = BinaryPrimitives.ReadUInt16BigEndian(datagram.AsSpan(3 + 1 + 4, 2));
 
-                            byte[] port = new byte[2];
-                            Buffer.BlockCopy(datagram, 3 + 1 + 4, port, 0, 2);
-                            Array.Reverse(port);
-
-                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                            remoteEP = new IPEndPoint(new IPAddress(address), port);
                         }
                         break;
 
@@ -285,12 +282,9 @@ namespace TechnitiumLibrary.Net.Proxy
                         {
                             byte[] address = new byte[16];
                             Buffer.BlockCopy(datagram, 3 + 1, address, 0, 16);
+                            ushort port = BinaryPrimitives.ReadUInt16BigEndian(datagram.AsSpan(3 + 1 + 16, 2));
 
-                            byte[] port = new byte[2];
-                            Buffer.BlockCopy(datagram, 3 + 1 + 16, port, 0, 2);
-                            Array.Reverse(port);
-
-                            remoteEP = new IPEndPoint(new IPAddress(address), BitConverter.ToUInt16(port, 0));
+                            remoteEP = new IPEndPoint(new IPAddress(address), port);
                         }
                         break;
 
@@ -300,13 +294,19 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             byte[] address = new byte[length];
                             Buffer.BlockCopy(datagram, 3 + 1 + 1, address, 0, length);
+                            ushort domainPort = BinaryPrimitives.ReadUInt16BigEndian(datagram.AsSpan(3 + 1 + 1 + length, 2));
 
-                            byte[] port = new byte[2];
-                            Buffer.BlockCopy(datagram, 3 + 1 + 1 + length, port, 0, 2);
-                            Array.Reverse(port);
+                            string domain;
+                            try
+                            {
+                                // Match SOCKS TCP endpoint parsing: reject empty/non-ASCII domain bytes (RFC 1928).
+                                domain = SocksProxyServer.DecodeAsciiDomainName(address);
+                            }
+                            catch (SocksProxyException)
+                            {
+                                continue;
+                            }
 
-                            string domain = Encoding.ASCII.GetString(address);
-                            ushort domainPort = BitConverter.ToUInt16(port, 0);
                             if (IPAddress.TryParse(domain, out IPAddress ipAddress))
                                 remoteEP = new IPEndPoint(ipAddress, domainPort);
                             else

@@ -179,13 +179,22 @@ namespace TechnitiumLibrary.Net.Proxy
             endPoint = null;
             requestPath = requestPathAndQuery ?? "/";
 
+            // Absolute-form https:// would be fetched over cleartext TCP; TLS origins must use CONNECT (RFC 9110 §9.3.6 / proxy practice).
             if (Uri.TryCreate(requestPathAndQuery, UriKind.Absolute, out Uri? requestUri)
-                && ((requestUri.Scheme == Uri.UriSchemeHttp) || (requestUri.Scheme == Uri.UriSchemeHttps))
+                && (requestUri.Scheme == Uri.UriSchemeHttp)
                 && !string.IsNullOrEmpty(requestUri.Host))
             {
                 endPoint = EndPointExtensions.GetEndPoint(requestUri.Host, requestUri.Port);
                 requestPath = requestUri.PathAndQuery;
                 return true;
+            }
+
+            if (Uri.TryCreate(requestPathAndQuery, UriKind.Absolute, out Uri? httpsUri)
+                && (httpsUri.Scheme == Uri.UriSchemeHttps))
+            {
+                endPoint = null;
+                requestPath = requestPathAndQuery;
+                return false;
             }
 
             if (string.IsNullOrEmpty(hostHeader) || !EndPointExtensions.TryParse(hostHeader, out endPoint))
@@ -567,6 +576,29 @@ namespace TechnitiumLibrary.Net.Proxy
                 default:
                     return false;
             }
+        }
+
+        // Host-string form for callers that have not built an EndPoint. Same denylist as IsLocalDestination(EndPoint), including
+        // wildcard-DNS embeddings (10.0.0.1.nip.io, 169-254-169-254.sslip.io). Does not resolve and does not throw on a bad name.
+        internal static bool IsLocalDestination(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            if ((host.Length > 2) && (host[0] == '[') && (host[^1] == ']'))
+                host = host.Substring(1, host.Length - 2);
+
+            if (host.Length == 0)
+                return false;
+
+            if (IPAddress.TryParse(host, out IPAddress? literal))
+                return IsLocalDestination(new IPEndPoint(literal, 0));
+
+            if (DomainEndPoint.TryParse(host, out DomainEndPoint? domain))
+                return IsLocalDestination(domain);
+
+            return IsLoopbackHostName(host) || IsInternalHostName(host) || HasEmbeddedLocalIPLiteral(host);
         }
 
         static readonly string[] _internalHostExactNames = ["localhost.localdomain", "ip6-localhost", "ip6-loopback", "ip6-localnet", "metadata", "metadata.goog", "instance-data"];
@@ -1301,7 +1333,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             Uri requestUri = null;
                             if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out Uri? absoluteUri)
-                                && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
+                                && (absoluteUri.Scheme == Uri.UriSchemeHttp))
                                 requestUri = absoluteUri;
 
                             EndPoint requestEP = ep;

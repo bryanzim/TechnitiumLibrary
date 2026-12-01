@@ -86,6 +86,27 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("hello", Encoding.ASCII.GetString(buffer));
         }
 
+        [Fact]
+        public void ExtraCarriageReturnsDoNotEndTrailers()
+        {
+            // A CR-only line is not the trailer terminator, so the stream must continue.
+            Assert.Throws<EndOfStreamException>(() => ReadChunks("0\r\n\r\r\n"));
+            Assert.Empty(ReadChunks("0\r\n\r\r\n\r\n"));
+        }
+
+        [Fact]
+        public void BareLineFeedDoesNotEndTrailers()
+        {
+            Assert.Throws<HttpRequestException>(() => ReadChunks("0\r\n\n"));
+        }
+
+        [Fact]
+        public void TrailerFieldsStillRoundTripBeforeTheFinalCRLF()
+        {
+            byte[] body = ReadChunks("0\r\nFoo: bar\r\n\r\n");
+            Assert.Empty(body);
+        }
+
         sealed class CountingStream : MemoryStream
         {
             public int TotalRead;

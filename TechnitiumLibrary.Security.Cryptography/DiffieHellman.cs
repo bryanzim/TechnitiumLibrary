@@ -70,21 +70,42 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region private
 
-        private static BigInteger GeneratePrivateKey(BigInteger p)
+        // Safe-prime groups use subgroup order q = (p-1)/2. Sample uniformly in [1, q-1].
+        internal static BigInteger GeneratePrivateKey(BigInteger p)
         {
-            byte[] buffer = new byte[p.ToByteArray().Length - 1];
+            if (p <= 3)
+                throw new CryptoException("DiffieHellman modulus is too small.");
 
-            RandomNumberGenerator.Fill(buffer);
-            buffer[buffer.Length - 1] &= 0x7F; //to keep BigInteger positive
-            BigInteger privateKey = new BigInteger(buffer);
+            BigInteger q = (p - 1) >> 1;
+            if (q <= 2)
+                throw new CryptoException("DiffieHellman subgroup is too small.");
 
-            BigInteger pm2 = p - 2;
-            while (privateKey > pm2)
+            return SampleBelow(q - 1) + BigInteger.One;
+        }
+
+        static BigInteger SampleBelow(BigInteger exclusiveUpper)
+        {
+            int byteLength = exclusiveUpper.GetByteCount(true);
+            int excessBits = (byteLength * 8) - (int)exclusiveUpper.GetBitLength();
+            byte[] buffer = new byte[byteLength];
+
+            while (true)
             {
-                privateKey >>= 1;
-            }
+                RandomNumberGenerator.Fill(buffer);
 
-            return privateKey;
+                if (excessBits > 0)
+                    buffer[0] &= (byte)(0xFF >> excessBits);
+
+                BigInteger candidate = new BigInteger(buffer, isUnsigned: true, isBigEndian: true);
+                if (candidate < exclusiveUpper)
+                    return candidate;
+            }
+        }
+
+        internal static void EnsureSharedSecretInRange(BigInteger sharedSecret, BigInteger p)
+        {
+            if ((sharedSecret <= BigInteger.One) || (sharedSecret >= (p - BigInteger.One)))
+                throw new CryptoException("DiffieHellman shared secret is invalid.");
         }
 
         #endregion
@@ -103,6 +124,30 @@ namespace TechnitiumLibrary.Security.Cryptography
         #endregion
 
         #region protected
+
+        protected override byte[] GetGroupIdentifier()
+        {
+            byte[] p = _p.ToByteArray(true, true);
+            byte[] g = _g.ToByteArray(true, true);
+            byte[] id = new byte[1 + 4 + 4 + p.Length + 4 + g.Length];
+            int offset = 0;
+            id[offset++] = (byte)_group;
+            WriteInt32BigEndian(id, ref offset, _keySize);
+            WriteInt32BigEndian(id, ref offset, p.Length);
+            Buffer.BlockCopy(p, 0, id, offset, p.Length);
+            offset += p.Length;
+            WriteInt32BigEndian(id, ref offset, g.Length);
+            Buffer.BlockCopy(g, 0, id, offset, g.Length);
+            return id;
+        }
+
+        static void WriteInt32BigEndian(byte[] destination, ref int offset, int value)
+        {
+            destination[offset++] = (byte)(value >> 24);
+            destination[offset++] = (byte)(value >> 16);
+            destination[offset++] = (byte)(value >> 8);
+            destination[offset++] = (byte)value;
+        }
 
         protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
         {
@@ -125,6 +170,8 @@ namespace TechnitiumLibrary.Security.Cryptography
             DiffieHellmanPublicKey.VerifyPublicKey(opPublicKey.KeySize, opPublicKey.P, opPublicKey.G, opPublicKey.X);
 
             BigInteger sharedSecret = BigInteger.ModPow(opPublicKey.X, _privateKey, _p);
+            EnsureSharedSecretInRange(sharedSecret, _p);
+
             int modulusWidth = (int)((_p.GetBitLength() + 7) / 8);
             return ToFixedWidthUnsignedBigEndian(sharedSecret, modulusWidth);
         }

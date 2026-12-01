@@ -241,8 +241,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
             if (!resolveHostnames)
             {
-                //names are resolved remotely by the proxy, so the resolved-address filter cannot run: reject names that denote the local machine/network or a metadata service
-                if (HttpProxyServer.IsLoopbackHostName(host) || HttpProxyServer.IsInternalHostName(host))
+                //names are resolved remotely by the proxy, so the resolved-address filter cannot run: reject names that denote the local machine/network, a metadata service, or a wildcard-DNS embedded private/metadata address
+                if (HttpProxyServer.IsLocalDestination(host))
                     throw new TrackerClientException("Tracker URI host is not allowed.");
 
                 return;

@@ -31,7 +31,8 @@ namespace TechnitiumLibrary
             int n = array.Count;
             while (n > 1)
             {
-                int k = RandomNumberGenerator.GetInt32(int.MaxValue) % n--;
+                int k = RandomNumberGenerator.GetInt32(n);
+                n--;
                 T temp = array[n];
                 array[n] = array[k];
                 array[k] = temp;

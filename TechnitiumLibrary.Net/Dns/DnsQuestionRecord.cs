@@ -46,6 +46,9 @@ namespace TechnitiumLibrary.Net.Dns
         string? _zoneCut;
         string? _minimizedName;
 
+        //Set only when 0x20 case randomization was applied to the name that will be queried.
+        bool _nameCaseRandomized;
+
         #endregion  
 
         #region constructor
@@ -142,6 +145,8 @@ namespace TechnitiumLibrary.Net.Dns
                 _name = RandomizeName(_name);
             else
                 _minimizedName = RandomizeName(_minimizedName);
+
+            _nameCaseRandomized = true;
         }
 
         internal void NormalizeName()
@@ -150,11 +155,13 @@ namespace TechnitiumLibrary.Net.Dns
                 _name = DnsDatagram.ToLowerInvariantAscii(_name);
             else
                 _minimizedName = DnsDatagram.ToLowerInvariantAscii(_minimizedName);
+
+            _nameCaseRandomized = false;
         }
 
         internal DnsQuestionRecord Clone()
         {
-            return new DnsQuestionRecord(_name, _type, _class, false) { _zoneCut = _zoneCut, _minimizedName = _minimizedName };
+            return new DnsQuestionRecord(_name, _type, _class, false) { _zoneCut = _zoneCut, _minimizedName = _minimizedName, _nameCaseRandomized = _nameCaseRandomized };
         }
 
         #endregion
@@ -239,6 +246,12 @@ namespace TechnitiumLibrary.Net.Dns
 
         public DnsClass Class
         { get { return _class; } }
+
+        internal bool IsNameCaseRandomized
+        {
+            get { return _nameCaseRandomized; }
+            set { _nameCaseRandomized = value; }
+        }
 
         internal string? ZoneCut
         {

@@ -350,6 +350,20 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             return httpRequest;
         }
 
+        //RFC 8484 §4.2.1 / §5.1: a DoH body is a DNS message only when Content-Type is application/dns-message. Parameters are allowed.
+        internal static bool IsDnsMessageContentType(MediaTypeHeaderValue? contentType)
+        {
+            if ((contentType is null) || string.IsNullOrEmpty(contentType.MediaType))
+                return false;
+
+            string mediaType = contentType.MediaType.Trim();
+            int semicolon = mediaType.IndexOf(';');
+            if (semicolon >= 0)
+                mediaType = mediaType.Substring(0, semicolon).Trim();
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(mediaType, "application/dns-message");
+        }
+
         #endregion
 
         #region public
@@ -455,8 +469,16 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     throw;
                 }
 
-                stopwatch.Stop();
                 httpResponse.EnsureSuccessStatusCode();
+
+                //Any other media type is not a DNS response, even when the HTTP status is successful.
+                if ((httpResponse.Content is null) || !IsDnsMessageContentType(httpResponse.Content.Headers.ContentType))
+                {
+                    httpResponse.Dispose();
+                    continue;
+                }
+
+                stopwatch.Stop();
 
                 byte[] responseBuffer = await httpResponse.Content.ReadAsByteArrayAsync(cancellationToken);
 

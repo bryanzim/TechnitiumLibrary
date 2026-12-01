@@ -25,6 +25,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using TechnitiumLibrary.Net.Proxy;
 
 namespace TechnitiumLibrary.Net.Tor
 {
@@ -399,6 +400,18 @@ namespace TechnitiumLibrary.Net.Tor
                         _socket.ReceiveTimeout = 5000;
                         _socket.SendTimeout = 5000;
                         _socket.Connect(IPAddress.Loopback, _controlPort, connectionTimeout);
+
+                        // Do not send the control password until the peer is the Tor process we started (Windows owner-PID check).
+                        if (OperatingSystem.IsWindows() && (_socket.RemoteEndPoint is IPEndPoint controlPeer))
+                        {
+                            bool? ownedByTor = TunnelProxy.TryGetWindowsPeerOwnedByProcess(controlPeer, process.Id);
+                            if (ownedByTor != true)
+                            {
+                                try { _socket.Dispose(); } catch { }
+                                _socket = null;
+                                throw new TorControllerException("Refusing to authenticate: ControlPort peer is not the Tor process.");
+                            }
+                        }
 
                         NetworkStream stream = new NetworkStream(_socket);
 

@@ -9,7 +9,13 @@ namespace TechnitiumLibrary.Net.Tests
 {
     public sealed class CertificateIssuerBindingTests
     {
-        const string UserKeyXml = "<RSAKeyValue><Modulus>AQAB</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        static readonly string UserKeyXml = CreateUserKeyXml();
+
+        static string CreateUserKeyXml()
+        {
+            using (AsymmetricCryptoKey key = new AsymmetricCryptoKey(AsymmetricEncryptionAlgorithm.RSA, 2048))
+                return key.GetPublicKey();
+        }
 
         [Fact]
         public void Version2RoundTripVerifies()

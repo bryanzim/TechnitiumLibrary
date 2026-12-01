@@ -133,6 +133,73 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(shared, File.GetUnixFileMode(path));
             Assert.Single(Directory.GetFileSystemEntries(_directory));
         }
+
+        [Fact]
+        public void ANewContainerFileIsOwnerOnlyOnWindows()
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            string path = Path.Combine(_directory, "private-win.cc");
+
+            using (PayloadContainer container = Create("secret", "correct horse"))
+                container.SaveAs(path);
+
+            AssertOwnerOnlyAcl(path);
+
+            using (PayloadContainer loaded = PayloadContainer.Load(path, "correct horse"))
+                Assert.Equal("secret", loaded.Payload);
+        }
+
+        [Fact]
+        public void ReplacingAnExistingFileKeepsItsWindowsAcl()
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            string path = Path.Combine(_directory, "upgrade-win.cc");
+            File.WriteAllText(path, "not-a-container");
+
+            FileInfo info = new FileInfo(path);
+            System.Security.AccessControl.FileSecurity security = info.GetAccessControl();
+            var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                users,
+                System.Security.AccessControl.FileSystemRights.ReadAndExecute,
+                System.Security.AccessControl.AccessControlType.Allow));
+            info.SetAccessControl(security);
+
+            using (PayloadContainer container = Create("new", "correct horse"))
+                container.SaveAs(path);
+
+            using (PayloadContainer loaded = PayloadContainer.Load(path, "correct horse"))
+                Assert.Equal("new", loaded.Payload);
+
+            bool foundUsers = false;
+            foreach (System.Security.AccessControl.FileSystemAccessRule rule in new FileInfo(path).GetAccessControl().GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier)))
+            {
+                if (rule.IdentityReference.Equals(users))
+                    foundUsers = true;
+            }
+
+            Assert.True(foundUsers);
+        }
+
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        static void AssertOwnerOnlyAcl(string path)
+        {
+            System.Security.AccessControl.FileSecurity security = new FileInfo(path).GetAccessControl();
+            Assert.True(security.AreAccessRulesProtected);
+
+            System.Security.Principal.SecurityIdentifier me = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            Assert.NotNull(me);
+
+            System.Security.AccessControl.AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier));
+            Assert.NotEmpty(rules);
+            foreach (System.Security.AccessControl.FileSystemAccessRule rule in rules)
+                Assert.Equal(me, rule.IdentityReference);
+        }
+
         static PayloadContainer Create(string payload, string password)
         {
             return password is null

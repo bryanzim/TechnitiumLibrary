@@ -250,7 +250,10 @@ namespace TechnitiumLibrary.IO
 
             public override void Write(byte[] buffer, int offset, int count)
             {
-                if (count < 1)
+                if (count < 0)
+                    throw new ArgumentOutOfRangeException(nameof(count));
+
+                if (count == 0)
                     return;
 
                 lock (_bufferLock)

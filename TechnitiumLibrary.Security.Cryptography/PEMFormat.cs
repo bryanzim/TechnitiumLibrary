@@ -31,7 +31,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static RSAParameters ReadRSAPrivateKey(Stream s)
         {
-            return DEREncoding.DecodeRSAPrivateKey(ReadPem(s, "RSA PRIVATE KEY"));
+            RSAParameters parameters = DEREncoding.DecodeRSAPrivateKey(ReadPem(s, "RSA PRIVATE KEY"));
+            DEREncoding.EnsureRsaModulusSize(parameters.Modulus);
+            return parameters;
         }
 
         public static void WriteRSAPrivateKey(RSAParameters parameters, Stream s)

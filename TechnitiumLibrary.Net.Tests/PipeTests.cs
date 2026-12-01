@@ -61,6 +61,14 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void NegativeWriteCountThrows()
+        {
+            Pipe pipe = new Pipe();
+            Assert.Throws<ArgumentOutOfRangeException>(() => pipe.Stream1.Write(new byte[4], 0, -1));
+            pipe.Stream1.Write(new byte[4], 0, 0);
+        }
+
+        [Fact]
         public void DisposeUnblocksAReaderWaitingForBytes()
         {
             Pipe pipe = new Pipe();

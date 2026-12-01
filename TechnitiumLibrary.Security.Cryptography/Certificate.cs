@@ -348,6 +348,8 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new InvalidCertificateException("Certificate issued to '" + _issuedTo.Name + "' is missing a signing certificate.");
 
             HashAlgorithms.EnsureAllowedForVerification(_issuerSignature.HashAlgorithm);
+            // Subject public key must meet the floor even when a strong issuer signed this certificate.
+            AsymmetricCryptoKey.EnsurePublicKeyStrength(_publicKeyEncryptionAlgorithm, _publicKeyXML);
             // Enforce strength on the key that verifies the signature (root self or issuer).
             if (_type == CertificateType.RootCA)
                 AsymmetricCryptoKey.EnsurePublicKeyStrength(_publicKeyEncryptionAlgorithm, _publicKeyXML);

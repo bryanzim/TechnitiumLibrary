@@ -234,8 +234,13 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         public bool IsDnsKeyValid(string ownerName, DnsDSRecordData ds)
         {
             byte[] computedDigest = ComputeDigest(ownerName, ds.DigestType);
+            byte[] expectedDigest = ds.Digest;
 
-            return computedDigest.SequenceEqual(ds.Digest);
+            // Digest comparison is authentication-sensitive; keep it constant-time.
+            if ((computedDigest is null) || (expectedDigest is null) || (computedDigest.Length != expectedDigest.Length))
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(computedDigest, expectedDigest);
         }
 
         public DnsDSRecordData CreateDS(string ownerName, DnssecDigestType digestType)

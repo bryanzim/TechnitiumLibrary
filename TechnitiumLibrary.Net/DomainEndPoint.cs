@@ -96,6 +96,8 @@ namespace TechnitiumLibrary.Net
 
         public static bool TryParse(string value, [NotNullWhen(true)] out DomainEndPoint? ep)
         {
+            ArgumentNullException.ThrowIfNull(value);
+
             string[] parts = value.Split(':');
             if ((parts.Length > 2) || (parts[0].Length == 0))
             {
