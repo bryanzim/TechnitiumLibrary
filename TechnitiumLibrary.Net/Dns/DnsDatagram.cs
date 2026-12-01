@@ -2353,6 +2353,19 @@ namespace TechnitiumLibrary.Net.Dns
                     DnsResourceRecord currentTsigRecord = current._additional[current._additional.Count - 1];
                     DnsTSIGRecordData currentTsig = (currentTsigRecord.RDATA as DnsTSIGRecordData)!;
 
+                    //RFC 8945 §5.3.1: every TSIG in the stream must reuse the first message's key name, class, and algorithm.
+                    if ((currentTsigRecord.Class != DnsClass.ANY)
+                        || !EqualsIgnoreCaseAscii(currentTsigRecord.Name, tsigRecord.Name)
+                        || !EqualsIgnoreCaseAscii(currentTsig.AlgorithmName, tsig.AlgorithmName))
+                    {
+                        unsignedResponse = null;
+                        requestFailed = false;
+                        rCode = DnsResponseCode.NotAuth;
+                        error = DnsTsigError.BADKEY;
+                        errorMessage = "Key Name or Algorithm mismatch on a later TSIG message.";
+                        return false;
+                    }
+
                     //verify
                     //MAC Check
                     if ((currentTsig.MAC.Length > expectedMacSize) || (currentTsig.MAC.Length < Math.Max(10, expectedMacSize / 2)))

@@ -63,6 +63,42 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void LaterMessageWithDifferentKeyNameFailsWithBadKey()
+        {
+            TsigKey key = new TsigKey("tsig.example", Convert.ToBase64String(new byte[32]), TsigAlgorithm.HMAC_SHA256);
+            IReadOnlyDictionary<string, TsigKey> keys = new Dictionary<string, TsigKey> { { key.KeyName, key } };
+            DnsDatagram signedRequest = DnsWire.RoundTrip(AxfrQuery().SignRequest(key, 300));
+
+            DnsDatagram second = Message(signedRequest, "second");
+            DnsDatagram first = Message(signedRequest, "first");
+            first.NextDatagram = second;
+
+            DnsDatagram signed = first.SignResponse(signedRequest, keys);
+            // Rebuild the later message's TSIG with a different key name; follow-on MAC digest does not cover the key name.
+            DnsDatagram tamperedNext = DnsWire.RoundTrip(signed.NextDatagram);
+            DnsResourceRecord oldTsig = tamperedNext.Additional[tamperedNext.Additional.Count - 1];
+            DnsTSIGRecordData oldData = (DnsTSIGRecordData)oldTsig.RDATA;
+            DnsResourceRecord renamed = new DnsResourceRecord("other-key.example", DnsResourceRecordType.TSIG, oldTsig.Class, oldTsig.TTL, oldData);
+            List<DnsResourceRecord> additional = new List<DnsResourceRecord>();
+            for (int i = 0; i < tamperedNext.Additional.Count - 1; i++)
+                additional.Add(tamperedNext.Additional[i]);
+            additional.Add(renamed);
+            DnsDatagram renamedNext = new DnsDatagram(tamperedNext.Identifier, true, tamperedNext.OPCODE, tamperedNext.AuthoritativeAnswer, tamperedNext.Truncation, tamperedNext.RecursionDesired, tamperedNext.RecursionAvailable, tamperedNext.AuthenticData, tamperedNext.CheckingDisabled, tamperedNext.RCODE, tamperedNext.Question, tamperedNext.Answer, tamperedNext.Authority, additional);
+
+            DnsDatagram chain = DnsWire.RoundTrip(signed);
+            chain.NextDatagram = renamedNext;
+            MarkReceived(chain);
+            MarkReceived(renamedNext);
+
+            bool verified = chain.VerifySignedResponse(signedRequest, key, out _, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out _);
+
+            Assert.False(verified);
+            Assert.False(requestFailed);
+            Assert.Equal(DnsResponseCode.NotAuth, rCode);
+            Assert.Equal(DnsTsigError.BADKEY, error);
+        }
+
         static void MarkReceived(DnsDatagram message)
         {
             message.MarkReceivedAtUtc(DateTime.UnixEpoch.AddSeconds(Tsig(message).TimeSigned));
