@@ -218,7 +218,8 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         // Retries ownership lookup briefly: the TCP table can lag Accept, so a same-process client may look unknown for a moment.
-        // owned==false always refuses; owned==null after retries still accepts (non-Windows / table unavailable).
+        // owned==false always refuses. On Windows, owned==null after retries also refuses (missing row / unknown PID).
+        // Off Windows there is no owner-PID API, so unknown still accepts.
         internal static async Task<bool> IsExpectedTunnelPeerAsync(EndPoint? peer, AddressFamily tunnelFamily, CancellationToken cancellationToken)
         {
             if (peer is not IPEndPoint ipPeer)
@@ -242,18 +243,24 @@ namespace TechnitiumLibrary.Net.Proxy
                     await Task.Delay(20, cancellationToken).ConfigureAwait(false);
             }
 
-            return true; // ownership unknown after retries
+            return !OperatingSystem.IsWindows(); // Windows: fail closed when ownership stays unknown
         }
 
         // Returns true/false when the Windows TCP owner-PID table identifies the peer; null when unavailable or the row is missing.
         internal static bool? TryGetWindowsPeerOwnedByCurrentProcess(IPEndPoint peer)
+        {
+            return TryGetWindowsPeerOwnedByProcess(peer, Environment.ProcessId);
+        }
+
+        // Same as TryGetWindowsPeerOwnedByCurrentProcess but for an arbitrary process id (e.g. a child Tor process).
+        internal static bool? TryGetWindowsPeerOwnedByProcess(IPEndPoint peer, int processId)
         {
             if (!OperatingSystem.IsWindows() || (peer is null))
                 return null;
 
             try
             {
-                return TcpPeerOwner.IsOwnedByProcess(peer, Environment.ProcessId);
+                return TcpPeerOwner.IsOwnedByProcess(peer, processId);
             }
             catch
             {
