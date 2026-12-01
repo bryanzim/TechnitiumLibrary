@@ -301,37 +301,15 @@ namespace TechnitiumLibrary.Security.Cryptography
             return existingMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
-        static void TrySetWindowsOwnerOnlyAcl(string path)
-        {
-            if (!OperatingSystem.IsWindows())
-                return;
-
-            try
-            {
-                FileInfo info = new FileInfo(path);
-                System.Security.AccessControl.FileSecurity security = new System.Security.AccessControl.FileSecurity();
-                security.SetAccessRuleProtection(true, false);
-                var id = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
-                // Owner-only: current user full control.
-                var rule = new System.Security.AccessControl.FileSystemAccessRule(
-                    System.Security.Principal.WindowsIdentity.GetCurrent().User!,
-                    System.Security.AccessControl.FileSystemRights.FullControl,
-                    System.Security.AccessControl.AccessControlType.Allow);
-                security.AddAccessRule(rule);
-                info.SetAccessControl(security);
-            }
-            catch
-            { }
-        }
-
         public void SaveAs(string file)
         {
             string fullPath = Path.GetFullPath(file);
             string directory = Path.GetDirectoryName(fullPath)!;
             string tempPath = Path.Combine(directory, "." + Path.GetFileName(fullPath) + "." + Guid.NewGuid().ToString("N") + ".tmp");
 
+            bool destinationExists = File.Exists(fullPath);
             UnixFileMode? existingMode = null;
-            if (!OperatingSystem.IsWindows() && File.Exists(fullPath))
+            if (!OperatingSystem.IsWindows() && destinationExists)
             {
                 try
                 {
@@ -343,18 +321,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             try
             {
-                FileStreamOptions options = new FileStreamOptions
-                {
-                    Mode = FileMode.CreateNew,
-                    Access = FileAccess.ReadWrite,
-                    Share = FileShare.None
-                };
-
-                //Unix: create the temp file private from the start; Windows ignores the mode.
-                if (!OperatingSystem.IsWindows())
-                    options.UnixCreateMode = SelectTempFileMode(existingMode);
-
-                using (FileStream fS = new FileStream(tempPath, options))
+                // New Windows files get an owner-only DACL at creation, before any secret bytes are written.
+                // If that ACL cannot be applied, delete the temp file and throw. Existing containers keep their ACL across the swap.
+                using (FileStream fS = OpenSaveTempStream(tempPath, existingMode, destinationExists))
                 {
                     WriteTo(fS);
                     fS.Flush(true);
@@ -363,8 +332,6 @@ namespace TechnitiumLibrary.Security.Cryptography
                 //the swap carries the temp file's mode, so apply the exact mode after umask has had its say
                 if (!OperatingSystem.IsWindows())
                     File.SetUnixFileMode(tempPath, SelectTempFileMode(existingMode));
-                else if (!File.Exists(fullPath))
-                    TrySetWindowsOwnerOnlyAcl(tempPath);
 
                 if (File.Exists(fullPath))
                     File.Replace(tempPath, fullPath, null);
@@ -382,6 +349,56 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 throw;
             }
+        }
+
+        static FileStream OpenSaveTempStream(string tempPath, UnixFileMode? existingMode, bool destinationExists)
+        {
+            if (OperatingSystem.IsWindows() && !destinationExists)
+                return CreateWindowsOwnerOnlyTemp(tempPath);
+
+            FileStreamOptions options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.ReadWrite,
+                Share = FileShare.None
+            };
+
+            //Unix: create the temp file private from the start; Windows ignores the mode.
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = SelectTempFileMode(existingMode);
+
+            return new FileStream(tempPath, options);
+        }
+
+        // CreateFile applies this DACL as the file comes into existence. A failure leaves no readable secret: SaveAs deletes the temp file and rethrows.
+        [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+        static FileStream CreateWindowsOwnerOnlyTemp(string tempPath)
+        {
+            System.Security.Principal.SecurityIdentifier owner = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            if (owner is null)
+                throw new IOException("Cannot create a CryptoContainer because the current Windows user could not be determined.");
+
+            System.Security.AccessControl.FileSecurity security = new System.Security.AccessControl.FileSecurity();
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+                owner,
+                System.Security.AccessControl.FileSystemRights.FullControl,
+                System.Security.AccessControl.AccessControlType.Allow));
+
+            // Specific read/write rights. Generic masks fail FileSystemAclExtensions' CreateNew check and still need to seek, reread, and patch the HMAC.
+            System.Security.AccessControl.FileSystemRights rights =
+                System.Security.AccessControl.FileSystemRights.Read |
+                System.Security.AccessControl.FileSystemRights.Write |
+                System.Security.AccessControl.FileSystemRights.Synchronize;
+
+            return System.IO.FileSystemAclExtensions.Create(
+                new FileInfo(tempPath),
+                FileMode.CreateNew,
+                rights,
+                FileShare.None,
+                4096,
+                FileOptions.None,
+                security);
         }
 
         public void WriteTo(Stream s)
