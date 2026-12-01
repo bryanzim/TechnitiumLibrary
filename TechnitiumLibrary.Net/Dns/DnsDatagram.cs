@@ -2101,9 +2101,14 @@ namespace TechnitiumLibrary.Net.Dns
 
                 while (current is not null)
                 {
-                    byte[] currentMac = ComputeTsigNextResponseMac(priorTsig, new DnsDatagram[] { current }, timeSigned, requestTsig.Fudge, key.SharedSecret, 0);
+                    //RFC 8945 §5.2–5.3: each later message carries the time it is signed, not the first response's Time Signed.
+                    ulong messageTimeSigned = timeSigned;
+                    if (error != DnsTsigError.BADTIME)
+                        messageTimeSigned = Convert.ToUInt64((GetTsigUtcNow() - DateTime.UnixEpoch).TotalSeconds);
 
-                    DnsTSIGRecordData currentTsig = new DnsTSIGRecordData(key.AlgorithmName, timeSigned, requestTsig.Fudge, currentMac, requestTsig.OriginalID, error, otherData);
+                    byte[] currentMac = ComputeTsigNextResponseMac(priorTsig, new DnsDatagram[] { current }, messageTimeSigned, requestTsig.Fudge, key.SharedSecret, 0);
+
+                    DnsTSIGRecordData currentTsig = new DnsTSIGRecordData(key.AlgorithmName, messageTimeSigned, requestTsig.Fudge, currentMac, requestTsig.OriginalID, error, otherData);
                     DnsResourceRecord currentTsigRecord = new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, currentTsig);
 
                     IReadOnlyList<DnsResourceRecord> currentAdditional;
@@ -2139,6 +2144,22 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             return signedDatagram;
+        }
+
+        [ThreadStatic]
+        static Func<DateTime>? _tsigUtcNowForTests;
+
+        //Test seam only (internal; visible to the test assembly through InternalsVisibleTo). Production leaves this unset.
+        internal static Func<DateTime>? TsigUtcNowForTests
+        {
+            get { return _tsigUtcNowForTests; }
+            set { _tsigUtcNowForTests = value; }
+        }
+
+        static DateTime GetTsigUtcNow()
+        {
+            Func<DateTime>? clock = _tsigUtcNowForTests;
+            return clock is null ? DateTime.UtcNow : clock();
         }
 
         // RFC 8945 recommends a 300 second fudge; the sender picks the value, so an unbounded fudge (up to 65535 seconds) would let a captured signed message be replayed for hours.
