@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
@@ -133,7 +134,6 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 return;
 
             byte[] ipBuffer = new byte[4];
-            byte[] portBuffer = new byte[2];
 
             for (int i = 0; i + 6 <= data.Length; i += 6)
             {
@@ -141,10 +141,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     return;
 
                 Buffer.BlockCopy(data, i, ipBuffer, 0, 4);
-                Buffer.BlockCopy(data, i + 4, portBuffer, 0, 2);
-                Array.Reverse(portBuffer);
+                ushort port = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(i + 4, 2));
 
-                AddCompactPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
+                AddCompactPeer(new IPAddress(ipBuffer), port, peers);
             }
         }
 
@@ -154,7 +153,6 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 return;
 
             byte[] ipBuffer = new byte[16];
-            byte[] portBuffer = new byte[2];
 
             for (int i = 0; i + 18 <= data.Length; i += 18)
             {
@@ -162,10 +160,9 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     return;
 
                 Buffer.BlockCopy(data, i, ipBuffer, 0, 16);
-                Buffer.BlockCopy(data, i + 16, portBuffer, 0, 2);
-                Array.Reverse(portBuffer);
+                ushort port = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(i + 16, 2));
 
-                AddCompactPeer(new IPAddress(ipBuffer), BitConverter.ToUInt16(portBuffer, 0), peers);
+                AddCompactPeer(new IPAddress(ipBuffer), port, peers);
             }
         }
 
