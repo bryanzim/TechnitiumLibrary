@@ -274,13 +274,14 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     break;
 
                 if (b.Type != BencodingType.String)
-                    throw new Exception("Invalid bencoded dictionary format.");
+                    throw new FormatException("Invalid bencoded dictionary format.");
 
                 Bencoding value = Decode(s, depth, ref nodes);
                 if (value is null)
-                    throw new Exception("Invalid bencoded dictionary format.");
+                    throw new FormatException("Invalid bencoded dictionary format.");
 
-                dict.Add(b.ValueString, value);
+                if (!dict.TryAdd(b.ValueString, value))
+                    throw new FormatException("Invalid bencoded dictionary format.");
             }
 
             return dict;
@@ -376,7 +377,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     break;
 
                 default:
-                    throw new Exception("Invalid bencoded value type.");
+                    throw new InvalidOperationException("Invalid bencoded value type.");
             }
         }
 

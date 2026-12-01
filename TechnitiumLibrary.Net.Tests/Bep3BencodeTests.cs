@@ -28,7 +28,20 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void ADictionaryTerminatorIsNotAValue()
         {
-            Assert.Throws<Exception>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("d1:aee")));
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("d1:aee")));
+        }
+
+        [Fact]
+        public void DictionaryErrorsAreFormatExceptions()
+        {
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("di1ei2ee")));
+            Assert.Throws<FormatException>(() => Bencoding.Decode(Encoding.ASCII.GetBytes("d1:ai1e1:ai2ee")));
+        }
+
+        [Fact]
+        public void EncodeRejectsAnUnknownType()
+        {
+            Assert.Throws<InvalidOperationException>(() => new Bencoding((BencodingType)99, null).Encode(new MemoryStream()));
         }
 
         [Fact]
