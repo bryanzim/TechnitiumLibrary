@@ -321,9 +321,12 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             {
                 for (int i = 0; i < response.Question.Count; i++)
                 {
+                    //RFC 1035 §2.3.3 compares QNAME case-insensitively. Ordinal comparison is only for RFC 5452 0x20 randomization.
+                    bool matchCase = request.Question[i].IsNameCaseRandomized;
+
                     if (request.Question[i].ZoneCut is null)
                     {
-                        if (!response.Question[i].Name.Equals(request.Question[i].Name, StringComparison.Ordinal))
+                        if (!QNameEquals(response.Question[i].Name, request.Question[i].Name, matchCase))
                             throw new DnsClientResponseValidationException("Invalid response was received: QNAME mismatch.");
 
                         if (response.Question[i].Type != request.Question[i].Type)
@@ -331,7 +334,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     }
                     else
                     {
-                        if (!response.Question[i].Name.Equals(request.Question[i].MinimizedName, StringComparison.Ordinal))
+                        if (!QNameEquals(response.Question[i].Name, request.Question[i].MinimizedName, matchCase))
                             throw new DnsClientResponseValidationException("Invalid response was received: QNAME mismatch.");
 
                         if (response.Question[i].Type != request.Question[i].MinimizedType)
@@ -384,6 +387,17 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         internal static void ValidateResponseForTests(DnsDatagram request, DnsDatagram response, bool udpTransport)
         {
             ValidateResponse(request, response, udpTransport);
+        }
+
+        private static bool QNameEquals(string responseName, string? requestName, bool matchCase)
+        {
+            if ((responseName is null) || (requestName is null))
+                return false;
+
+            if (matchCase)
+                return responseName.Equals(requestName, StringComparison.Ordinal);
+
+            return DnsDatagram.EqualsIgnoreCaseAscii(responseName, requestName);
         }
 
         //RFC 7871 allows a shorter source prefix when the address matches under that prefix.
