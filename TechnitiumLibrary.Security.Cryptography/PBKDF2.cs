@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -42,11 +43,17 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public PBKDF2(HMAC PRF, byte[] salt, int iterationCount)
         {
+            if (PRF is null)
+                throw new ArgumentNullException(nameof(PRF));
+
+            if (salt is null)
+                throw new ArgumentNullException(nameof(salt));
+
             if (iterationCount < 1)
                 throw new ArgumentOutOfRangeException(nameof(iterationCount));
 
             _PRF = PRF;
-            _salt = salt;
+            _salt = (byte[])salt.Clone();
             _iterationCount = iterationCount;
         }
 
@@ -146,13 +153,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             byte[] outputBuffer = null;
             byte[] U_x = new byte[_salt.Length + 4];
 
-            //INT (i)
-            byte[] bINT = BitConverter.GetBytes(i);
-            Array.Reverse(bINT); //convert to big-endian or network byte order
-
-            //S || INT (i)
+            //S || INT (i) — INT(i) is a four-octet big-endian encoding (RFC 2898).
             Buffer.BlockCopy(_salt, 0, U_x, 0, _salt.Length);
-            Buffer.BlockCopy(bINT, 0, U_x, _salt.Length, 4);
+            BinaryPrimitives.WriteInt32BigEndian(U_x.AsSpan(_salt.Length, 4), i);
 
             for (int U_i = 0; U_i < _iterationCount; U_i++)
             {
@@ -244,7 +247,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         { get { return _iterationCount; } }
 
         public byte[] Salt
-        { get { return _salt; } }
+        { get { return (byte[])_salt.Clone(); } }
 
         #endregion
     }

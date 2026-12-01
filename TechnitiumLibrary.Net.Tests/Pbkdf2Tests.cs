@@ -86,5 +86,20 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.Throws<ArgumentOutOfRangeException>(() => PBKDF2.CreateHMACSHA1("password", new byte[] { 1, 2, 3 }, iterationCount));
         }
+
+        [Fact]
+        public void SaltPropertyReturnsAnIndependentCopy()
+        {
+            byte[] salt = new byte[] { 9, 8, 7, 6 };
+            using (PBKDF2 derived = PBKDF2.CreateHMACSHA256("password", salt, 2))
+            {
+                salt[0] = 0xFF;
+                Assert.Equal(new byte[] { 9, 8, 7, 6 }, derived.Salt);
+
+                byte[] exposed = derived.Salt;
+                exposed[1] = 0xAA;
+                Assert.Equal(new byte[] { 9, 8, 7, 6 }, derived.Salt);
+            }
+        }
     }
 }
