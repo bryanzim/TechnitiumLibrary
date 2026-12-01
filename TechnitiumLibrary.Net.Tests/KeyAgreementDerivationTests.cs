@@ -1,5 +1,6 @@
 using System;
 using System.Security.Cryptography;
+using System.Text;
 using TechnitiumLibrary.Security.Cryptography;
 using Xunit;
 using ECAgreement = TechnitiumLibrary.Security.Cryptography.ECDiffieHellman;
@@ -9,7 +10,7 @@ namespace TechnitiumLibrary.Net.Tests
     public sealed class KeyAgreementDerivationTests
     {
         [Fact]
-        public void DeriveKeyMaterialHashesTheRawSecretOnce()
+        public void DeriveKeyMaterialUsesHkdfBoundToBothPublicKeys()
         {
             RawEcDiffieHellman alice = new RawEcDiffieHellman();
             RawEcDiffieHellman bob = new RawEcDiffieHellman();
@@ -19,27 +20,28 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.Equal(32, rawSecret.Length);
             Assert.Equal(rawSecret, bob.RawSecret(alicePublic));
-            Assert.Equal(SHA256.HashData(rawSecret), alice.DeriveKeyMaterial(bobPublic));
-            Assert.Equal(alice.DeriveKeyMaterial(bobPublic), bob.DeriveKeyMaterial(alicePublic));
+
+            byte[] aliceKey = alice.DeriveKeyMaterial(bobPublic, "test-context");
+            byte[] bobKey = bob.DeriveKeyMaterial(alicePublic, "test-context");
+            Assert.Equal(aliceKey, bobKey);
+            Assert.NotEqual(SHA256.HashData(rawSecret), aliceKey);
+            Assert.NotEqual(alice.DeriveKeyMaterial(bobPublic, "other-context"), aliceKey);
         }
 
         [Fact]
-        public void TwoDiffieHellmanPeersAgreeOnASingleHashOfTheRawSecret()
+        public void TwoDiffieHellmanPeersAgreeOnHkdfOutput()
         {
             RawModpDiffieHellman alice = new RawModpDiffieHellman();
             RawModpDiffieHellman bob = new RawModpDiffieHellman();
             byte[] bobPublic = bob.GetPublicKey();
             byte[] alicePublic = alice.GetPublicKey();
-            byte[] rawSecret = alice.RawSecret(bobPublic);
 
-            Assert.Equal(256, rawSecret.Length);
-            Assert.Equal(rawSecret, bob.RawSecret(alicePublic));
-            Assert.Equal(SHA256.HashData(rawSecret), alice.DeriveKeyMaterial(bobPublic));
             Assert.Equal(alice.DeriveKeyMaterial(bobPublic), bob.DeriveKeyMaterial(alicePublic));
+            Assert.Equal(256, alice.RawSecret(bobPublic).Length);
         }
 
         [Fact]
-        public void HmacModeRejectsANullKeyAndAppliesHmacOnce()
+        public void HmacModeRejectsANullKeyAndUsesItAsHkdfSalt()
         {
             RawEcDiffieHellman alice = new RawEcDiffieHellman(KeyAgreementKeyDerivationFunction.Hmac);
             RawEcDiffieHellman bob = new RawEcDiffieHellman(KeyAgreementKeyDerivationFunction.Hmac);
@@ -52,9 +54,14 @@ namespace TechnitiumLibrary.Net.Tests
             alice.HmacKey = hmacKey;
             bob.HmacKey = hmacKey;
 
-            byte[] rawSecret = alice.RawSecret(bobPublic);
-            Assert.Equal(HMACSHA256.HashData(hmacKey, rawSecret), alice.DeriveKeyMaterial(bobPublic));
             Assert.Equal(alice.DeriveKeyMaterial(bobPublic), bob.DeriveKeyMaterial(alice.GetPublicKey()));
+        }
+
+        [Fact]
+        public void AllZeroSharedSecretIsRejected()
+        {
+            InvalidSecretAgreement agreement = new InvalidSecretAgreement(new byte[32]);
+            Assert.Throws<CryptoException>(() => agreement.DeriveKeyMaterial(new byte[] { 1, 2, 3 }));
         }
 
         sealed class RawEcDiffieHellman : ECAgreement
@@ -78,6 +85,27 @@ namespace TechnitiumLibrary.Net.Tests
             public byte[] RawSecret(byte[] otherPartyPublicKey)
             {
                 return ComputeKey(otherPartyPublicKey);
+            }
+        }
+
+        sealed class InvalidSecretAgreement : KeyAgreement
+        {
+            readonly byte[] _secret;
+
+            public InvalidSecretAgreement(byte[] secret)
+                : base(KeyAgreementKeyDerivationFunction.Hash, KeyAgreementKeyDerivationHashAlgorithm.SHA256)
+            {
+                _secret = secret;
+            }
+
+            public override byte[] GetPublicKey()
+            {
+                return Encoding.ASCII.GetBytes("local-public");
+            }
+
+            protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
+            {
+                return _secret;
             }
         }
     }

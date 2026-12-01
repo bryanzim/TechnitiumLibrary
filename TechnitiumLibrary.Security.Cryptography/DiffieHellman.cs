@@ -72,19 +72,18 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         private static BigInteger GeneratePrivateKey(BigInteger p)
         {
-            byte[] buffer = new byte[p.ToByteArray().Length - 1];
+            // Sample uniformly from [2, p-2] so the private key is never 0 or 1.
+            BigInteger upper = p - 2;
+            int byteLength = (int)((p.GetBitLength() + 7) / 8);
+            byte[] buffer = new byte[byteLength];
 
-            RandomNumberGenerator.Fill(buffer);
-            buffer[buffer.Length - 1] &= 0x7F; //to keep BigInteger positive
-            BigInteger privateKey = new BigInteger(buffer);
-
-            BigInteger pm2 = p - 2;
-            while (privateKey > pm2)
+            while (true)
             {
-                privateKey >>= 1;
+                RandomNumberGenerator.Fill(buffer);
+                BigInteger privateKey = new BigInteger(buffer, isUnsigned: true, isBigEndian: true);
+                if ((privateKey >= 2) && (privateKey <= upper))
+                    return privateKey;
             }
-
-            return privateKey;
         }
 
         #endregion
@@ -125,6 +124,9 @@ namespace TechnitiumLibrary.Security.Cryptography
             DiffieHellmanPublicKey.VerifyPublicKey(opPublicKey.KeySize, opPublicKey.P, opPublicKey.G, opPublicKey.X);
 
             BigInteger sharedSecret = BigInteger.ModPow(opPublicKey.X, _privateKey, _p);
+            if ((sharedSecret <= 1) || (sharedSecret >= (_p - 1)))
+                throw new CryptoException("DiffieHellman shared secret is invalid.");
+
             int modulusWidth = (int)((_p.GetBitLength() + 7) / 8);
             return ToFixedWidthUnsignedBigEndian(sharedSecret, modulusWidth);
         }
