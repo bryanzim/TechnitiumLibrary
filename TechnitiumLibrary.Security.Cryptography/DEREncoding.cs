@@ -250,6 +250,10 @@ namespace TechnitiumLibrary.Security.Cryptography
                     throw new IOException("Unknown version number for RSA private key data.");
 
                 DEREncoding objModulus = Decode(seqStream);
+                byte[] modulus = objModulus.GetIntegerValue();
+                // Reject weak and oversized moduli before the caller imports these parameters.
+                EnsureRsaModulusSize(modulus);
+
                 DEREncoding objExponent = Decode(seqStream);
                 DEREncoding objD = Decode(seqStream);
                 DEREncoding objP = Decode(seqStream);
@@ -260,7 +264,7 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 RSAParameters parameters = new RSAParameters();
 
-                parameters.Modulus = objModulus.GetIntegerValue();
+                parameters.Modulus = modulus;
                 parameters.Exponent = objExponent.GetIntegerValue();
                 parameters.D = objD.GetIntegerValue();
                 parameters.P = objP.GetIntegerValue();
@@ -271,6 +275,31 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 return parameters;
             }
+        }
+
+        internal static void EnsureRsaModulusSize(byte[] modulus)
+        {
+            int bits = MeasureUnsignedBitLength(modulus);
+            if (bits > AsymmetricCryptoKey.MaxRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at most " + AsymmetricCryptoKey.MaxRsaKeySizeBits + " bits.");
+
+            if (bits < AsymmetricCryptoKey.MinRsaKeySizeBits)
+                throw new CryptoException("RSA key size must be at least " + AsymmetricCryptoKey.MinRsaKeySizeBits + " bits.");
+        }
+
+        static int MeasureUnsignedBitLength(byte[] value)
+        {
+            if ((value is null) || (value.Length == 0))
+                return 0;
+
+            int i = 0;
+            while ((i < value.Length) && (value[i] == 0))
+                i++;
+
+            if (i == value.Length)
+                return 0;
+
+            return ((value.Length - i) * 8) - System.Numerics.BitOperations.LeadingZeroCount((uint)value[i]) + 24;
         }
 
         public static byte[] EncodeRSAPrivateKey(RSAParameters parameters)
