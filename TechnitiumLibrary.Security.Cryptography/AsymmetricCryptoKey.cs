@@ -381,7 +381,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
-        public static byte[] Encrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKey)
+        public static byte[] Encrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string publicKey, bool allowLegacyPkcs1Padding = false)
         {
             switch (cryptoAlgo)
             {
@@ -391,7 +391,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                         rsa.PersistKeyInCsp = false;
                         ImportRsaXml(rsa, publicKey);
                         EnsureMinimumRsaKeySize(rsa);
-                        return rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);
+                        return RsaEncrypt(rsa, data, allowLegacyPkcs1Padding);
                     }
 
                 default:
@@ -399,7 +399,7 @@ namespace TechnitiumLibrary.Security.Cryptography
             }
         }
 
-        public static byte[] Decrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string privateKey)
+        public static byte[] Decrypt(byte[] data, AsymmetricEncryptionAlgorithm cryptoAlgo, string privateKey, bool allowLegacyPkcs1Padding = false)
         {
             switch (cryptoAlgo)
             {
@@ -409,11 +409,44 @@ namespace TechnitiumLibrary.Security.Cryptography
                         rsa.PersistKeyInCsp = false;
                         ImportRsaXml(rsa, privateKey);
                         EnsureMinimumRsaKeySize(rsa);
-                        return rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);
+                        return RsaDecrypt(rsa, data, allowLegacyPkcs1Padding);
                     }
 
                 default:
                     throw new NotImplementedException("Feature not implemented for specified algorithm.");
+            }
+        }
+
+        static RSAEncryptionPadding SelectRsaEncryptionPadding(bool allowLegacyPkcs1Padding)
+        {
+            return allowLegacyPkcs1Padding ? RSAEncryptionPadding.Pkcs1 : RSAEncryptionPadding.OaepSHA256;
+        }
+
+        // RSACryptoServiceProvider only implements PKCS #1 v1.5 and OAEP-SHA-1. OAEP-SHA-256 needs the platform RSA.
+        static byte[] RsaEncrypt(RSACryptoServiceProvider rsa, byte[] data, bool allowLegacyPkcs1Padding)
+        {
+            using (RSA modern = RSA.Create())
+            {
+                modern.ImportParameters(rsa.ExportParameters(false));
+                return modern.Encrypt(data, SelectRsaEncryptionPadding(allowLegacyPkcs1Padding));
+            }
+        }
+
+        static byte[] RsaDecrypt(RSACryptoServiceProvider rsa, byte[] data, bool allowLegacyPkcs1Padding)
+        {
+            using (RSA modern = RSA.Create())
+            {
+                modern.ImportParameters(rsa.ExportParameters(true));
+
+                try
+                {
+                    return modern.Decrypt(data, SelectRsaEncryptionPadding(allowLegacyPkcs1Padding));
+                }
+                catch (CryptographicException)
+                {
+                    // Padding errors and other decrypt failures share one error so they cannot be distinguished.
+                    throw new CryptoException("RSA decryption failed.");
+                }
             }
         }
 
@@ -545,28 +578,28 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         #region Asymmetric Crypto Key Methods
 
-        public byte[] Encrypt(byte[] data)
+        public byte[] Encrypt(byte[] data, bool allowLegacyPkcs1Padding = false)
         {
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
                     RSACryptoServiceProvider rsa = _asymAlgo as RSACryptoServiceProvider;
                     EnsureMinimumRsaKeySize(rsa);
-                    return rsa.Encrypt(data, RSAEncryptionPadding.Pkcs1);
+                    return RsaEncrypt(rsa, data, allowLegacyPkcs1Padding);
 
                 default:
                     throw new NotImplementedException("Feature not implemented for specified algorithm.");
             }
         }
 
-        public byte[] Decrypt(byte[] data)
+        public byte[] Decrypt(byte[] data, bool allowLegacyPkcs1Padding = false)
         {
             switch (_cryptoAlgo)
             {
                 case AsymmetricEncryptionAlgorithm.RSA:
                     RSACryptoServiceProvider rsa = _asymAlgo as RSACryptoServiceProvider;
                     EnsureMinimumRsaKeySize(rsa);
-                    return rsa.Decrypt(data, RSAEncryptionPadding.Pkcs1);
+                    return RsaDecrypt(rsa, data, allowLegacyPkcs1Padding);
 
                 default:
                     throw new NotImplementedException("Feature not implemented for specified algorithm.");
