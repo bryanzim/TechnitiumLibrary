@@ -193,6 +193,9 @@ namespace TechnitiumLibrary.IO
             if (length < 1)
                 return;
 
+            if (bufferSize < 1)
+                throw new ArgumentOutOfRangeException(nameof(bufferSize));
+
             if (length < bufferSize)
                 bufferSize = length;
 
@@ -224,6 +227,9 @@ namespace TechnitiumLibrary.IO
         {
             if (length < 1)
                 return;
+
+            if (bufferSize < 1)
+                throw new ArgumentOutOfRangeException(nameof(bufferSize));
 
             if (length < bufferSize)
                 bufferSize = length;
