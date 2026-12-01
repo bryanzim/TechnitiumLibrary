@@ -91,17 +91,37 @@ namespace TechnitiumLibrary.Security.Cryptography
                     switch (cryptoAlgo)
                     {
                         case AsymmetricEncryptionAlgorithm.RSA:
-                            RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
-                            rsa.PersistKeyInCsp = false;
-                            ImportRsaXml(rsa, privateKey);
-                            _asymAlgo = rsa;
+                            {
+                                RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
+                                rsa.PersistKeyInCsp = false;
+                                try
+                                {
+                                    ImportRsaXml(rsa, privateKey);
+                                    _asymAlgo = rsa;
+                                }
+                                catch
+                                {
+                                    rsa.Dispose();
+                                    throw;
+                                }
+                            }
                             break;
 
                         case AsymmetricEncryptionAlgorithm.DSA:
-                            DSACryptoServiceProvider dsa = new DSACryptoServiceProvider();
-                            dsa.PersistKeyInCsp = false;
-                            dsa.FromXmlString(privateKey);
-                            _asymAlgo = dsa;
+                            {
+                                DSACryptoServiceProvider dsa = new DSACryptoServiceProvider();
+                                dsa.PersistKeyInCsp = false;
+                                try
+                                {
+                                    dsa.FromXmlString(privateKey);
+                                    _asymAlgo = dsa;
+                                }
+                                catch
+                                {
+                                    dsa.Dispose();
+                                    throw;
+                                }
+                            }
                             break;
 
                         default:
@@ -152,8 +172,16 @@ namespace TechnitiumLibrary.Security.Cryptography
 
             RSACryptoServiceProvider rsa = new RSACryptoServiceProvider();
             rsa.PersistKeyInCsp = false;
-            rsa.ImportParameters(parameters);
-            EnsureMinimumRsaKeySize(rsa);
+            try
+            {
+                rsa.ImportParameters(parameters);
+                EnsureMinimumRsaKeySize(rsa);
+            }
+            catch
+            {
+                rsa.Dispose();
+                throw;
+            }
 
             AsymmetricCryptoKey obj = new AsymmetricCryptoKey();
 
