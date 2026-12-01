@@ -179,6 +179,89 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("added", tree[key]);
         }
 
+        [Fact]
+        public void CleanThisBranchRemovesAnEmptyStem()
+        {
+            CleaningByteTree tree = new CleaningByteTree();
+            byte[] left = new byte[] { 1, 2, 3 };
+            byte[] right = new byte[] { 1, 2, 4 };
+            tree.Add(left, "left");
+            tree.Add(right, "right");
+
+            Assert.True(tree.RemoveBothAndClean(left, right));
+            Assert.True(tree.IsEmpty);
+            tree.Add(left, "back");
+            Assert.Equal("back", tree[left]);
+        }
+
+        [Fact]
+        public void CleanThisBranchLeavesAReplacedSlotAndStops()
+        {
+            CleaningByteTree tree = new CleaningByteTree();
+            byte[] left = new byte[] { 1, 2, 3 };
+            byte[] right = new byte[] { 1, 2, 4 };
+            tree.Add(left, "left");
+            tree.Add(right, "right");
+
+            Assert.True(tree.CleanNoOpsWhenSlotWasReplaced(left, right));
+            Assert.Equal("kept", tree.ReplacedValue);
+        }
+
+        sealed class CleaningByteTree : ByteTree<string>
+        {
+            public string ReplacedValue { get; private set; }
+
+            public bool RemoveBothAndClean(byte[] left, byte[] right)
+            {
+                Node leftLeaf;
+                if (!TryGetLeaf(left, out leftLeaf))
+                    return false;
+
+                if (!TryRemove(left, out _) || !TryRemove(right, out _))
+                    return false;
+
+                leftLeaf.CleanThisBranch();
+                return IsEmpty && (_root.Children[left[0]] is null);
+            }
+
+            public bool CleanNoOpsWhenSlotWasReplaced(byte[] left, byte[] right)
+            {
+                Node leftLeaf;
+                if (!TryGetLeaf(left, out leftLeaf))
+                    return false;
+
+                Node stem = leftLeaf.Parent;
+                if ((stem is null) || (stem.Parent is null) || (stem.Parent.Children is null))
+                    return false;
+
+                if (!TryRemove(left, out _) || !TryRemove(right, out _))
+                    return false;
+
+                Node parent = stem.Parent;
+                Node replacement = new Node(parent, stem.K, _keySpace, new NodeValue(new byte[] { stem.K }, "kept"));
+                Node original = Interlocked.CompareExchange(ref parent.Children[stem.K], replacement, stem);
+                if (!ReferenceEquals(original, stem))
+                    return false;
+
+                leftLeaf.CleanThisBranch();
+
+                if (!ReferenceEquals(parent.Children[stem.K], replacement))
+                    return false;
+
+                if (!ReferenceEquals(_root.Children[left[0]], parent))
+                    return false;
+
+                ReplacedValue = replacement.Value.Value;
+                return true;
+            }
+
+            bool TryGetLeaf(byte[] key, out Node leaf)
+            {
+                _root.FindNodeValue(ConvertToByteKey(key), out leaf);
+                return (leaf is not null) && (leaf.Children is null) && (leaf.Value is not null);
+            }
+        }
+
         sealed class DetachingByteTree : ByteTree<string>
         {
             bool _detachOnVerify;

@@ -651,9 +651,19 @@ namespace TechnitiumLibrary.ByteTree
                         if (!current.IsEmpty)
                             return;
 
-                        //remove current node from parent
+                        // Unlink only while this node still occupies the slot. A plain write would drop a concurrent insert or replacement.
                         if (current._parent._children is not null)
-                            Volatile.Write(ref current._parent._children[current._k]!, null);
+                        {
+                            Node? originalNode = Interlocked.CompareExchange(ref current._parent._children[current._k]!, null, current);
+                            if (!ReferenceEquals(originalNode, current))
+                                return;
+
+                            if (!current.IsEmpty)
+                            {
+                                Interlocked.CompareExchange(ref current._parent._children[current._k]!, current, null);
+                                return;
+                            }
+                        }
                     }
 
                     //make parent as current and proceed cleanup of parent node
