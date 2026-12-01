@@ -23,6 +23,12 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(DomainEndPoint.TryParse(value, out _));
         }
 
+        [Fact]
+        public void NullValueThrowsArgumentNullException()
+        {
+            Assert.Throws<ArgumentNullException>(() => DomainEndPoint.TryParse(null, out _));
+        }
+
         [Theory]
         [InlineData("example.com:80", 80)]
         [InlineData("example.com:0", 0)]
