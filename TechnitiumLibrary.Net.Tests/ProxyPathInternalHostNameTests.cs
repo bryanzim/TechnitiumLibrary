@@ -75,5 +75,54 @@ namespace TechnitiumLibrary.Net.Tests
         {
             SmtpClientEx.EnsureMailExchangerHostAllowedWithoutResolve(host, allowPrivate: true);
         }
+
+        [Theory]
+        [InlineData("10.0.0.1.nip.io")]
+        [InlineData("10.0.0.5.nip.io")]
+        [InlineData("169.254.169.254.xip.io")]
+        [InlineData("app.169.254.169.254.nip.io")]
+        [InlineData("127.0.0.1.sslip.io")]
+        [InlineData("192.168.1.1.nip.io")]
+        [InlineData("10-0-0-5.sslip.io")]
+        [InlineData("app-127-0-0-1.nip.io")]
+        [InlineData("169-254-169-254.sslip.io")]
+        [InlineData("fe80--1.sslip.io")]
+        [InlineData("0-0-0-0-0-0-0-1.sslip.io")]
+        public async Task TrackerProxyPathRejectsEmbeddedPrivateHosts(string host)
+        {
+            await Assert.ThrowsAsync<TrackerClientException>(() => TrackerClient.EnsureTrackerHostAllowedAsync(host, resolveHostnames: false));
+        }
+
+        [Theory]
+        [InlineData("8.8.8.8.nip.io")]
+        [InlineData("1.1.1.1.sslip.io")]
+        [InlineData("8-8-8-8.sslip.io")]
+        [InlineData("2001-4860-4860--8888.sslip.io")]
+        public async Task TrackerProxyPathAllowsPublicWildcardDnsHosts(string host)
+        {
+            await TrackerClient.EnsureTrackerHostAllowedAsync(host, resolveHostnames: false);
+        }
+
+        [Theory]
+        [InlineData("10.0.0.1.nip.io")]
+        [InlineData("169.254.169.254.xip.io")]
+        [InlineData("app.169.254.169.254.nip.io")]
+        [InlineData("127.0.0.1.sslip.io")]
+        [InlineData("10-0-0-5.sslip.io")]
+        [InlineData("169-254-169-254.sslip.io")]
+        [InlineData("fe80--1.sslip.io")]
+        public void SmtpProxyPathRejectsEmbeddedPrivateHosts(string host)
+        {
+            Assert.Throws<SmtpException>(() => SmtpClientEx.EnsureMailExchangerHostAllowedWithoutResolve(host, allowPrivate: false));
+        }
+
+        [Theory]
+        [InlineData("8.8.8.8.nip.io")]
+        [InlineData("1.1.1.1.sslip.io")]
+        [InlineData("8-8-8-8.sslip.io")]
+        public void SmtpProxyPathAllowsPublicWildcardDnsHosts(string host)
+        {
+            SmtpClientEx.EnsureMailExchangerHostAllowedWithoutResolve(host, allowPrivate: false);
+        }
     }
 }

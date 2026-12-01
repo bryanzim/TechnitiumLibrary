@@ -480,8 +480,8 @@ namespace TechnitiumLibrary.Net.Mail
             if (!IsAllowedMailExchangerHost(host))
                 throw new SmtpException("The mail exchanger host is not allowed: " + host);
 
-            //the proxy resolves the name remotely, so the resolved-address filter cannot run: reject names that denote the local machine/network or a metadata service
-            if (!IPAddress.TryParse(host.Trim().TrimEnd('.'), out _) && (HttpProxyServer.IsLoopbackHostName(host) || HttpProxyServer.IsInternalHostName(host)))
+            //the proxy resolves the name remotely, so the resolved-address filter cannot run: reject names that denote the local machine/network, a metadata service, or a wildcard-DNS embedded private/metadata address
+            if (!IPAddress.TryParse(host.Trim().TrimEnd('.'), out _) && HttpProxyServer.IsLocalDestination(host))
                 throw new SmtpException("The mail exchanger host is not allowed: " + host);
         }
 

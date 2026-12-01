@@ -569,6 +569,29 @@ namespace TechnitiumLibrary.Net.Proxy
             }
         }
 
+        // Host-string form for callers that have not built an EndPoint. Same denylist as IsLocalDestination(EndPoint), including
+        // wildcard-DNS embeddings (10.0.0.1.nip.io, 169-254-169-254.sslip.io). Does not resolve and does not throw on a bad name.
+        internal static bool IsLocalDestination(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+
+            host = host.Trim().TrimEnd('.');
+            if ((host.Length > 2) && (host[0] == '[') && (host[^1] == ']'))
+                host = host.Substring(1, host.Length - 2);
+
+            if (host.Length == 0)
+                return false;
+
+            if (IPAddress.TryParse(host, out IPAddress? literal))
+                return IsLocalDestination(new IPEndPoint(literal, 0));
+
+            if (DomainEndPoint.TryParse(host, out DomainEndPoint? domain))
+                return IsLocalDestination(domain);
+
+            return IsLoopbackHostName(host) || IsInternalHostName(host) || HasEmbeddedLocalIPLiteral(host);
+        }
+
         static readonly string[] _internalHostExactNames = ["localhost.localdomain", "ip6-localhost", "ip6-loopback", "ip6-localnet", "metadata", "metadata.goog", "instance-data"];
         static readonly string[] _internalHostSuffixes = [".localdomain", ".local", ".internal", ".lan", ".home.arpa", ".corp", ".intranet", ".home", ".private", ".svc", ".in-addr.arpa", ".ip6.arpa"];
 
