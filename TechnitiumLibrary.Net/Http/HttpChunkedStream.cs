@@ -214,7 +214,9 @@ namespace TechnitiumLibrary.Net.Http
 
             while (true)
             {
-                bool lineEmpty = true;
+                bool hasNonCR = false;
+                bool prevWasCR = false;
+                int bytesOnLine = 0;
 
                 while (true)
                 {
@@ -224,14 +226,31 @@ namespace TechnitiumLibrary.Net.Http
                     EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
+                    {
+                        if (!prevWasCR)
+                            throw new HttpRequestException("Trailer line is not terminated by CRLF.");
+
+                        if (!hasNonCR && (bytesOnLine == 1))
+                            return;
+
                         break;
+                    }
 
-                    if (one[0] != (byte)'\r')
-                        lineEmpty = false;
+                    bytesOnLine++;
+
+                    if (one[0] == (byte)'\r')
+                    {
+                        if (prevWasCR)
+                            hasNonCR = true;
+
+                        prevWasCR = true;
+                    }
+                    else
+                    {
+                        hasNonCR = true;
+                        prevWasCR = false;
+                    }
                 }
-
-                if (lineEmpty)
-                    return;
             }
         }
 
@@ -242,7 +261,9 @@ namespace TechnitiumLibrary.Net.Http
 
             while (true)
             {
-                bool lineEmpty = true;
+                bool hasNonCR = false;
+                bool prevWasCR = false;
+                int bytesOnLine = 0;
 
                 while (true)
                 {
@@ -252,14 +273,31 @@ namespace TechnitiumLibrary.Net.Http
                     EnsureTrailerFits(++trailerBytes);
 
                     if (one[0] == (byte)'\n')
+                    {
+                        if (!prevWasCR)
+                            throw new HttpRequestException("Trailer line is not terminated by CRLF.");
+
+                        if (!hasNonCR && (bytesOnLine == 1))
+                            return;
+
                         break;
+                    }
 
-                    if (one[0] != (byte)'\r')
-                        lineEmpty = false;
+                    bytesOnLine++;
+
+                    if (one[0] == (byte)'\r')
+                    {
+                        if (prevWasCR)
+                            hasNonCR = true;
+
+                        prevWasCR = true;
+                    }
+                    else
+                    {
+                        hasNonCR = true;
+                        prevWasCR = false;
+                    }
                 }
-
-                if (lineEmpty)
-                    return;
             }
         }
 
