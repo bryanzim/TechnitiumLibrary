@@ -65,11 +65,17 @@ namespace TechnitiumLibrary.Security.Cryptography
             return DeriveKeyMaterial(otherPartyPublicKey, context: "");
         }
 
-        // HKDF binds the derived key to both public keys and a caller context so two protocols that share Z cannot collide.
+        // HKDF binds the derived key to the group, both public keys, and a caller context.
         public byte[] DeriveKeyMaterial(byte[] otherPartyPublicKey, string context)
         {
             if (otherPartyPublicKey is null)
                 throw new ArgumentNullException(nameof(otherPartyPublicKey));
+
+            if ((_kdFunc == KeyAgreementKeyDerivationFunction.Hmac) && (_hmacKey is null))
+                throw new ArgumentNullException(nameof(HmacKey));
+
+            if ((_kdFunc != KeyAgreementKeyDerivationFunction.Hash) && (_kdFunc != KeyAgreementKeyDerivationFunction.Hmac))
+                throw new CryptoException("Key derivation function not supported.");
 
             context ??= "";
 
@@ -77,29 +83,20 @@ namespace TechnitiumLibrary.Security.Cryptography
             EnsureValidSharedSecret(sharedSecret);
 
             byte[] localPublicKey = GetPublicKey();
-            byte[] info = BuildTranscriptInfo(localPublicKey, otherPartyPublicKey, context);
-            HashAlgorithmName hashName = GetHashAlgorithmName();
-            int outputLength = GetHashOutputLength();
+            if (localPublicKey is null)
+                throw new CryptoException("Key agreement public key is missing.");
 
-            byte[] salt;
-            switch (_kdFunc)
-            {
-                case KeyAgreementKeyDerivationFunction.Hash:
-                    salt = Array.Empty<byte>();
-                    break;
+            byte[] groupId = GetGroupIdentifier() ?? Array.Empty<byte>();
+            byte[] transcript = BuildTranscript(groupId, localPublicKey, otherPartyPublicKey, context);
 
-                case KeyAgreementKeyDerivationFunction.Hmac:
-                    if (_hmacKey is null)
-                        throw new ArgumentNullException(nameof(HmacKey));
+            // Salt and info both carry the group, both public keys, and the caller context.
+            byte[] salt = (_kdFunc == KeyAgreementKeyDerivationFunction.Hmac) ? AppendBlock(transcript, _hmacKey) : transcript;
+            byte[] info = new byte[transcript.Length + 2];
+            Buffer.BlockCopy(transcript, 0, info, 0, transcript.Length);
+            info[transcript.Length] = (byte)_kdFunc;
+            info[transcript.Length + 1] = (byte)_kdHashAlgo;
 
-                    salt = _hmacKey;
-                    break;
-
-                default:
-                    throw new CryptoException("Key derivation function not supported.");
-            }
-
-            return HKDF.DeriveKey(hashName, sharedSecret, outputLength, salt, info);
+            return HKDF.DeriveKey(GetHashAlgorithmName(), sharedSecret, GetHashOutputLength(), salt, info);
         }
 
         #endregion
@@ -142,9 +139,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 throw new CryptoException("Key agreement shared secret is invalid.");
         }
 
-        static byte[] BuildTranscriptInfo(byte[] localPublicKey, byte[] otherPartyPublicKey, string context)
+        static byte[] BuildTranscript(byte[] groupId, byte[] localPublicKey, byte[] otherPartyPublicKey, string context)
         {
-            // Order the public keys lexicographically so both peers produce the same info.
+            // Order the public keys lexicographically so both peers produce the same transcript.
             byte[] first = localPublicKey;
             byte[] second = otherPartyPublicKey;
             if (CompareUnsigned(localPublicKey, otherPartyPublicKey) > 0)
@@ -153,13 +150,25 @@ namespace TechnitiumLibrary.Security.Cryptography
                 second = localPublicKey;
             }
 
+            byte[] label = Encoding.ASCII.GetBytes("TechnitiumLibrary.KeyAgreement.v1");
             byte[] contextBytes = Encoding.UTF8.GetBytes(context);
-            byte[] info = new byte[4 + first.Length + 4 + second.Length + 4 + contextBytes.Length];
-            int offset = 0;
-            WriteLengthPrefixed(info, ref offset, first);
-            WriteLengthPrefixed(info, ref offset, second);
-            WriteLengthPrefixed(info, ref offset, contextBytes);
-            return info;
+            byte[] transcript = new byte[label.Length + 4 + groupId.Length + 4 + first.Length + 4 + second.Length + 4 + contextBytes.Length];
+            Buffer.BlockCopy(label, 0, transcript, 0, label.Length);
+            int offset = label.Length;
+            WriteLengthPrefixed(transcript, ref offset, groupId);
+            WriteLengthPrefixed(transcript, ref offset, first);
+            WriteLengthPrefixed(transcript, ref offset, second);
+            WriteLengthPrefixed(transcript, ref offset, contextBytes);
+            return transcript;
+        }
+
+        static byte[] AppendBlock(byte[] transcript, byte[] value)
+        {
+            byte[] combined = new byte[transcript.Length + 4 + value.Length];
+            Buffer.BlockCopy(transcript, 0, combined, 0, transcript.Length);
+            int offset = transcript.Length;
+            WriteLengthPrefixed(combined, ref offset, value);
+            return combined;
         }
 
         static void WriteLengthPrefixed(byte[] destination, ref int offset, byte[] value)
@@ -226,6 +235,11 @@ namespace TechnitiumLibrary.Security.Cryptography
         #region abstract
 
         public abstract byte[] GetPublicKey();
+
+        protected virtual byte[] GetGroupIdentifier()
+        {
+            return Array.Empty<byte>();
+        }
 
         protected abstract byte[] ComputeKey(byte[] otherPartyPublicKey);
 

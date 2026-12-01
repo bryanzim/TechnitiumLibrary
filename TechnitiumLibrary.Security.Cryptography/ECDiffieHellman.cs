@@ -20,6 +20,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 using System;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 
 using ECAlgorithm = System.Security.Cryptography.ECDiffieHellman;
 
@@ -90,6 +91,17 @@ namespace TechnitiumLibrary.Security.Cryptography
             x.CopyTo(blob, 8);
             y.CopyTo(blob, 8 + fieldSize);
             return blob;
+        }
+
+        protected override byte[] GetGroupIdentifier()
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ECParameters parameters = _ecdh.ExportParameters(false);
+            string curveId = parameters.Curve.Oid.Value;
+            if (string.IsNullOrEmpty(curveId))
+                curveId = parameters.Curve.Oid.FriendlyName ?? "";
+
+            return Encoding.ASCII.GetBytes(curveId);
         }
 
         protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
