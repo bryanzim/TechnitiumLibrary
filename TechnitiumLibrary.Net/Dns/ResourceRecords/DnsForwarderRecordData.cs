@@ -52,6 +52,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         byte _priority;
 
         readonly bool _isPartialRecordData;
+        bool _allowInsecureHttp;
 
         NameServerAddress? _nameServer;
         NetProxy? _proxy;
@@ -60,18 +61,25 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         #region constructor
 
+        // Partial FWD records are only used for protocol+forwarder matching (delete/update/duplicate).
+        // Do not Parse/ValidateDohScheme here — that would block cleartext DoH when the server policy allows it.
         private DnsForwarderRecordData(DnsTransportProtocol protocol, string forwarder)
-            : this(protocol, forwarder, false, DnsForwarderRecordProxyType.DefaultProxy, null, 0, null, null, 0)
         {
+            _protocol = protocol;
+            _forwarder = forwarder;
             _isPartialRecordData = true;
+
+            if (_protocol == DnsTransportProtocol.HttpsJson)
+                _protocol = DnsTransportProtocol.Https;
         }
 
-        public DnsForwarderRecordData(DnsTransportProtocol protocol, string forwarder, bool dnssecValidation, DnsForwarderRecordProxyType proxyType, string? proxyAddress, ushort proxyPort, string? proxyUsername, string? proxyPassword, byte priority)
+        public DnsForwarderRecordData(DnsTransportProtocol protocol, string forwarder, bool dnssecValidation, DnsForwarderRecordProxyType proxyType, string? proxyAddress, ushort proxyPort, string? proxyUsername, string? proxyPassword, byte priority, bool allowInsecureHttp = false)
         {
             _protocol = protocol;
             _forwarder = forwarder;
             _dnssecValidation = dnssecValidation;
             _proxyType = proxyType;
+            _allowInsecureHttp = allowInsecureHttp;
 
             switch (proxyType)
             {
@@ -89,7 +97,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
             if (_protocol == DnsTransportProtocol.HttpsJson)
                 _protocol = DnsTransportProtocol.Https;
 
-            _nameServer = NameServerAddress.Parse(_forwarder);
+            _nameServer = NameServerAddress.Parse(_forwarder, allowInsecureHttp);
             if (_nameServer.Protocol != _protocol)
                 _nameServer = _nameServer.Clone(_protocol);
         }
@@ -214,7 +222,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
             byte priority = byte.Parse(await zoneFile.PopFieldAsync());
 
-            return new DnsForwarderRecordData(protocol, forwarder, dnssecValidation, proxyType, proxyAddress, proxyPort, proxyUsername, proxyPassword, priority);
+            return new DnsForwarderRecordData(protocol, forwarder, dnssecValidation, proxyType, proxyAddress, proxyPort, proxyUsername, proxyPassword, priority, zoneFile.AllowInsecureHttp);
         }
 
         internal override string ToZoneFileEntry(string? originDomain = null)
@@ -377,20 +385,37 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
         public byte Priority
         { get { return _priority; } }
 
-        public NameServerAddress NameServer
+        public bool TryGetNameServer(bool allowInsecureHttp, out NameServerAddress? nameServer)
         {
-            get
+            try
             {
-                if (_nameServer is null)
-                {
-                    _nameServer = NameServerAddress.Parse(_forwarder);
-                    if (_nameServer.Protocol != _protocol)
-                        _nameServer = _nameServer.Clone(_protocol);
-                }
-
-                return _nameServer;
+                nameServer = GetNameServer(allowInsecureHttp);
+                return true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                nameServer = null;
+                return false;
             }
         }
+
+        public NameServerAddress GetNameServer(bool allowInsecureHttp)
+        {
+            if ((_nameServer is null) || (_allowInsecureHttp != allowInsecureHttp))
+            {
+                NameServerAddress parsed = NameServerAddress.Parse(_forwarder, allowInsecureHttp);
+                if (parsed.Protocol != _protocol)
+                    parsed = parsed.Clone(_protocol);
+
+                _allowInsecureHttp = allowInsecureHttp;
+                _nameServer = parsed;
+            }
+
+            return _nameServer;
+        }
+
+        public NameServerAddress NameServer
+        { get { return GetNameServer(_allowInsecureHttp); } }
 
         public override int UncompressedLength
         {

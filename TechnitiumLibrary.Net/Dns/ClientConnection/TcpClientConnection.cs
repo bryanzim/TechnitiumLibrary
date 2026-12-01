@@ -53,15 +53,15 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public TcpClientConnection(NameServerAddress server, NetProxy? proxy)
-            : base(server, proxy)
+        public TcpClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(server, proxy, allowPrivateNameServers)
         {
             if (server.Protocol != DnsTransportProtocol.Tcp)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
         }
 
-        protected TcpClientConnection(DnsTransportProtocol protocol, NameServerAddress server, NetProxy? proxy)
-            : base(server, proxy)
+        protected TcpClientConnection(DnsTransportProtocol protocol, NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(server, proxy, allowPrivateNameServers)
         {
             if (server.Protocol != protocol)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
@@ -149,7 +149,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (_proxy is null)
                 {
                     if (_server.IsIPEndPointStale)
-                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
 
                     socket = new Socket(_server.IPEndPoint!.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
@@ -297,6 +297,46 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             }
         }
 
+        //Abandoning an XFR leaves the primary streaming on this connection; drop it so a retry cannot start mid-stream.
+        //Fail every in-flight transaction — the read loop skips SetException once _tcpStream is cleared.
+        private async Task RetireConnectionAfterAbandonedZoneTransferAsync(ushort requestIdentifier)
+        {
+            await _sendRequestSemaphore.WaitAsync(CancellationToken.None);
+            try
+            {
+                //siblings must see a retryable IOException so pooled TCP work can move to a fresh connection
+                IOException abandonedEx = new IOException("TCP connection retired after an abandoned zone transfer for name server [" + _server.ToString() + "].");
+
+                foreach (KeyValuePair<ushort, Transaction> entry in _transactions)
+                {
+                    if (entry.Key == requestIdentifier)
+                        entry.Value.Dispose();
+                    else
+                        entry.Value.SetException(abandonedEx);
+                }
+
+                _transactions.Clear();
+
+                Stream? tcpStream = _tcpStream;
+                if (tcpStream is not null)
+                {
+                    tcpStream.Dispose();
+                    Interlocked.CompareExchange(ref _tcpStream, null, tcpStream);
+                }
+
+                Socket? socket = _socket;
+                if (socket is not null)
+                {
+                    socket.Dispose();
+                    Interlocked.CompareExchange(ref _socket, null, socket);
+                }
+            }
+            finally
+            {
+                _sendRequestSemaphore.Release();
+            }
+        }
+
         #endregion
 
         #region protected
@@ -342,7 +382,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                         await using (CancellationTokenRegistration ctr = cancellationToken.Register(timeoutCancellationTokenSource.Cancel))
                         {
                             if ((await Task.WhenAny(sendAsyncTask, Task.Delay(timeout, timeoutCancellationTokenSource.Token)) != sendAsyncTask) && (sendAsyncTask.Status != TaskStatus.RanToCompletion))
+                            {
+                                //an abandoned in-flight XFR write leaves the primary streaming — retire before retry
+                                if (request.IsZoneTransfer)
+                                    await RetireConnectionAfterAbandonedZoneTransferAsync(request.Identifier);
+
                                 continue; //send timed out; retry
+                            }
                         }
 
                         timeoutCancellationTokenSource.Cancel(); //to stop delay task
@@ -351,13 +397,39 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     if (!await sendAsyncTask)
                         continue; //semaphone wait timed out; retry
 
+                    //zone transfers wait up to MaxDuration; normal queries use per-attempt timeout
+                    int responseTimeout = request.IsZoneTransfer
+                        ? (int)Math.Min(int.MaxValue, DnsZoneTransferLimits.Default.MaxDuration.TotalMilliseconds)
+                        : timeout;
+
                     //wait for response with timeout
                     using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource())
                     {
                         await using (CancellationTokenRegistration ctr = cancellationToken.Register(timeoutCancellationTokenSource.Cancel))
                         {
-                            if ((await Task.WhenAny(transaction.Response, Task.Delay(timeout, timeoutCancellationTokenSource.Token)) != transaction.Response) && (transaction.Response.Status != TaskStatus.RanToCompletion))
+                            Task responseTask = transaction.Response;
+                            Task delayTask = Task.Delay(responseTimeout, timeoutCancellationTokenSource.Token);
+                            Task completed = await Task.WhenAny(responseTask, delayTask);
+
+                            if ((completed != responseTask) && (responseTask.Status != TaskStatus.RanToCompletion))
+                            {
+                                if (cancellationToken.IsCancellationRequested)
+                                {
+                                    if (request.IsZoneTransfer)
+                                        await RetireConnectionAfterAbandonedZoneTransferAsync(request.Identifier);
+
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                }
+
+                                if (request.IsZoneTransfer)
+                                {
+                                    await RetireConnectionAfterAbandonedZoneTransferAsync(request.Identifier);
+                                    //do not resend the same TSIG-signed request — Time Signed is already past MaxTsigFudge after MaxDuration
+                                    throw new DnsClientZoneTransferAbandonedException("Zone transfer exceeded MaxDuration for name server [" + _server.ToString() + "]; connection retired.");
+                                }
+
                                 continue; //timed out; retry
+                            }
                         }
 
                         timeoutCancellationTokenSource.Cancel(); //to stop delay task
@@ -415,6 +487,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             DnsDatagram? _firstResponse;
             DnsDatagram? _lastResponse;
             readonly DnsZoneTransferTracker? _zoneTransferTracker;
+            bool _completed;
 
             #endregion
 
@@ -461,20 +534,25 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             public void SetResponse(DnsDatagram response, NameServerAddress server)
             {
-                if (_request.IsZoneTransfer)
-                {
-                    //limits are enforced by the tracker; a violation throws and the read loop tears down the connection and fails the transaction
-                    bool isLastResponse = _zoneTransferTracker!.Add(response);
+                if (_completed)
+                    return;
 
-                    if (_firstResponse is null)
-                        _firstResponse = response;
-                    else
-                        _lastResponse!.NextDatagram = response;
+                    if (_request.IsZoneTransfer)
+                    {
+                        //limits are enforced by the tracker; a violation throws and the read loop tears down the connection and fails the transaction
+                        bool isLastResponse = _zoneTransferTracker!.Add(response);
+                        response.MarkReceivedAtUtc(DateTime.UtcNow);
 
-                    _lastResponse = response;
+                        if (_firstResponse is null)
+                            _firstResponse = response;
+                        else
+                            _lastResponse!.NextDatagram = response;
+
+                        _lastResponse = response;
 
                     if (isLastResponse)
                     {
+                        _completed = true;
                         _stopwatch.Stop();
 
                         _firstResponse.SetMetadata(server, _stopwatch.Elapsed.TotalMilliseconds);
@@ -488,6 +566,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 }
                 else
                 {
+                    _completed = true;
                     _stopwatch.Stop();
 
                     response.SetMetadata(server, _stopwatch.Elapsed.TotalMilliseconds);
@@ -502,6 +581,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             public void SetException(Exception ex)
             {
+                if (_completed)
+                    return;
+
                 //set exception in another thread to avoid blocking read task causing deadlock
                 _ = Task.Factory.StartNew(delegate ()
                 {

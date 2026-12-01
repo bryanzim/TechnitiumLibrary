@@ -51,7 +51,15 @@ namespace TechnitiumLibrary.Net.Dns
             switch (version)
             {
                 case 1:
-                    _server = new NameServerAddress(bR);
+                    try
+                    {
+                        //descriptive only; soft-null on policy / format rejection so cache.bin load continues
+                        _server = new NameServerAddress(bR, allowInsecureHttp: true);
+                    }
+                    catch (ArgumentException)
+                    {
+                        _server = null;
+                    }
                     _size = bR.ReadInt32();
                     _rtt = bR.ReadDouble();
                     break;

@@ -63,6 +63,16 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ErrorRcodeIsTerminalEvenWithEmptyAnswer()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request);
+            DnsDatagram refused = new DnsDatagram(request.Identifier, true, DnsOpcode.StandardQuery, false, false, false, false, false, false, DnsResponseCode.Refused, request.Question);
+
+            Assert.True(tracker.Add(refused));
+        }
+
+        [Fact]
         public void TrackerMatchesStatelessHelperOnRandomizedChains()
         {
             Random random = new Random(1234);

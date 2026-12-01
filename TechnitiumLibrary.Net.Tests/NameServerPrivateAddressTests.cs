@@ -99,6 +99,23 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public async Task RecursiveResolveIPAddressAsyncRejectsPrivateLiteralWhenDisallowed()
+        {
+            NameServerAddress localhost = NameServerAddress.Parse("localhost");
+            NameServerAddress privateDoh = NameServerAddress.Parse("https://10.0.0.1/dns-query");
+
+            await Assert.ThrowsAsync<DnsClientException>(() => localhost.RecursiveResolveIPAddressAsync(allowPrivateNameServers: false));
+            await Assert.ThrowsAsync<DnsClientException>(() => privateDoh.RecursiveResolveIPAddressAsync(allowPrivateNameServers: false));
+
+            await localhost.RecursiveResolveIPAddressAsync(allowPrivateNameServers: true);
+            Assert.NotNull(localhost.IPEndPoint);
+            Assert.True(IPAddress.IsLoopback(localhost.IPEndPoint.Address));
+
+            await privateDoh.RecursiveResolveIPAddressAsync(allowPrivateNameServers: true);
+            Assert.Equal(IPAddress.Parse("10.0.0.1"), privateDoh.IPEndPoint.Address);
+        }
+
+        [Fact]
         public void DnsClientDisallowsPrivateNameServersByDefault()
         {
             DnsClient client = new DnsClient(IPAddress.Parse("8.8.8.8"));

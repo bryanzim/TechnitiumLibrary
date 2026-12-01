@@ -1114,6 +1114,9 @@ namespace TechnitiumLibrary.Net.Dns
 
                             dnsClient = new DnsClient(resolvedNameServers);
                             dnsClient._concurrency = concurrency;
+                            dnsClient._allowPrivateNameServers = allowPrivateNameServers;
+                            dnsClient._ipv6Mode = ipv6Mode;
+                            dnsClient._udpPayloadSize = udpPayloadSize;
                         }
                         else
                         {
@@ -1279,6 +1282,9 @@ namespace TechnitiumLibrary.Net.Dns
                                         dnsClient1._dnssecValidation = dnsClient._dnssecValidation;
                                         dnsClient1._retries = dnsClient._retries;
                                         dnsClient1._timeout = dnsClient._timeout;
+                                        dnsClient1._allowPrivateNameServers = dnsClient._allowPrivateNameServers;
+                                        dnsClient1._ipv6Mode = dnsClient._ipv6Mode;
+                                        dnsClient1._udpPayloadSize = dnsClient._udpPayloadSize;
 
                                         dnsClient = dnsClient1;
                                     }
@@ -2931,6 +2937,7 @@ namespace TechnitiumLibrary.Net.Dns
             dnsClient._retries = retries;
             dnsClient._timeout = timeout;
             dnsClient._concurrency = concurrency;
+            dnsClient._allowPrivateNameServers = allowPrivateNameServers;
 
             DnsQuestionRecord question = new DnsQuestionRecord("", DnsResourceRecordType.NS, DnsClass.IN);
             DnsDatagram response;
@@ -5276,7 +5283,7 @@ namespace TechnitiumLibrary.Net.Dns
                             }
 
                             //get connection
-                            await using (DnsClientConnection connection = DnsClientConnection.GetConnection(server, proxy))
+                            await using (DnsClientConnection connection = DnsClientConnection.GetConnection(server, proxy, _allowPrivateNameServers))
                             {
                                 try
                                 {
@@ -6012,23 +6019,76 @@ namespace TechnitiumLibrary.Net.Dns
 
         public async Task<DnsDatagram> TsigResolveAsync(DnsDatagram request, TsigKey key, ushort fudge = 300, CancellationToken cancellationToken = default)
         {
-            if (request.Identifier == 0)
-                request.SetRandomIdentifier();
+            //Re-sign per outer attempt after MaxDuration XFR abandon / BADTIME. Use _retries=1 per signed
+            //datagram so connection loops still send (retries must be >= 1). DnsClients for XFR/NOTIFY are not shared across threads.
+            int attempts = Math.Max(1, _retries);
+            int savedRetries = _retries;
+            Exception? lastException = null;
 
-            DnsDatagram signedRequest = request.SignRequest(key, fudge);
-
-            return await InternalResolveAsync(signedRequest, delegate (DnsDatagram signedResponse, CancellationToken cancellationToken1)
+            try
             {
-                if (!signedResponse.VerifySignedResponse(signedRequest, key, out DnsDatagram? unsignedResponse, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out string? errorMessage))
+                for (int attempt = 0; attempt < attempts; attempt++)
                 {
-                    if (requestFailed)
-                        throw new DnsClientTsigRequestFailedException(rCode, error, "TSIG Request failed (Server RCODE=" + rCode.ToString() + ", Server TSIG Error=" + error.ToString() + ").");
-                    else
-                        throw new DnsClientTsigResponseVerificationException(rCode, error, "Response failed TSIG signature verification (Client RCODE=" + rCode.ToString() + "; Client TSIG Error=" + error.ToString() + (string.IsNullOrEmpty(errorMessage) ? "" : "; Client Error Mesage: " + errorMessage) + ").");
-                }
+                    cancellationToken.ThrowIfCancellationRequested();
 
-                return Task.FromResult(unsignedResponse);
-            }, false, null, cancellationToken);
+                    if ((request.Identifier == 0) || (attempt > 0))
+                        request.SetRandomIdentifier();
+
+                    DnsDatagram signedRequest = request.SignRequest(key, fudge);
+                    _retries = 1;
+
+                    try
+                    {
+                        return await InternalResolveAsync(signedRequest, delegate (DnsDatagram signedResponse, CancellationToken cancellationToken1)
+                        {
+                            if (!signedResponse.VerifySignedResponse(signedRequest, key, out DnsDatagram? unsignedResponse, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out string? errorMessage))
+                            {
+                                if (requestFailed)
+                                    throw new DnsClientTsigRequestFailedException(rCode, error, "TSIG Request failed (Server RCODE=" + rCode.ToString() + ", Server TSIG Error=" + error.ToString() + ").");
+                                else
+                                    throw new DnsClientTsigResponseVerificationException(rCode, error, "Response failed TSIG signature verification (Client RCODE=" + rCode.ToString() + "; Client TSIG Error=" + error.ToString() + (string.IsNullOrEmpty(errorMessage) ? "" : "; Client Error Mesage: " + errorMessage) + ").");
+                            }
+
+                            return Task.FromResult(unsignedResponse!);
+                        }, false, null, cancellationToken);
+                    }
+                    catch (DnsClientNoResponseException ex)
+                    {
+                        lastException = ex;
+                    }
+                    catch (DnsClientTsigRequestFailedException ex) when (ex.Error == DnsTsigError.BADTIME)
+                    {
+                        lastException = ex;
+                    }
+                    catch (DnsClientTsigResponseVerificationException ex) when (ex.Error == DnsTsigError.BADTIME)
+                    {
+                        lastException = ex;
+                    }
+                    catch (DnsClientZoneTransferAbandonedException ex)
+                    {
+                        //connection retired after MaxDuration — resign rather than resend a stale MAC
+                        lastException = ex;
+                    }
+                    catch (IOException ex)
+                    {
+                        //stale/retired pooled TCP — resign and retry on a fresh connection
+                        lastException = ex;
+                    }
+                    catch (ObjectDisposedException ex)
+                    {
+                        lastException = ex;
+                    }
+                }
+            }
+            finally
+            {
+                _retries = savedRetries;
+            }
+
+            if (lastException is not null)
+                ExceptionDispatchInfo.Throw(lastException);
+
+            throw new DnsClientNoResponseException("DnsClient failed to resolve the TSIG request" + (request.Question.Count > 0 ? " '" + request.Question[0].ToString() + "'" : "") + ".");
         }
 
         public Task<DnsDatagram> TsigResolveAsync(DnsQuestionRecord question, TsigKey key, ushort fudge = 300, CancellationToken cancellationToken = default)

@@ -36,8 +36,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public TlsClientConnection(NameServerAddress server, NetProxy? proxy)
-            : base(DnsTransportProtocol.Tls, server, proxy)
+        public TlsClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(DnsTransportProtocol.Tls, server, proxy, allowPrivateNameServers)
         { }
 
         #endregion

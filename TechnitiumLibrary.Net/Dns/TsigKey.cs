@@ -155,6 +155,14 @@ namespace TechnitiumLibrary.Net.Dns
 
         static void RejectWeakAlgorithmUnlessAllowed(TsigAlgorithm algorithm, bool allowLegacyAlgorithms)
         {
+            switch (algorithm)
+            {
+                case TsigAlgorithm.GSS_TSIG:
+                case TsigAlgorithm.HMAC_SHA224:
+                case TsigAlgorithm.Unknown:
+                    throw new ArgumentException("TSIG algorithm " + algorithm + " is not supported for signing or verification.", nameof(algorithm));
+            }
+
             if (allowLegacyAlgorithms)
                 return;
 

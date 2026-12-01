@@ -85,8 +85,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public QuicClientConnection(NameServerAddress server, NetProxy? proxy)
-            : base(server, proxy)
+        public QuicClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(server, proxy, allowPrivateNameServers)
         {
             if (server.Protocol != DnsTransportProtocol.Quic)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
@@ -156,7 +156,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (_proxy is null)
                 {
                     if (_server.IsIPEndPointStale)
-                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
 
                     remoteEP = _server.IPEndPoint!;
                 }
@@ -252,19 +252,36 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                     while (true)
                     {
-                        DnsDatagram response = await DnsDatagram.ReadFromTcpAsync(quicStream, sharedBuffer, cancellationToken);
+                        //per-message idle timeout so a stalled QUIC XFR does not sit for the full MaxDuration
+                        using (CancellationTokenSource idleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                        {
+                            idleCts.CancelAfter(TimeSpan.FromSeconds(120));
 
-                        bool isFinal = tracker.Add(response); //throws when message/byte/empty/duration limits are exceeded
+                            DnsDatagram response;
+                            try
+                            {
+                                response = await DnsDatagram.ReadFromTcpAsync(quicStream, sharedBuffer, idleCts.Token);
+                            }
+                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                            {
+                                //idle-only cancel — resign path needs AbandonedException, not a bare OCE
+                                throw new DnsClientZoneTransferAbandonedException("Zone transfer idle timeout exceeded.");
+                            }
 
-                        if (firstResponse is null)
-                            firstResponse = response;
-                        else
-                            lastResponse!.NextDatagram = response;
+                            response.MarkReceivedAtUtc(DateTime.UtcNow);
 
-                        lastResponse = response;
+                            bool isFinal = tracker.Add(response); //throws when message/byte/empty/duration limits are exceeded
 
-                        if (isFinal)
-                            break;
+                            if (firstResponse is null)
+                                firstResponse = response;
+                            else
+                                lastResponse!.NextDatagram = response;
+
+                            lastResponse = response;
+
+                            if (isFinal)
+                                break;
+                        }
                     }
 
                     return firstResponse;
@@ -320,6 +337,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                 Task<DnsDatagram> task;
 
+                //zone transfers wait up to MaxDuration; normal queries use per-attempt timeout
+                int responseTimeout = request.IsZoneTransfer
+                    ? (int)Math.Min(int.MaxValue, DnsZoneTransferLimits.Default.MaxDuration.TotalMilliseconds)
+                    : timeout;
+
                 //query and wait for response with timeout
                 using (CancellationTokenSource timeoutCancellationTokenSource = new CancellationTokenSource())
                 {
@@ -327,9 +349,16 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     {
                         task = QuicQueryAsync(request, quicConnection, timeoutCancellationTokenSource.Token);
 
-                        if ((await Task.WhenAny(task, Task.Delay(timeout, timeoutCancellationTokenSource.Token)) != task) && (task.Status != TaskStatus.RanToCompletion))
+                        if ((await Task.WhenAny(task, Task.Delay(responseTimeout, timeoutCancellationTokenSource.Token)) != task) && (task.Status != TaskStatus.RanToCompletion))
                         {
                             timeoutCancellationTokenSource.Cancel(); //to stop running task
+
+                            if (cancellationToken.IsCancellationRequested)
+                                cancellationToken.ThrowIfCancellationRequested();
+
+                            if (request.IsZoneTransfer)
+                                throw new DnsClientZoneTransferAbandonedException("Zone transfer exceeded MaxDuration for name server [" + _server.ToString() + "].");
+
                             continue; //request timed out; retry
                         }
                     }
