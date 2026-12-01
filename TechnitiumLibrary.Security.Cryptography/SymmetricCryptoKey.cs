@@ -238,18 +238,66 @@ namespace TechnitiumLibrary.Security.Cryptography
             return new CryptoStream(s, _symAlgo.CreateDecryptor(), CryptoStreamMode.Read);
         }
 
+        // Authenticated framing: IV || ciphertext || HMAC-SHA256(key, IV||ciphertext). A fresh IV is drawn for every Encrypt.
         public void Encrypt(Stream clearText, Stream cipherText, int bufferSize = 4096)
         {
-            using (CryptoStream cW = new CryptoStream(cipherText, _symAlgo.CreateEncryptor(), CryptoStreamMode.Write, leaveOpen: true))
+            _symAlgo.GenerateIV();
+            byte[] iv = (byte[])_symAlgo.IV.Clone();
+            cipherText.Write(iv, 0, iv.Length);
+
+            using (MemoryStream payload = new MemoryStream())
             {
-                clearText.CopyTo(cW, bufferSize);
-                cW.FlushFinalBlock();
+                payload.Write(iv, 0, iv.Length);
+
+                using (CryptoStream cW = new CryptoStream(payload, _symAlgo.CreateEncryptor(_symAlgo.Key, iv), CryptoStreamMode.Write, leaveOpen: true))
+                {
+                    clearText.CopyTo(cW, bufferSize);
+                    cW.FlushFinalBlock();
+                }
+
+                byte[] framed = payload.ToArray(); // IV || ciphertext
+                byte[] mac = ComputeFrameMac(framed);
+                cipherText.Write(framed, iv.Length, framed.Length - iv.Length);
+                cipherText.Write(mac, 0, mac.Length);
             }
         }
 
         public void Decrypt(Stream cipherText, Stream clearText, int bufferSize = 4096)
         {
-            (new CryptoStream(cipherText, _symAlgo.CreateDecryptor(), CryptoStreamMode.Read)).CopyTo(clearText, bufferSize);
+            int ivLength = _symAlgo.IV.Length;
+            byte[] iv = cipherText.ReadExactly(ivLength);
+
+            using (MemoryStream buffered = new MemoryStream())
+            {
+                cipherText.CopyTo(buffered, bufferSize);
+                byte[] rest = buffered.ToArray(); // ciphertext || MAC
+                if (rest.Length < 32)
+                    throw new CryptoException("SymmetricCryptoKey ciphertext is truncated.");
+
+                int cipherLength = rest.Length - 32;
+                byte[] frame = new byte[ivLength + cipherLength];
+                Buffer.BlockCopy(iv, 0, frame, 0, ivLength);
+                Buffer.BlockCopy(rest, 0, frame, ivLength, cipherLength);
+                byte[] mac = new byte[32];
+                Buffer.BlockCopy(rest, cipherLength, mac, 0, 32);
+
+                byte[] expected = ComputeFrameMac(frame);
+                if (!CryptographicOperations.FixedTimeEquals(expected, mac))
+                    throw new CryptoException("SymmetricCryptoKey authentication failed.");
+
+                using (MemoryStream cipherOnly = new MemoryStream(rest, 0, cipherLength, writable: false))
+                using (CryptoStream cR = new CryptoStream(cipherOnly, _symAlgo.CreateDecryptor(_symAlgo.Key, iv), CryptoStreamMode.Read))
+                {
+                    cR.CopyTo(clearText, bufferSize);
+                }
+            }
+        }
+
+        byte[] ComputeFrameMac(byte[] ivAndCiphertext)
+        {
+            // Separate MAC key material from the encryption key so a pure-encryptor cannot forge tags.
+            byte[] macKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, _symAlgo.Key, 32, Array.Empty<byte>(), Encoding.ASCII.GetBytes("TechnitiumLibrary.SymmetricCryptoKey.HMAC"));
+            return HMACSHA256.HashData(macKey, ivAndCiphertext);
         }
 
         #endregion
