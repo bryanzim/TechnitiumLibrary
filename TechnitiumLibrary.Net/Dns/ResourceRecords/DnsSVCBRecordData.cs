@@ -119,33 +119,45 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         protected override void WriteRecordData(Stream s, List<DnsDomainOffset>? domainEntries, bool canonicalForm)
         {
+            if (canonicalForm)
+            {
+                //RFC 9460 §2.2 / RFC 4034 §6.2: canonical RDATA uses a lowercase uncompressed TargetName.
+                //_rData may be the mixed-case wire image or a non-canonical cache, so do not reuse it.
+                WriteSvcbRData(s, lowercaseTargetName: true);
+                return;
+            }
+
             if (_rData is null)
             {
-                EnsureSvcParamsAreConsistent();
-
-                List<KeyValuePair<DnsSvcParamKey, DnsSvcParamValue>> svcParams = new List<KeyValuePair<DnsSvcParamKey, DnsSvcParamValue>>(_svcParams);
-
-                svcParams.Sort(delegate (KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> x, KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> y)
-                {
-                    return ((ushort)x.Key).CompareTo((ushort)y.Key);
-                });
-
                 using (MemoryStream mS = new MemoryStream(UncompressedLength))
                 {
-                    DnsDatagram.WriteUInt16NetworkOrder(_svcPriority, mS);
-                    DnsDatagram.SerializeDomainName(canonicalForm ? DnsDatagram.ToLowerInvariantAscii(_targetName) : _targetName, mS, null); //no compression for domain name as per RFC
-
-                    foreach (KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> svcParam in svcParams)
-                    {
-                        DnsDatagram.WriteUInt16NetworkOrder((ushort)svcParam.Key, mS);
-                        svcParam.Value.WriteTo(mS);
-                    }
-
+                    WriteSvcbRData(mS, lowercaseTargetName: false);
                     _rData = mS.ToArray();
                 }
             }
 
             s.Write(_rData);
+        }
+
+        void WriteSvcbRData(Stream s, bool lowercaseTargetName)
+        {
+            EnsureSvcParamsAreConsistent();
+
+            List<KeyValuePair<DnsSvcParamKey, DnsSvcParamValue>> svcParams = new List<KeyValuePair<DnsSvcParamKey, DnsSvcParamValue>>(_svcParams);
+
+            svcParams.Sort(delegate (KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> x, KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> y)
+            {
+                return ((ushort)x.Key).CompareTo((ushort)y.Key);
+            });
+
+            DnsDatagram.WriteUInt16NetworkOrder(_svcPriority, s);
+            DnsDatagram.SerializeDomainName(lowercaseTargetName ? DnsDatagram.ToLowerInvariantAscii(_targetName) : _targetName, s, null); //no compression for domain name as per RFC
+
+            foreach (KeyValuePair<DnsSvcParamKey, DnsSvcParamValue> svcParam in svcParams)
+            {
+                DnsDatagram.WriteUInt16NetworkOrder((ushort)svcParam.Key, s);
+                svcParam.Value.WriteTo(s);
+            }
         }
 
         #endregion
