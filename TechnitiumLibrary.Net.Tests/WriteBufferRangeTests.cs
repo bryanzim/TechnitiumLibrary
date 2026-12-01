@@ -37,6 +37,18 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void NullBufferOneArgumentThrowsWithoutWritingALengthPrefix()
+        {
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter writer = new BinaryWriter(ms))
+            {
+                Assert.Throws<ArgumentNullException>(() => writer.WriteBuffer(null!));
+                writer.Flush();
+                Assert.Equal(0, ms.Length);
+            }
+        }
+
+        [Fact]
         public void ValidRangeWritesLengthAndSlice()
         {
             using (MemoryStream ms = new MemoryStream())
