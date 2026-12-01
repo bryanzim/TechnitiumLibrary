@@ -60,7 +60,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             NameServerAddress server = new NameServerAddress(new DomainEndPoint("ns.example", 53));
 
-            await server.ResolveIPAddressAsync(new FakeClient(A(10), A(100000, "192.0.2.9")));
+            await server.ResolveIPAddressAsync(new FakeClient(A(10), A(100000, "192.0.2.9")), allowPrivateNameServers: true);
 
             Assert.False(server.IsIPEndPointStale);
             Assert.Equal(IPAddress.Parse("192.0.2.1"), server.IPEndPoint.Address);

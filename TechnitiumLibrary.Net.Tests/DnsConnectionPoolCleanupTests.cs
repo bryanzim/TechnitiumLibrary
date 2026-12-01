@@ -65,9 +65,9 @@ namespace TechnitiumLibrary.Net.Tests
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)]);
         }
 
-        static ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> Pool()
+        static ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> Pool()
         {
-            return new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>>();
+            return new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>>();
         }
 
         static readonly DateTime FarFuture = DateTime.UtcNow.AddDays(1);
@@ -77,7 +77,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             NameServerAddress server = Server();
             TaskCompletionSource gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             FakeConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null, gate.Task));
             Task<DnsDatagram> query = connection.QueryAsync(Request(), 1000, 1, CancellationToken.None);
@@ -104,7 +104,7 @@ namespace TechnitiumLibrary.Net.Tests
         {
             NameServerAddress server = Server();
             TaskCompletionSource gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             FakeConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null, gate.Task));
             Task<DnsDatagram> query = connection.QueryAsync(Request(), 1000, 1, CancellationToken.None);
@@ -154,7 +154,7 @@ namespace TechnitiumLibrary.Net.Tests
         public async Task ConcurrentCleanupNeverOrphansAPooledConnection()
         {
             NameServerAddress server = Server();
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             int created = 0;
             int removed = 0;
@@ -194,7 +194,7 @@ namespace TechnitiumLibrary.Net.Tests
         public async Task DisposeWhilePooledDoesNotLatchAndPoolExpiryRunsRealCleanup()
         {
             NameServerAddress server = Server();
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             FakeConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null));
             await connection.QueryAsync(Request(), 1000, 1, CancellationToken.None);
@@ -218,7 +218,7 @@ namespace TechnitiumLibrary.Net.Tests
         public async Task ExpiredPooledTcpConnectionClosesItsSocket()
         {
             NameServerAddress server = Server();
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TcpClientConnection>> pool = new();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, TcpClientConnection>> pool = new();
 
             TcpClientConnection connection = DnsClientConnection.GetPooledConnection(pool, server, null, () => new TcpClientConnection(server, null));
 

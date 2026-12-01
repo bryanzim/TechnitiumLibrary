@@ -100,6 +100,7 @@ namespace TechnitiumLibrary.Net.Dns
         Exception? _parsingException;
 
         DnsDatagram? _nextDatagram; //used for TCP XFR multiple messages
+        DateTime? _receivedAtUtc; //per-message receive time for multi-message TSIG (RFC 8945)
 
         #endregion
 
@@ -1182,9 +1183,19 @@ namespace TechnitiumLibrary.Net.Dns
             _metadata = new DnsDatagramMetadata(server, _size, rtt);
         }
 
+        internal void MarkReceivedAtUtc(DateTime utcNow)
+        {
+            _receivedAtUtc ??= DateTime.SpecifyKind(utcNow, DateTimeKind.Utc);
+        }
+
         public void SetIdentifier(ushort id)
         {
+            if (_ID == id)
+                return;
+
             _ID = id;
+            //stale wire bytes would MAC-sign the old Identifier (e.g. forwarded UPDATE reply)
+            _parsedDatagramUnsigned = null;
         }
 
         public void SetRandomIdentifier()
@@ -1193,6 +1204,7 @@ namespace TechnitiumLibrary.Net.Dns
             RandomNumberGenerator.Fill(buffer);
 
             _ID = BitConverter.ToUInt16(buffer);
+            _parsedDatagramUnsigned = null;
         }
 
         public void SetDnssecStatusForAllRecords(DnssecStatus dnssecStatus)
@@ -1387,6 +1399,73 @@ namespace TechnitiumLibrary.Net.Dns
                 current = current._nextDatagram;
             }
             while (current is not null);
+        }
+
+        //Sign each XFR message at send time so Time Signed stays within MaxTsigFudge across a long MaxDuration stream (RFC 8945).
+        public async Task WriteToTcpSignedAsync(Stream s, MemoryStream sharedBuffer, DnsDatagram signedRequest, IReadOnlyDictionary<string, TsigKey> keys, CancellationToken cancellationToken = default)
+        {
+            if (!signedRequest.IsSigned)
+                throw new InvalidOperationException("Cannot stream a signed zone transfer: a signed request datagram is expected.");
+
+            DnsDatagram? current = this;
+            DnsTSIGRecordData? priorTsig = null;
+            DnsResourceRecord requestTsigRecord = signedRequest._additional[signedRequest._additional.Count - 1];
+            DnsTSIGRecordData requestTsig = (requestTsigRecord.RDATA as DnsTSIGRecordData)!;
+
+            if ((keys is null) || !keys.TryGetValue(ToLowerInvariantAscii(requestTsigRecord.Name), out TsigKey? key) || !EqualsIgnoreCaseAscii(key.AlgorithmName, requestTsig.AlgorithmName))
+                throw new InvalidOperationException("Cannot stream a signed zone transfer: key not found or algorithm mismatch.");
+
+            while (current is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                DnsDatagram single = (current._nextDatagram is null)
+                    ? current
+                    : new DnsDatagram(current._ID, current._QR == 1, current._OPCODE, current._AA == 1, current._TC == 1, current._RD == 1, current._RA == 1, current._AD == 1, current._CD == 1, current._RCODE, current._question, current._answer, current._authority, current._additional) { Tag = current.Tag };
+
+                ulong timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+                byte[] otherData = Array.Empty<byte>();
+                byte[] mac;
+                DnsTSIGRecordData tsig;
+
+                if (priorTsig is null)
+                {
+                    mac = single.ComputeTsigResponseMac(requestTsigRecord, key.KeyName, key.AlgorithmName, timeSigned, requestTsig.Fudge, DnsTsigError.NoError, otherData, key.SharedSecret, 0);
+                    tsig = new DnsTSIGRecordData(key.AlgorithmName, timeSigned, requestTsig.Fudge, mac, requestTsig.OriginalID, DnsTsigError.NoError, otherData);
+                }
+                else
+                {
+                    mac = ComputeTsigNextResponseMac(priorTsig, [single], timeSigned, requestTsig.Fudge, key.SharedSecret, 0);
+                    tsig = new DnsTSIGRecordData(key.AlgorithmName, timeSigned, requestTsig.Fudge, mac, requestTsig.OriginalID, DnsTsigError.NoError, otherData);
+                }
+
+                DnsResourceRecord tsigRecord = new DnsResourceRecord(key.KeyName, DnsResourceRecordType.TSIG, DnsClass.ANY, 0, tsig);
+                IReadOnlyList<DnsResourceRecord> additional;
+                if ((single._additional is null) || (single._additional.Count == 0))
+                {
+                    additional = [tsigRecord];
+                }
+                else
+                {
+                    List<DnsResourceRecord> list = new List<DnsResourceRecord>(single._additional.Count + 1);
+                    foreach (DnsResourceRecord record in single._additional)
+                    {
+                        if (record.Type == DnsResourceRecordType.TSIG)
+                            throw new InvalidOperationException("Cannot sign this datagram: a TSIG record already exists.");
+
+                        list.Add(record);
+                    }
+
+                    list.Add(tsigRecord);
+                    additional = list;
+                }
+
+                DnsDatagram signed = new DnsDatagram(signedRequest._ID, single._QR == 1, single._OPCODE, single._AA == 1, single._TC == 1, single._RD == 1, single._RA == 1, single._AD == 1, single._CD == 1, single._RCODE, single._question, single._answer, single._authority, additional) { Tag = single.Tag };
+                await signed.WriteToTcpAsync(s, sharedBuffer, cancellationToken);
+
+                priorTsig = tsig;
+                current = current._nextDatagram;
+            }
         }
 
         public void SerializeTo(Utf8JsonWriter jsonWriter)
@@ -1961,17 +2040,19 @@ namespace TechnitiumLibrary.Net.Dns
 
             ulong timeSigned;
             byte[] otherData;
-
-            //RFC 8945 §5.2.3 / §5.3: Time Signed is the server's current time for all TSIG replies
-            timeSigned = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
+            ulong serverNow = Convert.ToUInt64((DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds);
 
             switch (error)
             {
                 case DnsTsigError.BADTIME:
-                    otherData = ConvertToUInt48NetworkOrder(timeSigned);
+                    //RFC 8945 §5.2.3: Time Signed MUST be the client's request time; Other Data is server now
+                    timeSigned = requestTsig.TimeSigned;
+                    otherData = ConvertToUInt48NetworkOrder(serverNow);
                     break;
 
                 default:
+                    //RFC 8945 §5.3: successful / non-BADTIME replies use the server's current time
+                    timeSigned = serverNow;
                     otherData = Array.Empty<byte>();
                     break;
             }
@@ -2153,23 +2234,10 @@ namespace TechnitiumLibrary.Net.Dns
                 return false;
             }
 
-            //check signed TSIG response
-            switch (_RCODE)
-            {
-                case DnsResponseCode.FormatError:
-                case DnsResponseCode.NotAuth:
-                    unsignedResponse = null;
-                    requestFailed = true;
-                    rCode = _RCODE;
-                    error = tsig.Error;
-                    errorMessage = null;
-                    return false;
-            }
+            //Check time values — prefer per-message receive time so long multi-message XFRs are not judged only at Join()
+            DateTime firstReceivedAt = _receivedAtUtc ?? DateTime.UtcNow;
 
-            //Check time values
-            DateTime utcNow = DateTime.UtcNow;
-
-            if (!IsTsigTimeValid(tsig.TimeSigned, tsig.Fudge, utcNow))
+            if (!IsTsigTimeValid(tsig.TimeSigned, tsig.Fudge, firstReceivedAt))
             {
                 unsignedResponse = null;
                 requestFailed = false;
@@ -2289,8 +2357,9 @@ namespace TechnitiumLibrary.Net.Dns
                         return false;
                     }
 
-                    //Check time values
-                    if (!IsTsigTimeValid(currentTsig.TimeSigned, currentTsig.Fudge, utcNow))
+                    //Check time values against this message's receive time (RFC 8945)
+                    DateTime currentReceivedAt = current._receivedAtUtc ?? DateTime.UtcNow;
+                    if (!IsTsigTimeValid(currentTsig.TimeSigned, currentTsig.Fudge, currentReceivedAt))
                     {
                         unsignedResponse = null;
                         requestFailed = false;
@@ -2363,6 +2432,17 @@ namespace TechnitiumLibrary.Net.Dns
                 }
             }
 
+            //signed NOTAUTH + BADTIME/BADTRUNC is a request failure (MAC verified); drive client resign path
+            if ((_RCODE == DnsResponseCode.NotAuth) && ((tsig.Error == DnsTsigError.BADTIME) || (tsig.Error == DnsTsigError.BADTRUNC)))
+            {
+                unsignedResponse = null;
+                requestFailed = true;
+                rCode = _RCODE;
+                error = tsig.Error;
+                errorMessage = null;
+                return false;
+            }
+
             //return
             requestFailed = false;
             rCode = DnsResponseCode.NoError;
@@ -2432,11 +2512,24 @@ namespace TechnitiumLibrary.Net.Dns
                 WriteUInt16NetworkOrder(Convert.ToUInt16(requestTsig.MAC.Length), mS);
                 mS.Write(requestTsig.MAC);
 
-                //write DNS Message (response)
+                //write DNS Message (response) — RFC 8945: MAC uses Original ID even when the wire ID was rewritten
                 if (_parsedDatagramUnsigned is null)
-                    WriteTo(mS); //server created response
+                {
+                    ushort savedId = _ID;
+                    _ID = requestTsig.OriginalID;
+                    try
+                    {
+                        WriteTo(mS); //server created response
+                    }
+                    finally
+                    {
+                        _ID = savedId;
+                    }
+                }
                 else
+                {
                     mS.Write(_parsedDatagramUnsigned, 0, _parsedDatagramUnsigned.Length); //client received response
+                }
 
                 //write TSIG Variables (response)
                 SerializeDomainName(ToLowerInvariantAscii(keyName), mS); //NAME

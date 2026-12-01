@@ -58,12 +58,12 @@ namespace TechnitiumLibrary.Net.Tests
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)]);
         }
 
-        static ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> Pool()
+        static ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> Pool()
         {
-            return new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>>();
+            return new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>>();
         }
 
-        static FakeConnection Get(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool, int i, NetProxy proxy, int max, TimeSpan minIdle, Task gate = null)
+        static FakeConnection Get(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool, int i, NetProxy proxy, int max, TimeSpan minIdle, Task gate = null)
         {
             NameServerAddress server = Server(i);
             return DnsClientConnection.GetPooledConnection(pool, server, proxy, () => new FakeConnection(server, proxy, gate), max, minIdle);
@@ -72,7 +72,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void PoolStaysBoundedUnderManyDistinctServers()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             for (int i = 0; i < 1000; i++)
             {
@@ -87,7 +87,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task LeastRecentlyUsedIdleConnectionIsEvictedAndClosed()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             FakeConnection c0 = Get(pool, 0, null, 3, EvictAnything);
             await Task.Delay(20);
@@ -121,7 +121,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public async Task BusyConnectionsAreNeverEvictedAndOverflowIsNotPooled()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
             TaskCompletionSource gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             FakeConnection[] busy = new FakeConnection[4];
@@ -157,7 +157,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void RecentlyUsedConnectionsAreNotEvictedByDefaultIdleThreshold()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
 
             for (int i = 0; i < 8; i++)
                 DnsClientConnection.GetPooledConnection(pool, Server(i), null, () => new FakeConnection(Server(0), null), 8);
@@ -175,7 +175,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void EqualProxyConfigurationsShareOnePoolEntry()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
             NameServerAddress server = Server(1);
 
             FakeConnection first = DnsClientConnection.GetPooledConnection(pool, server, NetProxy.CreateSocksProxy("127.0.0.1", 1080, new NetworkCredential("u", "p")), () => new FakeConnection(server, null));
@@ -192,7 +192,7 @@ namespace TechnitiumLibrary.Net.Tests
         [Fact]
         public void DifferentProxyConfigurationsAreKeptApart()
         {
-            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, FakeConnection>> pool = Pool();
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
             NameServerAddress server = Server(1);
 
             NetProxy[] proxies =
@@ -233,6 +233,21 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(comparer.Equals(proxy, NetProxy.NONE));
             Assert.True(comparer.Equals(NetProxy.NONE, NetProxy.NONE));
             Assert.Equal(comparer.GetHashCode(proxy), comparer.GetHashCode(NetProxy.CreateSocksProxy("127.0.0.1", 1080)));
+        }
+
+        [Fact]
+        public void AllowPrivateNameServersPolicyIsolatesPoolEntries()
+        {
+            ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, FakeConnection>> pool = Pool();
+            NameServerAddress server = Server(1);
+
+            FakeConnection restrictive = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null), allowPrivateNameServers: false);
+            FakeConnection permissive = DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null), allowPrivateNameServers: true);
+
+            Assert.NotSame(restrictive, permissive);
+            Assert.Equal(2, DnsClientConnection.CountConnections(pool));
+            Assert.Same(restrictive, DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null), allowPrivateNameServers: false));
+            Assert.Same(permissive, DnsClientConnection.GetPooledConnection(pool, server, null, () => new FakeConnection(server, null), allowPrivateNameServers: true));
         }
     }
 }

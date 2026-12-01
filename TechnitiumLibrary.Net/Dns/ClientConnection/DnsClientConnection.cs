@@ -54,6 +54,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         protected readonly NameServerAddress _server;
         protected readonly NetProxy? _proxy;
+        protected readonly bool _allowPrivateNameServers;
 
         const int RETIRED = int.MinValue;
         int _activeQueries; //number of queries in flight; RETIRED once the pool has claimed the connection for disposal
@@ -64,10 +65,10 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         static List<Tuple<IPEndPoint, byte[]?>>? _ipv4SourceEPs;
         static List<Tuple<IPEndPoint, byte[]?>>? _ipv6SourceEPs;
 
-        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TcpClientConnection>> _existingTcpConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TcpClientConnection>>();
-        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TlsClientConnection>> _existingTlsConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, TlsClientConnection>>();
-        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, HttpsClientConnection>> _existingHttpsConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, HttpsClientConnection>>();
-        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, QuicClientConnection>> _existingQuicConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, QuicClientConnection>>();
+        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, TcpClientConnection>> _existingTcpConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, TcpClientConnection>>();
+        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, TlsClientConnection>> _existingTlsConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, TlsClientConnection>>();
+        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, HttpsClientConnection>> _existingHttpsConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, HttpsClientConnection>>();
+        static readonly ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, QuicClientConnection>> _existingQuicConnections = new ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, QuicClientConnection>>();
 
         #endregion
 
@@ -93,10 +94,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             _maintenanceTimer.Change(MAINTENANCE_TIMER_INITIAL_INTERVAL, MAINTENANCE_TIMER_PERIODIC_INTERVAL);
         }
 
-        protected DnsClientConnection(NameServerAddress server, NetProxy? proxy)
+        protected DnsClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
         {
             _server = server;
             _proxy = proxy;
+            _allowPrivateNameServers = allowPrivateNameServers;
         }
 
         #endregion
@@ -151,15 +153,15 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
         // to make room. If nothing can be evicted (all connections are busy or were used within minIdleForEviction) the caller gets a private
         // connection that is not pooled and is really disposed when the caller disposes it. A connection is only added to the pool once it is
         // known to fit, and the lazily connecting connection object holds no socket until its first query.
-        internal static T GetPooledConnection<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, NameServerAddress server, NetProxy? proxy, Func<T> create, int maxConnections = MAX_POOLED_CONNECTIONS, TimeSpan? minIdleForEviction = null) where T : DnsClientConnection
+        internal static T GetPooledConnection<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> pool, NameServerAddress server, NetProxy? proxy, Func<T> create, int maxConnections = MAX_POOLED_CONNECTIONS, TimeSpan? minIdleForEviction = null, bool allowPrivateNameServers = false) where T : DnsClientConnection
         {
-            NetProxy proxyKey = proxy ?? NetProxy.NONE;
+            ConnectionPoolKey poolKey = new ConnectionPoolKey(proxy, allowPrivateNameServers);
             T? connection;
             List<T>? evicted = null;
 
             lock (_poolLock)
             {
-                if (pool.TryGetValue(server, out ConcurrentDictionary<NetProxy, T>? existing) && existing.TryGetValue(proxyKey, out connection))
+                if (pool.TryGetValue(server, out ConcurrentDictionary<ConnectionPoolKey, T>? existing) && existing.TryGetValue(poolKey, out connection))
                 {
                     connection.MarkActive();
                     return connection;
@@ -179,13 +181,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 //look up again, the eviction may have removed the (then empty) per name server dictionary
                 if (!pool.TryGetValue(server, out existing))
                 {
-                    existing = new ConcurrentDictionary<NetProxy, T>(NetProxyPoolKeyComparer.Instance);
+                    existing = new ConcurrentDictionary<ConnectionPoolKey, T>(ConnectionPoolKeyComparer.Instance);
                     pool[server] = existing;
                 }
 
                 connection = create();
                 connection.Pooled = true;
-                existing[proxyKey] = connection;
+                existing[poolKey] = connection;
                 connection.MarkActive();
             }
 
@@ -195,11 +197,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             return connection;
         }
 
-        internal static int CountConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool) where T : DnsClientConnection
+        internal static int CountConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> pool) where T : DnsClientConnection
         {
             int count = 0;
 
-            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> existing in pool)
                 count += existing.Value.Count;
 
             return count;
@@ -207,30 +209,30 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         // Must be called with the pool lock held. Retires and removes the idle connection that was queried the longest ago, but only if it was last
         // queried before olderThan.
-        private static bool TryEvictLeastRecentlyUsed<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, DateTime olderThan, List<T> evicted) where T : DnsClientConnection
+        private static bool TryEvictLeastRecentlyUsed<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> pool, DateTime olderThan, List<T> evicted) where T : DnsClientConnection
         {
-            List<KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>> candidates = new List<KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>>();
+            List<KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>>> candidates = new List<KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>>>();
 
-            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+            foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> existing in pool)
             {
-                foreach (KeyValuePair<NetProxy, T> connection in existing.Value)
+                foreach (KeyValuePair<ConnectionPoolKey, T> connection in existing.Value)
                 {
                     if (connection.Value.LastQueried < olderThan)
-                        candidates.Add(new KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>>(existing.Key, connection));
+                        candidates.Add(new KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>>(existing.Key, connection));
                 }
             }
 
-            candidates.Sort(delegate (KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> a, KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> b)
+            candidates.Sort(delegate (KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>> a, KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>> b)
             {
                 return a.Value.Value.LastQueried.CompareTo(b.Value.Value.LastQueried);
             });
 
-            foreach (KeyValuePair<NameServerAddress, KeyValuePair<NetProxy, T>> candidate in candidates)
+            foreach (KeyValuePair<NameServerAddress, KeyValuePair<ConnectionPoolKey, T>> candidate in candidates)
             {
                 if (!candidate.Value.Value.TryRetire())
                     continue; //query in flight
 
-                if (pool.TryGetValue(candidate.Key, out ConcurrentDictionary<NetProxy, T>? connections) && connections.TryRemove(candidate.Value.Key, out T? removed))
+                if (pool.TryGetValue(candidate.Key, out ConcurrentDictionary<ConnectionPoolKey, T>? connections) && connections.TryRemove(candidate.Value.Key, out T? removed))
                 {
                     evicted.Add(removed);
 
@@ -246,15 +248,15 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         // Removes connections that are idle past the expiry time and have no query in flight. The empty check and the removal of the per name
         // server dictionary happen under the same lock that GetPooledConnection uses. The removed connections must be disposed by the caller.
-        internal static List<T> RemoveExpiredConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<NetProxy, T>> pool, DateTime expiryTime) where T : DnsClientConnection
+        internal static List<T> RemoveExpiredConnections<T>(ConcurrentDictionary<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> pool, DateTime expiryTime) where T : DnsClientConnection
         {
             List<T> removed = new List<T>();
 
             lock (_poolLock)
             {
-                foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<NetProxy, T>> existing in pool)
+                foreach (KeyValuePair<NameServerAddress, ConcurrentDictionary<ConnectionPoolKey, T>> existing in pool)
                 {
-                    foreach (KeyValuePair<NetProxy, T> connection in existing.Value)
+                    foreach (KeyValuePair<ConnectionPoolKey, T> connection in existing.Value)
                     {
                         if ((connection.Value.LastQueried < expiryTime) && connection.Value.TryRetire())
                         {
@@ -279,24 +281,25 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 await connection.DisposeAsync();
             }
         }
-        public static DnsClientConnection GetConnection(NameServerAddress server, NetProxy? proxy)
+
+        public static DnsClientConnection GetConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
         {
             switch (server.Protocol)
             {
                 case DnsTransportProtocol.Udp:
-                    return new UdpClientConnection(server, proxy);
+                    return new UdpClientConnection(server, proxy, allowPrivateNameServers);
 
                 case DnsTransportProtocol.Tcp:
-                    return GetPooledConnection(_existingTcpConnections, server, proxy, delegate () { return new TcpClientConnection(server, proxy); });
+                    return GetPooledConnection(_existingTcpConnections, server, proxy, delegate () { return new TcpClientConnection(server, proxy, allowPrivateNameServers); }, allowPrivateNameServers: allowPrivateNameServers);
 
                 case DnsTransportProtocol.Tls:
-                    return GetPooledConnection(_existingTlsConnections, server, proxy, delegate () { return new TlsClientConnection(server, proxy); });
+                    return GetPooledConnection(_existingTlsConnections, server, proxy, delegate () { return new TlsClientConnection(server, proxy, allowPrivateNameServers); }, allowPrivateNameServers: allowPrivateNameServers);
 
                 case DnsTransportProtocol.Https:
-                    return GetPooledConnection(_existingHttpsConnections, server, proxy, delegate () { return new HttpsClientConnection(server, proxy); });
+                    return GetPooledConnection(_existingHttpsConnections, server, proxy, delegate () { return new HttpsClientConnection(server, proxy, allowPrivateNameServers); }, allowPrivateNameServers: allowPrivateNameServers);
 
                 case DnsTransportProtocol.Quic:
-                    return GetPooledConnection(_existingQuicConnections, server, proxy, delegate () { return new QuicClientConnection(server, proxy); });
+                    return GetPooledConnection(_existingQuicConnections, server, proxy, delegate () { return new QuicClientConnection(server, proxy, allowPrivateNameServers); }, allowPrivateNameServers: allowPrivateNameServers);
                 default:
                     throw new NotSupportedException("DnsClient protocol not supported: " + server.Protocol.ToString());
             }

@@ -1,7 +1,9 @@
 using System;
+using System.IO;
 using System.Net;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ClientConnection;
+using TechnitiumLibrary.Net.Dns.ResourceRecords;
 using Xunit;
 
 namespace TechnitiumLibrary.Net.Tests
@@ -56,6 +58,49 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.Throws<ArgumentException>(() => NameServerAddress.ValidateDohScheme(new Uri("http://dns.example/dns-query"), allowInsecureHttp: false));
             Assert.Throws<ArgumentException>(() => NameServerAddress.ValidateDohScheme(new Uri("ftp://dns.example/dns-query"), allowInsecureHttp: true));
+        }
+
+        [Fact]
+        public void WriteToPersistsAllowInsecureHttp()
+        {
+            NameServerAddress optedIn = NameServerAddress.Parse("http://127.0.0.1:8053/dns-query", allowInsecureHttp: true);
+
+            using (MemoryStream ms = new MemoryStream())
+            {
+                using (BinaryWriter bW = new BinaryWriter(ms, System.Text.Encoding.UTF8, true))
+                    optedIn.WriteTo(bW);
+
+                ms.Position = 0;
+
+                using (BinaryReader bR = new BinaryReader(ms))
+                {
+                    NameServerAddress restored = new NameServerAddress(bR);
+                    Assert.True(restored.AllowInsecureHttp);
+                    Assert.Equal(DnsTransportProtocol.Https, restored.Protocol);
+                }
+            }
+        }
+
+        [Fact]
+        public void ApplyInsecureHttpPolicyRevokesCleartextOptIn()
+        {
+            NameServerAddress optedIn = NameServerAddress.Parse("http://127.0.0.1:8053/dns-query", allowInsecureHttp: true);
+            NameServerAddress https = NameServerAddress.Parse("https://dns.example/dns-query");
+
+            Assert.Same(https, https.ApplyInsecureHttpPolicy(false));
+            Assert.Throws<ArgumentException>(() => optedIn.ApplyInsecureHttpPolicy(false));
+            Assert.Same(optedIn, optedIn.ApplyInsecureHttpPolicy(true));
+        }
+
+        [Fact]
+        public void CreatePartialRecordDataDoesNotValidateCleartextDoh()
+        {
+            DnsForwarderRecordData partial = DnsForwarderRecordData.CreatePartialRecordData(DnsTransportProtocol.Https, "http://127.0.0.1:8053/dns-query");
+            DnsForwarderRecordData full = new DnsForwarderRecordData(DnsTransportProtocol.Https, "http://127.0.0.1:8053/dns-query", false, DnsForwarderRecordProxyType.NoProxy, null, 0, null, null, 0, allowInsecureHttp: true);
+
+            Assert.Equal("http://127.0.0.1:8053/dns-query", partial.Forwarder);
+            //AuthZone/WebService compare via partial.Equals(existing full RDATA)
+            Assert.True(partial.Equals(full));
         }
     }
 }

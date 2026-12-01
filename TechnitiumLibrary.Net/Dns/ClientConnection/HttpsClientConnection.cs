@@ -46,8 +46,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public HttpsClientConnection(NameServerAddress server, NetProxy? proxy)
-            : base(server, proxy)
+        public HttpsClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(server, proxy, allowPrivateNameServers)
         {
             if (server.Protocol != DnsTransportProtocol.Https)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
@@ -133,7 +133,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             if (DnsDatagram.EqualsIgnoreCaseAscii(_server.DoHEndPoint.Host, context.DnsEndPoint.Host))
             {
                 if (_server.IsIPEndPointStale)
-                    await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+                    await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
 
                 if (_server.IPEndPoint!.Port == context.DnsEndPoint.Port)
                     remoteEP = _server.IPEndPoint;
@@ -271,7 +271,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (isH3)
                 {
                     if (_server.IsIPEndPointStale)
-                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
 
                     IPEndPoint serverEP = _server.IPEndPoint!;
 

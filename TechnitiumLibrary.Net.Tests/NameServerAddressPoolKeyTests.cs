@@ -17,7 +17,7 @@ namespace TechnitiumLibrary.Net.Tests
             NameServerAddress twin = new NameServerAddress(new DomainEndPoint("ns.example", 53));
             int hashBefore = server.GetHashCode();
 
-            await server.ResolveIPAddressAsync(new AddressClient("192.0.2.77"));
+            await server.ResolveIPAddressAsync(new AddressClient("192.0.2.77"), allowPrivateNameServers: true);
 
             Assert.NotNull(server.IPEndPoint);
             Assert.Equal(hashBefore, server.GetHashCode());
@@ -33,7 +33,7 @@ namespace TechnitiumLibrary.Net.Tests
             ConcurrentDictionary<NameServerAddress, int> pool = new ConcurrentDictionary<NameServerAddress, int>();
             pool[server] = 1;
 
-            await server.ResolveIPAddressAsync(new AddressClient("192.0.2.77"));
+            await server.ResolveIPAddressAsync(new AddressClient("192.0.2.77"), allowPrivateNameServers: true);
 
             Assert.True(pool.ContainsKey(server));
             Assert.True(pool.TryRemove(server, out int value));
@@ -67,7 +67,7 @@ namespace TechnitiumLibrary.Net.Tests
 
             Assert.False(first.Equals(second));
 
-            await first.ResolveIPAddressAsync(new AddressClient("192.0.2.2"));
+            await first.ResolveIPAddressAsync(new AddressClient("192.0.2.2"), allowPrivateNameServers: true);
 
             Assert.Equal("192.0.2.2", first.IPEndPoint.Address.ToString());
             Assert.Equal(hashBefore, first.GetHashCode());

@@ -46,8 +46,8 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
         #region constructor
 
-        public UdpClientConnection(NameServerAddress server, NetProxy? proxy)
-            : base(server, proxy)
+        public UdpClientConnection(NameServerAddress server, NetProxy? proxy, bool allowPrivateNameServers = false)
+            : base(server, proxy, allowPrivateNameServers)
         {
             if (server.Protocol != DnsTransportProtocol.Udp)
                 throw new ArgumentException("Name server protocol does not match.", nameof(server));
@@ -325,7 +325,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (_proxy is null)
                 {
                     if (_server.IsIPEndPointStale)
-                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken);
+                        await _server.RecursiveResolveIPAddressAsync(cancellationToken: cancellationToken, allowPrivateNameServers: _allowPrivateNameServers);
 
                     using (PooledSocket pooledSocket = GetPooledSocketFor(_server.IPEndPoint!))
                     {

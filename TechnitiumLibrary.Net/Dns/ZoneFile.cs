@@ -43,6 +43,7 @@ namespace TechnitiumLibrary.Net.Dns
         string? _originDomain;
         uint _defaultTtl;
         bool _defaultTtlSpecified;
+        readonly bool _allowInsecureHttp;
 
         string? _line;
         uint _lineNo;
@@ -52,28 +53,29 @@ namespace TechnitiumLibrary.Net.Dns
 
         #region constructor
 
-        private ZoneFile(TextReader tR, string? originDomain, uint defaultTtl)
+        private ZoneFile(TextReader tR, string? originDomain, uint defaultTtl, bool allowInsecureHttp = false)
         {
             _tR = tR;
             _originDomain = originDomain;
             _defaultTtl = defaultTtl;
+            _allowInsecureHttp = allowInsecureHttp;
         }
 
         #endregion
 
         #region static
 
-        public static async Task<List<DnsResourceRecord>> ReadZoneFileFromAsync(string file, string? originDomain = null, uint defaultTtl = 0)
+        public static async Task<List<DnsResourceRecord>> ReadZoneFileFromAsync(string file, string? originDomain = null, uint defaultTtl = 0, bool allowInsecureHttp = false)
         {
             await using (FileStream fS = new FileStream(file, FileMode.Open, FileAccess.Read))
             {
-                return await ReadZoneFileFromAsync(new StreamReader(fS), originDomain, defaultTtl);
+                return await ReadZoneFileFromAsync(new StreamReader(fS), originDomain, defaultTtl, allowInsecureHttp);
             }
         }
 
-        public static Task<List<DnsResourceRecord>> ReadZoneFileFromAsync(TextReader tR, string? originDomain = null, uint defaultTtl = 0)
+        public static Task<List<DnsResourceRecord>> ReadZoneFileFromAsync(TextReader tR, string? originDomain = null, uint defaultTtl = 0, bool allowInsecureHttp = false)
         {
-            return new ZoneFile(tR, originDomain, defaultTtl).ReadZoneFileFromAsync();
+            return new ZoneFile(tR, originDomain, defaultTtl, allowInsecureHttp).ReadZoneFileFromAsync();
         }
 
         public static async Task WriteZoneFileToAsync(string file, string originDomain, IReadOnlyCollection<DnsResourceRecord> records, Func<DnsResourceRecord, string>? getComments = null)
@@ -1014,6 +1016,13 @@ namespace TechnitiumLibrary.Net.Dns
                     return await DnsUnknownRecordData.FromZoneFileEntryAsync(this);
             }
         }
+
+        #endregion
+
+        #region properties
+
+        internal bool AllowInsecureHttp
+        { get { return _allowInsecureHttp; } }
 
         #endregion
     }

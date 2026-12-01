@@ -97,7 +97,7 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
-        public void BadTimeErrorResponseUsesServerTimeSignedAndOtherData()
+        public void BadTimeErrorResponseUsesClientTimeSignedAndServerOtherData()
         {
             TsigKey key = Key();
             DnsDatagram request = Query();
@@ -112,11 +112,12 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(signed.VerifySignedRequest(Keys(key), out _, out DnsDatagram errorResponse));
             Assert.Equal(DnsTsigError.BADTIME, errorResponse.TsigError);
             Assert.True(errorResponse.IsSigned);
-            AssertServerTimeSigned(errorResponse);
 
             DnsTSIGRecordData tsig = (DnsTSIGRecordData)errorResponse.Additional[errorResponse.Additional.Count - 1].RDATA;
+            Assert.Equal(oldTime, tsig.TimeSigned);
             Assert.Equal(6, tsig.OtherData.Length);
-            Assert.Equal(tsig.TimeSigned, ReadUInt48(tsig.OtherData));
+            ulong now = (ulong)(DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+            Assert.InRange(ReadUInt48(tsig.OtherData), now - 5, now + 5);
         }
 
         static void AssertServerTimeSigned(DnsDatagram errorResponse)
