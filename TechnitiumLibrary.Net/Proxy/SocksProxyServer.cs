@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -433,9 +434,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         byte[] addressBytes = new byte[4];
                         await s.ReadExactlyAsync(addressBytes, 0, 4, cancellationToken);
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
 
-                        return new IPEndPoint(new IPAddress(addressBytes), BitConverter.ToUInt16(buffer, 0));
+                        return new IPEndPoint(new IPAddress(addressBytes), BinaryPrimitives.ReadUInt16BigEndian(buffer));
                     }
 
                 case SocksAddressType.IPv6Address:
@@ -443,9 +443,8 @@ namespace TechnitiumLibrary.Net.Proxy
                         byte[] addressBytes = new byte[16];
                         await s.ReadExactlyAsync(addressBytes, 0, 16, cancellationToken);
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
 
-                        return new IPEndPoint(new IPAddress(addressBytes), BitConverter.ToUInt16(buffer, 0));
+                        return new IPEndPoint(new IPAddress(addressBytes), BinaryPrimitives.ReadUInt16BigEndian(buffer));
                     }
 
                 case SocksAddressType.DomainName:
@@ -456,12 +455,12 @@ namespace TechnitiumLibrary.Net.Proxy
                         string domain = DecodeAsciiDomainName(addressBytes);
 
                         await s.ReadExactlyAsync(buffer, 0, 2, cancellationToken);
-                        Array.Reverse(buffer, 0, 2);
+                        ushort port = BinaryPrimitives.ReadUInt16BigEndian(buffer);
 
                         if (IPAddress.TryParse(domain, out IPAddress? address)) //some socks clients send ip address with domain address type
-                            return new IPEndPoint(address, BitConverter.ToUInt16(buffer, 0));
+                            return new IPEndPoint(address, port);
                         else
-                            return new DomainEndPoint(domain, BitConverter.ToUInt16(buffer, 0));
+                            return new DomainEndPoint(domain, port);
                     }
 
                 default:
@@ -514,8 +513,8 @@ namespace TechnitiumLibrary.Net.Proxy
                     throw new NotSupportedException("Address Family not supported.");
             }
 
-            byte[] portBytes = BitConverter.GetBytes(port);
-            Array.Reverse(portBytes);
+            byte[] portBytes = new byte[2];
+            BinaryPrimitives.WriteUInt16BigEndian(portBytes, port);
 
             await s.WriteAsync(new byte[] { (byte)addressType }, cancellationToken);
             await s.WriteAsync(address, cancellationToken);
