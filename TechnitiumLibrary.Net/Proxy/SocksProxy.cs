@@ -50,7 +50,8 @@ namespace TechnitiumLibrary.Net.Proxy
             }
             else
             {
-                _negotiationRequest = new SocksProxyNegotiationRequest(new SocksProxyAuthenticationMethod[] { SocksProxyAuthenticationMethod.NoAuthenticationRequired, SocksProxyAuthenticationMethod.UsernamePassword });
+                // When credentials are configured, do not offer no-auth: an open substituted listener must not skip UsernamePassword.
+                _negotiationRequest = new SocksProxyNegotiationRequest(new SocksProxyAuthenticationMethod[] { SocksProxyAuthenticationMethod.UsernamePassword });
                 _authRequest = new SocksProxyAuthenticationRequest(_credential.UserName, _credential.Password);
             }
         }
@@ -98,6 +99,9 @@ namespace TechnitiumLibrary.Net.Proxy
                     break;
 
                 case SocksProxyAuthenticationMethod.NoAuthenticationRequired:
+                    if (_authRequest is not null)
+                        throw new SocksProxyAuthenticationFailedException("Socks proxy server selected no authentication although credentials were configured.");
+
                     break;
 
                 case SocksProxyAuthenticationMethod.NoAcceptableMethods:
