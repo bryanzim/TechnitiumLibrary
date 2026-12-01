@@ -179,13 +179,22 @@ namespace TechnitiumLibrary.Net.Proxy
             endPoint = null;
             requestPath = requestPathAndQuery ?? "/";
 
+            // Absolute-form https:// would be fetched over cleartext TCP; TLS origins must use CONNECT (RFC 9110 §9.3.6 / proxy practice).
             if (Uri.TryCreate(requestPathAndQuery, UriKind.Absolute, out Uri? requestUri)
-                && ((requestUri.Scheme == Uri.UriSchemeHttp) || (requestUri.Scheme == Uri.UriSchemeHttps))
+                && (requestUri.Scheme == Uri.UriSchemeHttp)
                 && !string.IsNullOrEmpty(requestUri.Host))
             {
                 endPoint = EndPointExtensions.GetEndPoint(requestUri.Host, requestUri.Port);
                 requestPath = requestUri.PathAndQuery;
                 return true;
+            }
+
+            if (Uri.TryCreate(requestPathAndQuery, UriKind.Absolute, out Uri? httpsUri)
+                && (httpsUri.Scheme == Uri.UriSchemeHttps))
+            {
+                endPoint = null;
+                requestPath = requestPathAndQuery;
+                return false;
             }
 
             if (string.IsNullOrEmpty(hostHeader) || !EndPointExtensions.TryParse(hostHeader, out endPoint))
@@ -1324,7 +1333,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                             Uri requestUri = null;
                             if (Uri.TryCreate(httpRequest.RequestPathAndQuery, UriKind.Absolute, out Uri? absoluteUri)
-                                && ((absoluteUri.Scheme == Uri.UriSchemeHttp) || (absoluteUri.Scheme == Uri.UriSchemeHttps)))
+                                && (absoluteUri.Scheme == Uri.UriSchemeHttp))
                                 requestUri = absoluteUri;
 
                             EndPoint requestEP = ep;

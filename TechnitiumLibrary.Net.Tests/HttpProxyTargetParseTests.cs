@@ -17,6 +17,13 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void AbsoluteHttpsUriIsRejected()
+        {
+            Assert.False(HttpProxyServer.TryParseHttpProxyTarget("https://example.com/secret", "example.com", out EndPoint ep, out _));
+            Assert.Null(ep);
+        }
+
+        [Fact]
         public void NonHttpAbsoluteUriFallsBackToHostHeader()
         {
             Assert.True(HttpProxyServer.TryParseHttpProxyTarget("ftp://files.example/x", "example.com", out EndPoint ep, out string path));
