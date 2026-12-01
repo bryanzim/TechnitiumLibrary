@@ -59,6 +59,9 @@
 		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
 			<_Parameter1>TechnitiumLibrary.Net.Mail</_Parameter1>
 		</AssemblyAttribute>
+		<AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+			<_Parameter1>TechnitiumLibrary.Net.Tor</_Parameter1>
+		</AssemblyAttribute>
 	</ItemGroup>
 
 </Project>
