@@ -16,6 +16,7 @@ namespace TechnitiumLibrary.Net.Tests
     {
         sealed class SeenRequest
         {
+            public ushort Identifier;
             public bool HasEdns;
             public bool HasEcs;
             public bool IsSigned;
@@ -52,6 +53,7 @@ namespace TechnitiumLibrary.Net.Tests
                         {
                             Requests.Add(new SeenRequest()
                             {
+                                Identifier = request.Identifier,
                                 HasEdns = request.EDNS is not null,
                                 HasEcs = request.GetEDnsClientSubnetOption(true) is not null,
                                 IsSigned = request.IsSigned
@@ -135,6 +137,17 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Single(seen);
             Assert.True(seen[0].IsSigned);
             Assert.True(seen[0].HasEdns);
+            Assert.Equal(0x1234, seen[0].Identifier); // RFC 8945 §4.3: signed message ID must not be remapped
+        }
+
+        [Fact]
+        public async Task SignedQueryKeepsItsMessageIdentifier()
+        {
+            SeenRequest[] seen = await Run(DnsResponseCode.NoError, withEcs: false, sign: true);
+
+            Assert.Single(seen);
+            Assert.True(seen[0].IsSigned);
+            Assert.Equal(0x1234, seen[0].Identifier);
         }
 
         [Fact]
