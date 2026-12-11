@@ -62,11 +62,41 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Theory]
+        [InlineData(1024)]
+        [InlineData(2047)]
+        public void UndersizedPublicModulusIsRejected(int bits)
+        {
+            byte[] der = Pkcs1PublicKey(bits);
+
+            CryptoException derError = Assert.Throws<CryptoException>(() => DEREncoding.DecodeRSAPublicKey(der));
+            Assert.Contains("at least", derError.Message);
+
+            using (MemoryStream stream = new MemoryStream(ToPublicPem(der)))
+            {
+                CryptoException pemError = Assert.Throws<CryptoException>(() => PEMFormat.ReadRSAPublicKey(stream));
+                Assert.Contains("at least", pemError.Message);
+            }
+        }
+
+        [Fact]
+        public void NonCanonicalIntegerPaddingIsRejected()
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                content.WriteByte(0x02);
+                content.WriteByte(0x02);
+                content.WriteByte(0x00);
+                content.WriteByte(0x01); // unnecessary leading zero
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+
+                Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPublicKey(WrapSequence(content.ToArray())));
+            }
+        }
+
         static byte[] Pkcs1PrivateKey(int modulusBits)
         {
-            byte[] modulus = new byte[(modulusBits + 7) / 8];
-            int unused = (modulus.Length * 8) - modulusBits;
-            modulus[0] = (byte)(0x80 >> unused);
+            byte[] modulus = ModulusBytes(modulusBits);
 
             using (MemoryStream content = new MemoryStream())
             {
@@ -76,14 +106,36 @@ namespace TechnitiumLibrary.Net.Tests
                 for (int i = 0; i < 7; i++)
                     WriteInteger(content, new byte[] { 1 });
 
-                byte[] body = content.ToArray();
-                using (MemoryStream sequence = new MemoryStream())
-                {
-                    sequence.WriteByte(0x30);
-                    WriteLength(sequence, body.Length);
-                    sequence.Write(body, 0, body.Length);
-                    return sequence.ToArray();
-                }
+                return WrapSequence(content.ToArray());
+            }
+        }
+
+        static byte[] Pkcs1PublicKey(int modulusBits)
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                WriteInteger(content, ModulusBytes(modulusBits));
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+                return WrapSequence(content.ToArray());
+            }
+        }
+
+        static byte[] ModulusBytes(int modulusBits)
+        {
+            byte[] modulus = new byte[(modulusBits + 7) / 8];
+            int unused = (modulus.Length * 8) - modulusBits;
+            modulus[0] = (byte)(0x80 >> unused);
+            return modulus;
+        }
+
+        static byte[] WrapSequence(byte[] body)
+        {
+            using (MemoryStream sequence = new MemoryStream())
+            {
+                sequence.WriteByte(0x30);
+                WriteLength(sequence, body.Length);
+                sequence.Write(body, 0, body.Length);
+                return sequence.ToArray();
             }
         }
 
@@ -126,9 +178,19 @@ namespace TechnitiumLibrary.Net.Tests
 
         static byte[] ToPem(byte[] der)
         {
+            return ToPem(der, "RSA PRIVATE KEY");
+        }
+
+        static byte[] ToPublicPem(byte[] der)
+        {
+            return ToPem(der, "RSA PUBLIC KEY");
+        }
+
+        static byte[] ToPem(byte[] der, string label)
+        {
             string base64 = Convert.ToBase64String(der);
             StringBuilder builder = new StringBuilder();
-            builder.Append("-----BEGIN RSA PRIVATE KEY-----\n");
+            builder.Append("-----BEGIN ").Append(label).Append("-----\n");
 
             for (int offset = 0; offset < base64.Length; offset += 64)
             {
@@ -137,7 +199,7 @@ namespace TechnitiumLibrary.Net.Tests
                 builder.Append('\n');
             }
 
-            builder.Append("-----END RSA PRIVATE KEY-----\n");
+            builder.Append("-----END ").Append(label).Append("-----\n");
             return Encoding.ASCII.GetBytes(builder.ToString());
         }
     }
