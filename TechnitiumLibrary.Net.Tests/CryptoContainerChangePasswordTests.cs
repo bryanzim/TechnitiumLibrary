@@ -96,6 +96,24 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void AWrongPasswordDisposesDerivedKeyMaterial()
+        {
+            byte[] encrypted;
+            using (PayloadContainer container = new PayloadContainer("secret", "correct horse"))
+            using (MemoryStream stream = new MemoryStream())
+            {
+                container.WriteTo(stream);
+                encrypted = stream.ToArray();
+            }
+
+            using (MemoryStream stream = new MemoryStream(encrypted, false))
+            {
+                CryptoException error = Assert.Throws<CryptoException>(() => new PayloadContainer(stream, "wrong password"));
+                Assert.Contains("password", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         static object Field(CryptoContainer container, string name)
         {
             FieldInfo field = typeof(CryptoContainer).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
