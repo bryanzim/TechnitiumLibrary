@@ -112,8 +112,16 @@ namespace TechnitiumLibrary.Security.OTP
                 throw new ArgumentException("The authenticator secret must not be empty.", nameof(secret));
 
             byte[] key = Base32.FromBase32String(secret);
-            if ((key is null) || (key.Length < MinSecretBytes))
-                throw new ArgumentException("The authenticator secret must decode to at least " + MinSecretBytes + " bytes.", nameof(secret));
+            try
+            {
+                if ((key is null) || (key.Length < MinSecretBytes))
+                    throw new ArgumentException("The authenticator secret must decode to at least " + MinSecretBytes + " bytes.", nameof(secret));
+            }
+            finally
+            {
+                if (key is not null)
+                    CryptographicOperations.ZeroMemory(key);
+            }
         }
 
         public static AuthenticatorKeyUri Parse(string keyUri)
