@@ -158,10 +158,11 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                         byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
 
+                        byte[] key = null;
                         try
                         {
                             _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
-                            byte[] key = _kdf.GetBytes(keySizeBytes);
+                            key = _kdf.GetBytes(keySizeBytes);
                             _hmac = new HMACSHA256(key);
 
                             byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
@@ -176,6 +177,11 @@ namespace TechnitiumLibrary.Security.Cryptography
                         {
                             ClearCryptoMaterial();
                             throw;
+                        }
+                        finally
+                        {
+                            if (key is not null)
+                                CryptographicOperations.ZeroMemory(key);
                         }
                     }
                     break;
@@ -202,11 +208,12 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                         byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
 
+                        byte[] encKey = null;
                         try
                         {
                             _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
                             byte[] material = _kdf.GetBytes(keySizeBytes * 2);
-                            byte[] encKey = new byte[keySizeBytes];
+                            encKey = new byte[keySizeBytes];
                             byte[] macKey = new byte[keySizeBytes];
                             Buffer.BlockCopy(material, 0, encKey, 0, keySizeBytes);
                             Buffer.BlockCopy(material, keySizeBytes, macKey, 0, keySizeBytes);
@@ -220,7 +227,6 @@ namespace TechnitiumLibrary.Security.Cryptography
                                 throw new CryptoException("Invalid password or data tampered.");
 
                             _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
-                            CryptographicOperations.ZeroMemory(encKey);
                             _containerFormatVersion = 4;
                             ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
                         }
@@ -228,6 +234,11 @@ namespace TechnitiumLibrary.Security.Cryptography
                         {
                             ClearCryptoMaterial();
                             throw;
+                        }
+                        finally
+                        {
+                            if (encKey is not null)
+                                CryptographicOperations.ZeroMemory(encKey);
                         }
                     }
                     break;
