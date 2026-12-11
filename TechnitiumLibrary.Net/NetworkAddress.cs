@@ -40,7 +40,7 @@ namespace TechnitiumLibrary.Net
 
         #region constructor
 
-        private NetworkAddress(IPAddress address, byte prefixLength, bool validate)
+        private NetworkAddress(IPAddress address, byte prefixLength, bool validate, bool mapIPv4MappedToIPv4)
         {
             if (validate)
             {
@@ -67,7 +67,8 @@ namespace TechnitiumLibrary.Net
             }
 
             // Store mapped IPv6 as IPv4 so ACL peers mapped in IsAddressAllowed can match.
-            if (address.IsIPv4MappedToIPv6)
+            // Dns64 excludedIpv6 (and similar) must keep ::ffff:0:0/96 as IPv6 — pass mapIPv4MappedToIPv4: false.
+            if (mapIPv4MappedToIPv4 && address.IsIPv4MappedToIPv6)
             {
                 // A prefix shorter than 96 spans more than the mapped IPv4 space, so it cannot be narrowed to IPv4 without widening the match to 0.0.0.0/0.
                 if (prefixLength < 96)
@@ -82,7 +83,11 @@ namespace TechnitiumLibrary.Net
         }
 
         public NetworkAddress(IPAddress address, byte prefixLength)
-            : this(address, prefixLength, true)
+            : this(address, prefixLength, true, true)
+        { }
+
+        public NetworkAddress(IPAddress address, byte prefixLength, bool mapIPv4MappedToIPv4)
+            : this(address, prefixLength, true, mapIPv4MappedToIPv4)
         { }
 
         #endregion
@@ -91,13 +96,23 @@ namespace TechnitiumLibrary.Net
 
         public static NetworkAddress Parse(string network)
         {
-            if (TryParse(network, out NetworkAddress? networkAddress))
+            return Parse(network, true);
+        }
+
+        public static NetworkAddress Parse(string network, bool mapIPv4MappedToIPv4)
+        {
+            if (TryParse(network, mapIPv4MappedToIPv4, out NetworkAddress? networkAddress))
                 return networkAddress;
 
             throw new FormatException("Invalid network address was specified: " + network);
         }
 
         public static bool TryParse(string network, [NotNullWhen(true)] out NetworkAddress? networkAddress)
+        {
+            return TryParse(network, true, out networkAddress);
+        }
+
+        public static bool TryParse(string network, bool mapIPv4MappedToIPv4, [NotNullWhen(true)] out NetworkAddress? networkAddress)
         {
             string[] parts = network.Split(_slashSeparator, 2);
 
@@ -171,7 +186,7 @@ namespace TechnitiumLibrary.Net
                     return false;
             }
 
-            networkAddress = new NetworkAddress(address, prefixLength, false);
+            networkAddress = new NetworkAddress(address, prefixLength, false, mapIPv4MappedToIPv4);
             return true;
         }
 
@@ -287,7 +302,9 @@ namespace TechnitiumLibrary.Net
             if (address is null)
                 return false;
 
-            if (address.IsIPv4MappedToIPv6)
+            //ACL networks store mapped IPv6 as IPv4 — remap candidates to match.
+            //IPv6 networks kept as-is (Dns64 ::ffff:0:0/96) must compare against the IPv6 form.
+            if ((_address.AddressFamily == AddressFamily.InterNetwork) && address.IsIPv4MappedToIPv6)
                 address = address.MapToIPv4();
 
             if (_address.AddressFamily != address.AddressFamily)

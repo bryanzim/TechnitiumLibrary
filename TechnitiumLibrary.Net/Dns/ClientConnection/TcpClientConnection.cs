@@ -234,7 +234,10 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
             {
                 while (true)
                 {
-                    int readTimeout = Math.Max(_maxQueryTimeout, ASYNC_MINIMUM_RECEIVE_TIMEOUT);
+                    //XFR must not inflate the multiplexed read idle to MaxDuration — stall mid-transfer like Quic (120s)
+                    int readTimeout = HasInFlightZoneTransfer()
+                        ? ASYNC_MINIMUM_RECEIVE_TIMEOUT
+                        : Math.Max(_maxQueryTimeout, ASYNC_MINIMUM_RECEIVE_TIMEOUT);
 
                     //read response datagram
                     DnsDatagram response = await TaskExtensions.TimeoutAsync(delegate (CancellationToken cancellationToken1)
@@ -255,11 +258,25 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     //ensure current tcp stream is same and not replaced by reconnection attempt
                     if (ReferenceEquals(tcpStream, _tcpStream))
                     {
+                        bool hadZoneTransfer = false;
+                        foreach (KeyValuePair<ushort, Transaction> entry in _transactions)
+                        {
+                            if (entry.Value.IsZoneTransfer)
+                            {
+                                hadZoneTransfer = true;
+                                break;
+                            }
+                        }
+
+                        Exception failEx = ex;
+                        if (hadZoneTransfer && ((ex is TimeoutException) || (ex is OperationCanceledException)))
+                            failEx = new DnsClientZoneTransferAbandonedException("Zone transfer idle timeout for name server [" + _server.ToString() + "]; connection retired.", ex);
+
                         tcpStream.Dispose();
                         Interlocked.CompareExchange(ref _tcpStream, null, tcpStream);
 
                         foreach (KeyValuePair<ushort, Transaction> transaction in _transactions)
-                            transaction.Value.SetException(ex);
+                            transaction.Value.SetException(failEx);
 
                         _transactions.Clear();
                     }
@@ -269,6 +286,17 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     _sendRequestSemaphore.Release();
                 }
             }
+        }
+
+        private bool HasInFlightZoneTransfer()
+        {
+            foreach (KeyValuePair<ushort, Transaction> entry in _transactions)
+            {
+                if (entry.Value.IsZoneTransfer)
+                    return true;
+            }
+
+            return false;
         }
 
         private async Task<bool> SendDnsDatagramAsync(DnsDatagram request, int timeout, Transaction transaction, CancellationToken cancellationToken)
@@ -611,6 +639,9 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
             public Task<DnsDatagram> Response
             { get { return _responseTask.Task; } }
+
+            public bool IsZoneTransfer
+            { get { return _request.IsZoneTransfer; } }
 
             #endregion
         }
