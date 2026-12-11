@@ -94,6 +94,26 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void NonCanonicalPrivateKeyVersionIsRejected()
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                content.WriteByte(0x02);
+                content.WriteByte(0x02);
+                content.WriteByte(0x00);
+                content.WriteByte(0x00); // multi-byte zero version
+
+                WriteInteger(content, ModulusBytes(2048));
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+                for (int i = 0; i < 6; i++)
+                    WriteInteger(content, new byte[] { 1 });
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPrivateKey(WrapSequence(content.ToArray())));
+                Assert.Contains("version", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         static byte[] Pkcs1PrivateKey(int modulusBits)
         {
             byte[] modulus = ModulusBytes(modulusBits);
@@ -102,8 +122,9 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 WriteInteger(content, new byte[] { 0 });
                 WriteInteger(content, modulus);
+                WriteInteger(content, new byte[] { 1, 0, 1 }); // e = 65537
 
-                for (int i = 0; i < 7; i++)
+                for (int i = 0; i < 6; i++)
                     WriteInteger(content, new byte[] { 1 });
 
                 return WrapSequence(content.ToArray());

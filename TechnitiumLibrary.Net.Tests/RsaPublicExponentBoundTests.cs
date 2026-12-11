@@ -35,6 +35,23 @@ namespace TechnitiumLibrary.Net.Tests
             AsymmetricCryptoKey.EnsureRsaPublicExponentBound([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09]);
         }
 
+        [Theory]
+        [InlineData(new byte[] { 0x01 })]
+        [InlineData(new byte[] { 0x02 })]
+        [InlineData(new byte[] { 0x00 })]
+        [InlineData(new byte[] { 0x00, 0x01 })]
+        [InlineData(new byte[] { 0x04 })]
+        public void EnsureRsaPublicExponentBoundRejectsWeakOrEvenExponents(byte[] exponent)
+        {
+            Assert.Throws<CryptoException>(() => AsymmetricCryptoKey.EnsureRsaPublicExponentBound(exponent));
+        }
+
+        [Fact]
+        public void EnsureRsaPublicExponentBoundAcceptsThree()
+        {
+            AsymmetricCryptoKey.EnsureRsaPublicExponentBound([0x03]);
+        }
+
         [Fact]
         public void ImportRsaXmlRejectsNineByteExponentBeforeProviderImport()
         {
