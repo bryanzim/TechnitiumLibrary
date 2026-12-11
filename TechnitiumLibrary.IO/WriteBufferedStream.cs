@@ -210,6 +210,7 @@ namespace TechnitiumLibrary.IO
         public override void Write(byte[] buffer, int offset, int count)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
 
             int bytesAvailable;
 
@@ -241,6 +242,7 @@ namespace TechnitiumLibrary.IO
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
 
             int bytesAvailable;
 

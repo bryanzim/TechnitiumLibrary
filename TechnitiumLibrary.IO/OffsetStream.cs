@@ -274,7 +274,10 @@ namespace TechnitiumLibrary.IO
             if (_readOnly)
                 throw new InvalidOperationException("OffsetStream is read only.");
 
-            if (count < 1)
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
+            if (count == 0)
                 return;
 
             if (_stream.CanSeek)
@@ -292,7 +295,10 @@ namespace TechnitiumLibrary.IO
             if (_readOnly)
                 throw new InvalidOperationException("OffsetStream is read only.");
 
-            if (count < 1)
+            if (count < 0)
+                throw new ArgumentOutOfRangeException(nameof(count));
+
+            if (count == 0)
                 return;
 
             if (_stream.CanSeek)

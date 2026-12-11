@@ -32,6 +32,17 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void NegativeWriteCountThrows()
+        {
+            using (MemoryStream source = new MemoryStream())
+            using (OffsetStream window = new OffsetStream(source, 0, 0, false))
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => window.Write(new byte[4], 0, -1));
+                window.Write(new byte[4], 0, 0);
+            }
+        }
+
+        [Fact]
         public void WritableSeekPastTheEndExtendsTheWindowLikePosition()
         {
             byte[] data = new byte[] { 1, 2, 3, 4 };
