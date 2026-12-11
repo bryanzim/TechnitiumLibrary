@@ -158,11 +158,23 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 if (_PRF != null)
                     _PRF.Dispose();
+
+                ClearBlockBuffer();
             }
 
             _disposed = true;
 
             base.Dispose(disposing);
+        }
+
+        void ClearBlockBuffer()
+        {
+            if (_blockBuffer is null)
+                return;
+
+            CryptographicOperations.ZeroMemory(_blockBuffer);
+            _blockBuffer = null;
+            _blockBufferOffset = 0;
         }
 
         #endregion
@@ -234,10 +246,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     offset += take;
 
                     if (_blockBufferOffset >= _blockBuffer.Length)
-                    {
-                        _blockBuffer = null;
-                        _blockBufferOffset = 0;
-                    }
+                        ClearBlockBuffer();
                 }
             }
 
@@ -250,6 +259,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 if (remaining >= hLen)
                 {
                     Buffer.BlockCopy(block, 0, dk, offset, hLen);
+                    CryptographicOperations.ZeroMemory(block);
                     offset += hLen;
                 }
                 else
@@ -267,8 +277,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         public override void Reset()
         {
             _blockIndex = 1;
-            _blockBuffer = null;
-            _blockBufferOffset = 0;
+            ClearBlockBuffer();
         }
 
         #endregion
