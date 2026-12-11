@@ -297,7 +297,14 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             // Separate MAC key material from the encryption key so a pure-encryptor cannot forge tags.
             byte[] macKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, _symAlgo.Key, 32, Array.Empty<byte>(), Encoding.ASCII.GetBytes("TechnitiumLibrary.SymmetricCryptoKey.HMAC"));
-            return HMACSHA256.HashData(macKey, ivAndCiphertext);
+            try
+            {
+                return HMACSHA256.HashData(macKey, ivAndCiphertext);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(macKey);
+            }
         }
 
         #endregion
