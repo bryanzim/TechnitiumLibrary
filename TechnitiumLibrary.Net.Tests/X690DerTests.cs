@@ -23,6 +23,89 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void AnEmptyIntegerContentIsRejectedOnDecode()
+        {
+            // INTEGER with zero-length content (X.690 §8.3.1).
+            using (MemoryStream content = new MemoryStream())
+            {
+                content.WriteByte(0x02);
+                content.WriteByte(0x00);
+                content.WriteByte(0x02);
+                content.WriteByte(0x01);
+                content.WriteByte(0x01);
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPublicKey(WrapSequence(content.ToArray())));
+                Assert.Contains("empty", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        [Fact]
+        public void TrailingBytesInsideAnRsaPublicKeySequenceAreRejected()
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                byte[] modulus = new byte[256];
+                modulus[0] = 0x80;
+                WriteInteger(content, modulus);
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+                content.WriteByte(0x02);
+                content.WriteByte(0x01);
+                content.WriteByte(0x01); // trailing INTEGER
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPublicKey(WrapSequence(content.ToArray())));
+                Assert.Contains("trailing", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        static byte[] WrapSequence(byte[] body)
+        {
+            using (MemoryStream sequence = new MemoryStream())
+            {
+                sequence.WriteByte(0x30);
+                WriteLength(sequence, body.Length);
+                sequence.Write(body, 0, body.Length);
+                return sequence.ToArray();
+            }
+        }
+
+        static void WriteInteger(Stream stream, byte[] unsigned)
+        {
+            int start = 0;
+            while ((start < (unsigned.Length - 1)) && (unsigned[start] == 0))
+                start++;
+
+            bool pad = (unsigned[start] & 0x80) != 0;
+            int length = (unsigned.Length - start) + (pad ? 1 : 0);
+
+            stream.WriteByte(0x02);
+            WriteLength(stream, length);
+            if (pad)
+                stream.WriteByte(0);
+
+            stream.Write(unsigned, start, unsigned.Length - start);
+        }
+
+        static void WriteLength(Stream stream, int length)
+        {
+            if (length < 128)
+            {
+                stream.WriteByte((byte)length);
+                return;
+            }
+
+            if (length <= 0xFF)
+            {
+                stream.WriteByte(0x81);
+                stream.WriteByte((byte)length);
+                return;
+            }
+
+            stream.WriteByte(0x82);
+            stream.WriteByte((byte)(length >> 8));
+            stream.WriteByte((byte)length);
+        }
+
+        [Fact]
         public void LongFormLengthIsBigEndian()
         {
             byte[] value = new byte[200];

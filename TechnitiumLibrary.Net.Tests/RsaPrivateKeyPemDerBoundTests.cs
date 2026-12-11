@@ -114,6 +114,24 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void TrailingBytesInsideAnRsaPrivateKeySequenceAreRejected()
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                WriteInteger(content, new byte[] { 0 });
+                WriteInteger(content, ModulusBytes(2048));
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+                for (int i = 0; i < 6; i++)
+                    WriteInteger(content, new byte[] { 1 });
+
+                WriteInteger(content, new byte[] { 1 }); // trailing INTEGER
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPrivateKey(WrapSequence(content.ToArray())));
+                Assert.Contains("trailing", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         static byte[] Pkcs1PrivateKey(int modulusBits)
         {
             byte[] modulus = ModulusBytes(modulusBits);

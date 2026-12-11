@@ -280,6 +280,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 parameters.DQ = objDQ.GetIntegerValue();
                 parameters.InverseQ = objInverseQ.GetIntegerValue();
 
+                if (seqStream.Position != seqStream.Length)
+                    throw new IOException("RSA private key SEQUENCE contains trailing data.");
+
                 return parameters;
             }
         }
@@ -364,6 +367,9 @@ namespace TechnitiumLibrary.Security.Cryptography
                 parameters.Exponent = objExponent.GetIntegerValue();
                 AsymmetricCryptoKey.EnsureRsaPublicExponentBound(parameters.Exponent);
 
+                if (seqStream.Position != seqStream.Length)
+                    throw new IOException("RSA public key SEQUENCE contains trailing data.");
+
                 return parameters;
             }
         }
@@ -426,6 +432,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             DEREncoding encoding = Decode(s);
             EnsureType(encoding, DEREncodingASN1Type.INTEGER);
+            // X.690 §8.3.1: INTEGER content must contain at least one octet.
+            if ((encoding.Value is null) || (encoding.Value.Length < 1))
+                throw new IOException("DER INTEGER encoding is empty.");
+
             return encoding;
         }
 
