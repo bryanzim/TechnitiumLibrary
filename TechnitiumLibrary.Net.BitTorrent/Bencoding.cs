@@ -19,6 +19,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -75,7 +76,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
 
         private static void EncodeInteger(long value, Stream s)
         {
-            byte[] buffer = Encoding.ASCII.GetBytes("i" + value + "e");
+            // BEP 3 requires ASCII digits and ASCII '-', independent of the current culture.
+            byte[] buffer = Encoding.ASCII.GetBytes("i" + value.ToString(CultureInfo.InvariantCulture) + "e");
             s.Write(buffer, 0, buffer.Length);
         }
 
