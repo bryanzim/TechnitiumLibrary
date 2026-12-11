@@ -107,6 +107,28 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void FreeformTextAfterChunkSizeWhitespaceIsRejected()
+        {
+            // RFC 9112: after chunk-size, only BWS then ';' starts chunk-ext — not bare text.
+            Assert.Throws<HttpRequestException>(() => ReadChunks("5 foo\r\nhello\r\n0\r\n\r\n"));
+            Assert.Throws<HttpRequestException>(() => ReadChunks("5\tfoo\r\nhello\r\n0\r\n\r\n"));
+        }
+
+        [Fact]
+        public void BwsBeforeAChunkExtensionIsAccepted()
+        {
+            byte[] body = ReadChunks("5 ;ext=1\r\nhello\r\n0\r\n\r\n");
+            Assert.Equal("hello", Encoding.ASCII.GetString(body));
+        }
+
+        [Fact]
+        public void TrailingBwsBeforeChunkSizeCrlfIsAccepted()
+        {
+            byte[] body = ReadChunks("5 \r\nhello\r\n0\r\n\r\n");
+            Assert.Equal("hello", Encoding.ASCII.GetString(body));
+        }
+
+        [Fact]
         public void TrailerFieldsStillRoundTripBeforeTheFinalCRLF()
         {
             byte[] body = ReadChunks("0\r\nFoo: bar\r\n\r\n");

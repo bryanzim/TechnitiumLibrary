@@ -14,18 +14,19 @@ namespace TechnitiumLibrary.Net.Tests
             byte[] hex = new byte[16];
             int hexLength = 0;
             bool extension = false;
+            bool sizeEnded = false;
             bool carriageReturn = false;
             int extensionLength = 0;
 
-            Assert.False(HttpChunkedStream.AcceptChunkSizeByte((byte)'1', hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength));
-            Assert.False(HttpChunkedStream.AcceptChunkSizeByte((byte)';', hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength));
+            Assert.False(HttpChunkedStream.AcceptChunkSizeByte((byte)'1', hex, ref hexLength, ref extension, ref sizeEnded, ref carriageReturn, ref extensionLength));
+            Assert.False(HttpChunkedStream.AcceptChunkSizeByte((byte)';', hex, ref hexLength, ref extension, ref sizeEnded, ref carriageReturn, ref extensionLength));
 
             HttpRequestException error = null;
             for (int i = 0; i < (5 * 1024); i++)
             {
                 try
                 {
-                    HttpChunkedStream.AcceptChunkSizeByte((byte)'a', hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength);
+                    HttpChunkedStream.AcceptChunkSizeByte((byte)'a', hex, ref hexLength, ref extension, ref sizeEnded, ref carriageReturn, ref extensionLength);
                 }
                 catch (HttpRequestException ex)
                 {

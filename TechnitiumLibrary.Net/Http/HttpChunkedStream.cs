@@ -324,6 +324,7 @@ namespace TechnitiumLibrary.Net.Http
             byte[] hex = new byte[16];
             int hexLength = 0;
             bool extension = false;
+            bool sizeEnded = false;
             bool carriageReturn = false;
             int extensionLength = 0;
             byte[] one = new byte[1];
@@ -333,7 +334,7 @@ namespace TechnitiumLibrary.Net.Http
                 if (await _baseStream.ReadAsync(one, 0, 1, cancellationToken) < 1)
                     throw new EndOfStreamException();
 
-                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
+                if (AcceptChunkSizeByte(one[0], hex, ref hexLength, ref extension, ref sizeEnded, ref carriageReturn, ref extensionLength))
                     break;
             }
 
@@ -345,19 +346,21 @@ namespace TechnitiumLibrary.Net.Http
             byte[] hex = new byte[16];
             int hexLength = 0;
             bool extension = false;
+            bool sizeEnded = false;
             bool carriageReturn = false;
             int extensionLength = 0;
 
             while (true)
             {
-                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref carriageReturn, ref extensionLength))
+                if (AcceptChunkSizeByte(readByte(), hex, ref hexLength, ref extension, ref sizeEnded, ref carriageReturn, ref extensionLength))
                     break;
             }
 
             return FinishChunkLength(hex, hexLength);
         }
 
-        internal static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool carriageReturn, ref int extensionLength)
+        // RFC 9112: chunk-ext = *( BWS ";" … ); SP/HTAB alone after the size is BWS, not a freeform extension.
+        internal static bool AcceptChunkSizeByte(byte value, byte[] hex, ref int hexLength, ref bool extension, ref bool sizeEnded, ref bool carriageReturn, ref int extensionLength)
         {
             switch (value)
             {
@@ -375,13 +378,24 @@ namespace TechnitiumLibrary.Net.Http
                     return false;
 
                 case (byte)';':
+                    if (carriageReturn)
+                        throw new HttpRequestException("Chunk size line is not terminated.");
+
+                    sizeEnded = true;
+                    extension = true;
+                    EnsureChunkExtensionFits(++extensionLength);
+                    return false;
+
                 case (byte)' ':
                 case (byte)'\t':
                     if (carriageReturn)
                         throw new HttpRequestException("Chunk size line is not terminated.");
 
-                    extension = true;
-                    EnsureChunkExtensionFits(++extensionLength);
+                    // BWS after chunk-size, or BWS inside an extension.
+                    sizeEnded = true;
+                    if (extension)
+                        EnsureChunkExtensionFits(++extensionLength);
+
                     return false;
 
                 default:
@@ -393,6 +407,9 @@ namespace TechnitiumLibrary.Net.Http
                         EnsureChunkExtensionFits(++extensionLength);
                         return false;
                     }
+
+                    if (sizeEnded)
+                        throw new HttpRequestException("Chunk extension must begin with ';'.");
 
                     if (hexLength == hex.Length)
                         throw new HttpRequestException("Chunk size is too long.");
