@@ -251,10 +251,19 @@ namespace TechnitiumLibrary.Security.OTP
         static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
         {
             ReadOnlySpan<byte> expectedBytes = System.Text.Encoding.ASCII.GetBytes(expected);
-            if (expectedBytes.Length != presented.Length)
-                return false;
+            bool lengthEqual = expectedBytes.Length == presented.Length;
+            int compareLength = Math.Max(expectedBytes.Length, presented.Length);
+            if (compareLength == 0)
+                return lengthEqual;
 
-            return CryptographicOperations.FixedTimeEquals(expectedBytes, presented);
+            Span<byte> left = stackalloc byte[compareLength];
+            Span<byte> right = stackalloc byte[compareLength];
+            left.Clear();
+            right.Clear();
+            expectedBytes.CopyTo(left);
+            presented.CopyTo(right);
+
+            return CryptographicOperations.FixedTimeEquals(left, right) & lengthEqual;
         }
 
         #endregion
