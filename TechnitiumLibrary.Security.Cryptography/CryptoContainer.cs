@@ -171,7 +171,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                             _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
                             _containerFormatVersion = 3;
-                            ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
+                            using (MemoryStream cipherStream = new MemoryStream(cipherText, false))
+                            using (CryptoStream plainStream = _containerKey.GetCryptoStreamReader(cipherStream))
+                                ReadPlainTextFrom(plainStream);
                         }
                         catch
                         {
@@ -228,7 +230,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                             _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
                             _containerFormatVersion = 4;
-                            ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
+                            using (MemoryStream cipherStream = new MemoryStream(cipherText, false))
+                            using (CryptoStream plainStream = _containerKey.GetCryptoStreamReader(cipherStream))
+                                ReadPlainTextFrom(plainStream);
                         }
                         catch
                         {
@@ -477,13 +481,17 @@ namespace TechnitiumLibrary.Security.Cryptography
                 s.Write(computedHMAC, 0, 32);
                 long cipherPosition = s.Position;
 
-                //encrypt data
-                CryptoStream c = _containerKey.GetCryptoStreamWriter(s);
-                BufferedStream bS = new BufferedStream(c, 16384);
-                WritePlainTextTo(bS);
-                bS.Flush();
-                c.FlushFinalBlock();
-                long endPosition = s.Position;
+                //encrypt data (leaveOpen so disposing the CryptoStream does not close the caller's stream)
+                long endPosition;
+                using (ICryptoTransform encryptor = _containerKey.GetEncryptor())
+                using (CryptoStream c = new CryptoStream(s, encryptor, CryptoStreamMode.Write, leaveOpen: true))
+                using (BufferedStream bS = new BufferedStream(c, 16384))
+                {
+                    WritePlainTextTo(bS);
+                    bS.Flush();
+                    c.FlushFinalBlock();
+                    endPosition = s.Position;
+                }
 
                 byte[] cipherText = new byte[endPosition - cipherPosition];
                 s.Position = cipherPosition;
