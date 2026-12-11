@@ -108,7 +108,11 @@ namespace TechnitiumLibrary.Net.Proxy
             string httpConnectRequest = "CONNECT " + authority + " HTTP/1.0\r\nHost: " + authority + "\r\n";
 
             if (credential != null)
-                httpConnectRequest += "Proxy-Authorization: Basic " + Convert.ToBase64String(Encoding.ASCII.GetBytes(credential.UserName + ":" + credential.Password)) + "\r\n";
+            {
+                // Fail closed on non-ASCII credentials; lossy ASCII would map them to '?' and alias logins.
+                Encoding ascii = Encoding.GetEncoding("us-ascii", EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                httpConnectRequest += "Proxy-Authorization: Basic " + Convert.ToBase64String(ascii.GetBytes(credential.UserName + ":" + credential.Password)) + "\r\n";
+            }
 
             return httpConnectRequest + "\r\n";
         }
