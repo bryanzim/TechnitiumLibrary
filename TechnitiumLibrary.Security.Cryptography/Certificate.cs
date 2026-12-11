@@ -312,20 +312,43 @@ namespace TechnitiumLibrary.Security.Cryptography
                     break;
             }
 
-            _revocationUri = revocationUri;
-            _version = FormatVersion2;
-            _issuerDigest = ComputeIssuerDigest(signingCert, hashAlgo);
-            _lastHashAlgo = null;
-            _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, signingCert, privateKey);
+            ApplySignature(hashAlgo, signingCert, privateKey, revocationUri);
         }
 
         public void SelfSign(string hashAlgo, AsymmetricCryptoKey privateKey, Uri revocationUri)
         {
-            _revocationUri = revocationUri;
-            _version = FormatVersion2;
-            _issuerDigest = ComputeIssuerDigest(null, hashAlgo);
-            _lastHashAlgo = null;
-            _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, null, privateKey);
+            ApplySignature(hashAlgo, null, privateKey, revocationUri);
+        }
+
+        void ApplySignature(string hashAlgo, Certificate signingCert, AsymmetricCryptoKey privateKey, Uri revocationUri)
+        {
+            // Snapshot first so a failed Sign (e.g. weak hash) does not leave a half-updated certificate.
+            Uri previousRevocationUri = _revocationUri;
+            byte previousVersion = _version;
+            byte[] previousIssuerDigest = _issuerDigest;
+            string previousLastHashAlgo = _lastHashAlgo;
+            byte[] previousLastHash = _lastHash;
+            Signature previousIssuerSignature = _issuerSignature;
+
+            try
+            {
+                _revocationUri = revocationUri;
+                _version = FormatVersion2;
+                _issuerDigest = ComputeIssuerDigest(signingCert, hashAlgo);
+                _lastHashAlgo = null;
+                _lastHash = null;
+                _issuerSignature = new Signature(GetHash(hashAlgo), hashAlgo, signingCert, privateKey);
+            }
+            catch
+            {
+                _revocationUri = previousRevocationUri;
+                _version = previousVersion;
+                _issuerDigest = previousIssuerDigest;
+                _lastHashAlgo = previousLastHashAlgo;
+                _lastHash = previousLastHash;
+                _issuerSignature = previousIssuerSignature;
+                throw;
+            }
         }
 
         public void Verify(Certificate[] trustedRootCAs)
