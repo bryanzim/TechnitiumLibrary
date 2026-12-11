@@ -87,9 +87,15 @@ namespace TechnitiumLibrary.Security.OTP
             Span<byte> key = stackalloc byte[keySize];
             RandomNumberGenerator.Fill(key);
 
-            string secret = Base32.ToBase32String(key, true);
-
-            return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+            try
+            {
+                string secret = Base32.ToBase32String(key, true);
+                return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
         }
 
         internal static void EnsureSupportedAlgorithm(string algorithm)
