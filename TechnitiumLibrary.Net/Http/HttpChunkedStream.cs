@@ -362,6 +362,9 @@ namespace TechnitiumLibrary.Net.Http
             switch (value)
             {
                 case 10: //LF
+                    if (!carriageReturn)
+                        throw new HttpRequestException("Chunk size line is not terminated by CRLF.");
+
                     return true;
 
                 case 13: //CR

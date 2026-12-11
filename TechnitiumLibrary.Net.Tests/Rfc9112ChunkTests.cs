@@ -101,6 +101,12 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void BareLineFeedDoesNotEndAChunkSizeLine()
+        {
+            Assert.Throws<HttpRequestException>(() => ReadChunks("5\nhello\r\n0\r\n\r\n"));
+        }
+
+        [Fact]
         public void TrailerFieldsStillRoundTripBeforeTheFinalCRLF()
         {
             byte[] body = ReadChunks("0\r\nFoo: bar\r\n\r\n");
