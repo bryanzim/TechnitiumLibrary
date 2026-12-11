@@ -41,6 +41,15 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => tree.Add(key, "too-long"));
         }
 
+        [Theory]
+        [InlineData(0)]
+        [InlineData(-1)]
+        [InlineData(257)]
+        public void KeySpaceOutsideOneThroughTwoHundredFiftySixIsRejected(int keySpace)
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ByteTree<string>(keySpace));
+        }
+
         [Fact]
         public void OutOfRangeKeyBytesAreRejectedOnMutatingOperations()
         {
