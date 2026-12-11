@@ -89,6 +89,18 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.True(Base32.FromBase32String(generated.Secret).Length >= AuthenticatorKeyUri.MinSecretBytes);
         }
 
+        [Fact]
+        public void TryValidateTotpRejectsWrongLengthWithoutMatching()
+        {
+            using (Authenticator authenticator = Create(6))
+            {
+                Assert.False(authenticator.TryValidateTOTP("", out _));
+                Assert.False(authenticator.TryValidateTOTP("12345", out _));
+                Assert.False(authenticator.TryValidateTOTP("1234567", out _));
+                Assert.False(authenticator.TryValidateTOTP(new string('0', 4096), out _));
+            }
+        }
+
         static Authenticator Create(int digits)
         {
             string secret = Base32.ToBase32String(Encoding.ASCII.GetBytes("12345678901234567890"), true);

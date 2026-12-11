@@ -125,23 +125,30 @@ namespace TechnitiumLibrary.Security.Cryptography
             public RC4Transform(byte[] key, byte[] IV)
             {
                 //mix key with IV by taking HMAC
-                HMAC hmac = new HMACSHA256(key);
-                key = hmac.ComputeHash(IV);
+                using (HMACSHA256 hmac = new HMACSHA256(key))
+                    key = hmac.ComputeHash(IV);
 
-                //RC4 key scheduling algo
-                for (int i = 0; i < 256; i++)
-                    s[i] = (byte)i;
-
-                int j = 0;
-                byte tmp;
-
-                for (int i = 0; i < 256; i++)
+                try
                 {
-                    j = (j + s[i] + key[i % key.Length]) & 0xFF;
+                    //RC4 key scheduling algo
+                    for (int i = 0; i < 256; i++)
+                        s[i] = (byte)i;
 
-                    tmp = s[i];
-                    s[i] = s[j];
-                    s[j] = tmp;
+                    int j = 0;
+                    byte tmp;
+
+                    for (int i = 0; i < 256; i++)
+                    {
+                        j = (j + s[i] + key[i % key.Length]) & 0xFF;
+
+                        tmp = s[i];
+                        s[i] = s[j];
+                        s[j] = tmp;
+                    }
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(key);
                 }
             }
 

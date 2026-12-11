@@ -80,23 +80,30 @@ namespace TechnitiumLibrary.Security.Cryptography
             context ??= "";
 
             byte[] sharedSecret = ComputeKey(otherPartyPublicKey);
-            EnsureValidSharedSecret(sharedSecret);
+            try
+            {
+                EnsureValidSharedSecret(sharedSecret);
 
-            byte[] localPublicKey = GetPublicKey();
-            if (localPublicKey is null)
-                throw new CryptoException("Key agreement public key is missing.");
+                byte[] localPublicKey = GetPublicKey();
+                if (localPublicKey is null)
+                    throw new CryptoException("Key agreement public key is missing.");
 
-            byte[] groupId = GetGroupIdentifier() ?? Array.Empty<byte>();
-            byte[] transcript = BuildTranscript(groupId, localPublicKey, otherPartyPublicKey, context);
+                byte[] groupId = GetGroupIdentifier() ?? Array.Empty<byte>();
+                byte[] transcript = BuildTranscript(groupId, localPublicKey, otherPartyPublicKey, context);
 
-            // Salt and info both carry the group, both public keys, and the caller context.
-            byte[] salt = (_kdFunc == KeyAgreementKeyDerivationFunction.Hmac) ? AppendBlock(transcript, _hmacKey) : transcript;
-            byte[] info = new byte[transcript.Length + 2];
-            Buffer.BlockCopy(transcript, 0, info, 0, transcript.Length);
-            info[transcript.Length] = (byte)_kdFunc;
-            info[transcript.Length + 1] = (byte)_kdHashAlgo;
+                // Salt and info both carry the group, both public keys, and the caller context.
+                byte[] salt = (_kdFunc == KeyAgreementKeyDerivationFunction.Hmac) ? AppendBlock(transcript, _hmacKey) : transcript;
+                byte[] info = new byte[transcript.Length + 2];
+                Buffer.BlockCopy(transcript, 0, info, 0, transcript.Length);
+                info[transcript.Length] = (byte)_kdFunc;
+                info[transcript.Length + 1] = (byte)_kdHashAlgo;
 
-            return HKDF.DeriveKey(GetHashAlgorithmName(), sharedSecret, GetHashOutputLength(), salt, info);
+                return HKDF.DeriveKey(GetHashAlgorithmName(), sharedSecret, GetHashOutputLength(), salt, info);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(sharedSecret);
+            }
         }
 
         #endregion

@@ -5223,16 +5223,20 @@ namespace TechnitiumLibrary.Net.Dns
                             server = server.Clone(DnsTransportProtocol.Tcp);
                     }
 
-                    switch (server.Protocol)
+                    // RFC 8945 §4.3: the TSIG MAC covers the message ID, so an already signed query cannot be remapped.
+                    if (!asyncRequest.IsSigned)
                     {
-                        case DnsTransportProtocol.Https:
-                        case DnsTransportProtocol.Quic:
-                            asyncRequest.SetIdentifier(0);
-                            break;
+                        switch (server.Protocol)
+                        {
+                            case DnsTransportProtocol.Https:
+                            case DnsTransportProtocol.Quic:
+                                asyncRequest.SetIdentifier(0);
+                                break;
 
-                        default:
-                            asyncRequest.SetRandomIdentifier();
-                            break;
+                            default:
+                                asyncRequest.SetRandomIdentifier();
+                                break;
+                        }
                     }
 
                     switch (server.Protocol)

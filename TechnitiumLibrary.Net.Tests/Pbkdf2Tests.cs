@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using TechnitiumLibrary.Security.Cryptography;
@@ -100,6 +101,29 @@ namespace TechnitiumLibrary.Net.Tests
                 exposed[1] = 0xAA;
                 Assert.Equal(new byte[] { 9, 8, 7, 6 }, derived.Salt);
             }
+        }
+
+        [Fact]
+        public void DisposeWipesLeftoverDerivedKeyBytesInTheBlockBuffer()
+        {
+            // AES-192 CryptoContainer needs 48 bytes from SHA-256 PBKDF2 (hLen 32), leaving 16 DK bytes buffered.
+            PBKDF2 derived = PBKDF2.CreateHMACSHA256("correct horse", new byte[] { 1, 2, 3, 4 }, 2);
+            byte[] leftover;
+            try
+            {
+                derived.GetBytes(48);
+                leftover = (byte[])typeof(PBKDF2).GetField("_blockBuffer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(derived);
+                Assert.NotNull(leftover);
+                Assert.Equal(32, leftover.Length);
+                Assert.Contains(leftover, b => b != 0);
+            }
+            finally
+            {
+                derived.Dispose();
+            }
+
+            Assert.Null(typeof(PBKDF2).GetField("_blockBuffer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(derived));
+            Assert.All(leftover, b => Assert.Equal(0, b));
         }
     }
 }

@@ -11,6 +11,17 @@ namespace TechnitiumLibrary.Net.Tests
     public sealed class WriteBufferedStreamTests
     {
         [Fact]
+        public void NegativeWriteCountThrows()
+        {
+            using (MemoryStream inner = new MemoryStream())
+            using (WriteBufferedStream stream = new WriteBufferedStream(inner, 16))
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => stream.Write(new byte[4], 0, -1));
+                stream.Write(new byte[4], 0, 0);
+            }
+        }
+
+        [Fact]
         public void FlushFailureDoesNotReplayBufferedBytesOnDispose()
         {
             RecordingFlushFailureStream inner = new RecordingFlushFailureStream();

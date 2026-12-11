@@ -183,6 +183,10 @@ namespace TechnitiumLibrary.Security.OTP
             if (totp is null)
                 return false;
 
+            // Reject oversized input before allocating; valid codes are exactly Digits long.
+            if (totp.Length != _keyUri.Digits)
+                return false;
+
             DateTime utcNow = DateTime.UtcNow;
             int period = _keyUri.Period;
             ReadOnlySpan<byte> presented = System.Text.Encoding.ASCII.GetBytes(totp);
@@ -251,10 +255,19 @@ namespace TechnitiumLibrary.Security.OTP
         static bool FixedTimeCodeEquals(string expected, ReadOnlySpan<byte> presented)
         {
             ReadOnlySpan<byte> expectedBytes = System.Text.Encoding.ASCII.GetBytes(expected);
-            if (expectedBytes.Length != presented.Length)
-                return false;
+            bool lengthEqual = expectedBytes.Length == presented.Length;
+            if (expectedBytes.Length == 0)
+                return lengthEqual;
 
-            return CryptographicOperations.FixedTimeEquals(expectedBytes, presented);
+            // Compare only Digits-sized buffers so presented length cannot grow the stackalloc.
+            Span<byte> right = stackalloc byte[expectedBytes.Length];
+            right.Clear();
+            if (presented.Length >= expectedBytes.Length)
+                presented.Slice(0, expectedBytes.Length).CopyTo(right);
+            else
+                presented.CopyTo(right);
+
+            return CryptographicOperations.FixedTimeEquals(expectedBytes, right) & lengthEqual;
         }
 
         #endregion

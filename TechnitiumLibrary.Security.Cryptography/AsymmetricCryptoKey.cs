@@ -352,8 +352,19 @@ namespace TechnitiumLibrary.Security.Cryptography
             while ((i < exponent.Length) && (exponent[i] == 0))
                 i++;
 
-            if ((exponent.Length - i) > MaxRsaPublicExponentBytes)
+            int significantLength = exponent.Length - i;
+            if (significantLength < 1)
+                throw new CryptoException("RSA public exponent must be at least 3.");
+
+            if (significantLength > MaxRsaPublicExponentBytes)
                 throw new CryptoException("RSA public exponent must be at most " + MaxRsaPublicExponentBytes + " bytes.");
+
+            // RFC 8017 §3.1: e must be odd and at least 3.
+            if ((exponent[exponent.Length - 1] & 1) == 0)
+                throw new CryptoException("RSA public exponent must be odd.");
+
+            if ((significantLength == 1) && (exponent[i] < 3))
+                throw new CryptoException("RSA public exponent must be at least 3.");
         }
 
         internal static void ImportRsaXml(RSACryptoServiceProvider rsa, string xml)

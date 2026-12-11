@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net;
@@ -306,8 +307,7 @@ namespace TechnitiumLibrary.Net.Proxy
                                 {
                                     case AddressFamily.InterNetwork:
                                         {
-                                            Array.Reverse(buffer, 2, 2);
-                                            int port = BitConverter.ToUInt16(buffer, 2);
+                                            int port = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(2, 2));
 
                                             if (_server._staticRemoteAddress is null)
                                             {
@@ -323,8 +323,7 @@ namespace TechnitiumLibrary.Net.Proxy
 
                                     case AddressFamily.InterNetworkV6:
                                         {
-                                            Array.Reverse(buffer, 2, 2);
-                                            int port = BitConverter.ToUInt16(buffer, 2);
+                                            int port = BinaryPrimitives.ReadUInt16BigEndian(buffer.AsSpan(2, 2));
 
                                             if (_server._staticRemoteAddress is null)
                                             {

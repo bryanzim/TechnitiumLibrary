@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
@@ -20,6 +21,20 @@ namespace TechnitiumLibrary.Net.Tests
             TrackerClientException ex = Assert.Throws<TrackerClientException>(() => UdpTrackerClient.ThrowIfTrackerError(packet, packet.Length));
 
             Assert.Equal("torrent not registered", ex.Message);
+        }
+
+        [Fact]
+        public void TrackerDatagramActionUsesTheFull32BitField()
+        {
+            byte[] transactionId = new byte[] { 1, 2, 3, 4 };
+            byte[] announce = new byte[8];
+            announce[3] = 1;
+            Buffer.BlockCopy(transactionId, 0, announce, 4, 4);
+            Assert.True(UdpTrackerClient.IsTrackerDatagram(announce, announce.Length, transactionId, 1));
+
+            byte[] polluted = (byte[])announce.Clone();
+            polluted[0] = 1; // high bytes of action must be zero for announce=1
+            Assert.False(UdpTrackerClient.IsTrackerDatagram(polluted, polluted.Length, transactionId, 1));
         }
 
         [Fact]

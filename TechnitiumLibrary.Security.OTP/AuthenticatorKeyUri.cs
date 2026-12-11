@@ -87,9 +87,15 @@ namespace TechnitiumLibrary.Security.OTP
             Span<byte> key = stackalloc byte[keySize];
             RandomNumberGenerator.Fill(key);
 
-            string secret = Base32.ToBase32String(key, true);
-
-            return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+            try
+            {
+                string secret = Base32.ToBase32String(key, true);
+                return new AuthenticatorKeyUri("totp", issuer, accountName, secret, algorithm, digits, period);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
         }
 
         internal static void EnsureSupportedAlgorithm(string algorithm)
@@ -112,8 +118,16 @@ namespace TechnitiumLibrary.Security.OTP
                 throw new ArgumentException("The authenticator secret must not be empty.", nameof(secret));
 
             byte[] key = Base32.FromBase32String(secret);
-            if ((key is null) || (key.Length < MinSecretBytes))
-                throw new ArgumentException("The authenticator secret must decode to at least " + MinSecretBytes + " bytes.", nameof(secret));
+            try
+            {
+                if ((key is null) || (key.Length < MinSecretBytes))
+                    throw new ArgumentException("The authenticator secret must decode to at least " + MinSecretBytes + " bytes.", nameof(secret));
+            }
+            finally
+            {
+                if (key is not null)
+                    CryptographicOperations.ZeroMemory(key);
+            }
         }
 
         public static AuthenticatorKeyUri Parse(string keyUri)

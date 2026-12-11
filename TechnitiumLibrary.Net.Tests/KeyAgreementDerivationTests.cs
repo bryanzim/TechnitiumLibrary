@@ -172,7 +172,7 @@ namespace TechnitiumLibrary.Net.Tests
 
             protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
             {
-                return _secret;
+                return (byte[])_secret.Clone();
             }
         }
 
@@ -202,7 +202,8 @@ namespace TechnitiumLibrary.Net.Tests
 
             protected override byte[] ComputeKey(byte[] otherPartyPublicKey)
             {
-                return _secret;
+                // Caller owns and may wipe the returned buffer.
+                return (byte[])_secret.Clone();
             }
         }
 

@@ -79,18 +79,30 @@ namespace TechnitiumLibrary.Security.Cryptography
                 return;
 
             if (disposing)
-            {
-                if (_containerKey != null)
-                    _containerKey.Dispose();
-
-                if (_kdf != null)
-                    _kdf.Dispose();
-
-                if (_hmac != null)
-                    _hmac.Dispose();
-            }
+                ClearCryptoMaterial();
 
             _disposed = true;
+        }
+
+        void ClearCryptoMaterial()
+        {
+            if (_containerKey != null)
+            {
+                _containerKey.Dispose();
+                _containerKey = null;
+            }
+
+            if (_kdf != null)
+            {
+                _kdf.Dispose();
+                _kdf = null;
+            }
+
+            if (_hmac != null)
+            {
+                _hmac.Dispose();
+                _hmac = null;
+            }
         }
 
         #endregion
@@ -146,17 +158,33 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                         byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
 
-                        _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
-                        byte[] key = _kdf.GetBytes(keySizeBytes);
-                        _hmac = new HMACSHA256(key);
+                        byte[] key = null;
+                        try
+                        {
+                            _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
+                            key = _kdf.GetBytes(keySizeBytes);
+                            _hmac = new HMACSHA256(key);
 
-                        byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
-                        if (!HmacEquals(HMAC, computedHMAC))
-                            throw new CryptoException("Invalid password or data tampered.");
+                            byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
+                            if (!HmacEquals(HMAC, computedHMAC))
+                                throw new CryptoException("Invalid password or data tampered.");
 
-                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
-                        _containerFormatVersion = 3;
-                        ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
+                            _containerKey = new SymmetricCryptoKey(cryptoAlgo, key, IV);
+                            _containerFormatVersion = 3;
+                            using (MemoryStream cipherStream = new MemoryStream(cipherText, false))
+                            using (CryptoStream plainStream = _containerKey.GetCryptoStreamReader(cipherStream))
+                                ReadPlainTextFrom(plainStream);
+                        }
+                        catch
+                        {
+                            ClearCryptoMaterial();
+                            throw;
+                        }
+                        finally
+                        {
+                            if (key is not null)
+                                CryptographicOperations.ZeroMemory(key);
+                        }
                     }
                     break;
 
@@ -182,25 +210,40 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                         byte[] cipherText = ReadCipherText(s, MAX_CIPHERTEXT_LENGTH);
 
-                        _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
-                        byte[] material = _kdf.GetBytes(keySizeBytes * 2);
-                        byte[] encKey = new byte[keySizeBytes];
-                        byte[] macKey = new byte[keySizeBytes];
-                        Buffer.BlockCopy(material, 0, encKey, 0, keySizeBytes);
-                        Buffer.BlockCopy(material, keySizeBytes, macKey, 0, keySizeBytes);
-                        CryptographicOperations.ZeroMemory(material);
+                        byte[] encKey = null;
+                        try
+                        {
+                            _kdf = PBKDF2.CreateHMACSHA256(password, salt, PBKDF2_ITERATION_COUNT);
+                            byte[] material = _kdf.GetBytes(keySizeBytes * 2);
+                            encKey = new byte[keySizeBytes];
+                            byte[] macKey = new byte[keySizeBytes];
+                            Buffer.BlockCopy(material, 0, encKey, 0, keySizeBytes);
+                            Buffer.BlockCopy(material, keySizeBytes, macKey, 0, keySizeBytes);
+                            CryptographicOperations.ZeroMemory(material);
 
-                        _hmac = new HMACSHA256(macKey);
-                        CryptographicOperations.ZeroMemory(macKey);
+                            _hmac = new HMACSHA256(macKey);
+                            CryptographicOperations.ZeroMemory(macKey);
 
-                        byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
-                        if (!HmacEquals(HMAC, computedHMAC))
-                            throw new CryptoException("Invalid password or data tampered.");
+                            byte[] computedHMAC = ComputeContainerHmac(cryptoAlgo, keySizeBytes, IV, salt, cipherText);
+                            if (!HmacEquals(HMAC, computedHMAC))
+                                throw new CryptoException("Invalid password or data tampered.");
 
-                        _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
-                        CryptographicOperations.ZeroMemory(encKey);
-                        _containerFormatVersion = 4;
-                        ReadPlainTextFrom(_containerKey.GetCryptoStreamReader(new MemoryStream(cipherText, false)));
+                            _containerKey = new SymmetricCryptoKey(cryptoAlgo, encKey, IV);
+                            _containerFormatVersion = 4;
+                            using (MemoryStream cipherStream = new MemoryStream(cipherText, false))
+                            using (CryptoStream plainStream = _containerKey.GetCryptoStreamReader(cipherStream))
+                                ReadPlainTextFrom(plainStream);
+                        }
+                        catch
+                        {
+                            ClearCryptoMaterial();
+                            throw;
+                        }
+                        finally
+                        {
+                            if (encKey is not null)
+                                CryptographicOperations.ZeroMemory(encKey);
+                        }
                     }
                     break;
 
@@ -438,13 +481,17 @@ namespace TechnitiumLibrary.Security.Cryptography
                 s.Write(computedHMAC, 0, 32);
                 long cipherPosition = s.Position;
 
-                //encrypt data
-                CryptoStream c = _containerKey.GetCryptoStreamWriter(s);
-                BufferedStream bS = new BufferedStream(c, 16384);
-                WritePlainTextTo(bS);
-                bS.Flush();
-                c.FlushFinalBlock();
-                long endPosition = s.Position;
+                //encrypt data (leaveOpen so disposing the CryptoStream does not close the caller's stream)
+                long endPosition;
+                using (ICryptoTransform encryptor = _containerKey.GetEncryptor())
+                using (CryptoStream c = new CryptoStream(s, encryptor, CryptoStreamMode.Write, leaveOpen: true))
+                using (BufferedStream bS = new BufferedStream(c, 16384))
+                {
+                    WritePlainTextTo(bS);
+                    bS.Flush();
+                    c.FlushFinalBlock();
+                    endPosition = s.Position;
+                }
 
                 byte[] cipherText = new byte[endPosition - cipherPosition];
                 s.Position = cipherPosition;

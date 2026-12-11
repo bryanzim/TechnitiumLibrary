@@ -75,7 +75,7 @@ namespace TechnitiumLibrary.ByteTree
 
         protected ByteTree(int keySpace)
         {
-            if ((keySpace < 0) || (keySpace > 256))
+            if ((keySpace < 1) || (keySpace > 256))
                 throw new ArgumentOutOfRangeException(nameof(keySpace));
 
             _keySpace = keySpace;

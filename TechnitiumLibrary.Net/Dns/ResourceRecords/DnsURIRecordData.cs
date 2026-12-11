@@ -95,7 +95,7 @@ namespace TechnitiumLibrary.Net.Dns.ResourceRecords
 
         internal override string ToZoneFileEntry(string? originDomain = null)
         {
-            return _priority + " " + _weight + " \"" + _target + "\"";
+            return _priority + " " + _weight + " " + DnsDatagram.EncodeCharacterString(_target);
         }
 
         #endregion

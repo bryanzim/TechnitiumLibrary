@@ -65,14 +65,7 @@ namespace TechnitiumLibrary.Net.Proxy
         {
             try
             {
-                string httpConnectRequest = "CONNECT " + remoteEP.ToString() + " HTTP/1.0\r\n";
-
-                if (_credential != null)
-                    httpConnectRequest += "Proxy-Authorization: Basic " + Convert.ToBase64String(Encoding.ASCII.GetBytes(_credential.UserName + ":" + _credential.Password)) + "\r\n";
-
-                httpConnectRequest += "\r\n";
-
-                await viaSocket.SendAsync(Encoding.ASCII.GetBytes(httpConnectRequest), SocketFlags.None, cancellationToken);
+                await viaSocket.SendAsync(Encoding.ASCII.GetBytes(BuildConnectRequest(remoteEP, _credential)), SocketFlags.None, cancellationToken);
 
                 // Async reads must not wait forever when the proxy never finishes headers.
                 using (CancellationTokenSource headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -107,6 +100,22 @@ namespace TechnitiumLibrary.Net.Proxy
         }
 
         internal const int MaxConnectHeaderLength = 4096;
+
+        // RFC 9110 requires Host on CONNECT; authority matches the request-target.
+        internal static string BuildConnectRequest(EndPoint remoteEP, NetworkCredential? credential)
+        {
+            string authority = remoteEP.ToString();
+            string httpConnectRequest = "CONNECT " + authority + " HTTP/1.0\r\nHost: " + authority + "\r\n";
+
+            if (credential != null)
+            {
+                // Fail closed on non-ASCII credentials; lossy ASCII would map them to '?' and alias logins.
+                Encoding ascii = Encoding.GetEncoding("us-ascii", EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                httpConnectRequest += "Proxy-Authorization: Basic " + Convert.ToBase64String(ascii.GetBytes(credential.UserName + ":" + credential.Password)) + "\r\n";
+            }
+
+            return httpConnectRequest + "\r\n";
+        }
 
         // Reads one byte at a time so nothing past the blank line (tunnelled payload) is consumed.
         internal static async Task<string> ReadConnectHeaderAsync(Socket viaSocket, CancellationToken cancellationToken)

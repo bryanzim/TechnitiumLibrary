@@ -114,6 +114,10 @@ namespace TechnitiumLibrary.Security.Cryptography
                 byte[] valueBytes = new byte[numberLenBytes];
                 s.ReadExactly(valueBytes, 0, numberLenBytes);
 
+                // X.690 DER requires the shortest length encoding.
+                if (valueBytes[0] == 0)
+                    throw new IOException("DER encoding length is not canonical.");
+
                 valueLength = 0;
 
                 for (int i = 0; i < numberLenBytes; i++)
@@ -121,6 +125,9 @@ namespace TechnitiumLibrary.Security.Cryptography
 
                 if (valueLength < 0)
                     throw new IOException("DER encoding length not supported.");
+
+                if (valueLength < 128)
+                    throw new IOException("DER encoding length is not canonical.");
             }
             else
             {
@@ -238,40 +245,43 @@ namespace TechnitiumLibrary.Security.Cryptography
         public static RSAParameters DecodeRSAPrivateKey(Stream s)
         {
             DEREncoding seq = Decode(s);
+            EnsureType(seq, DEREncodingASN1Type.SEQUENCE);
 
             using (Stream seqStream = seq.GetValueStream())
             {
                 DEREncoding objVer = Decode(seqStream);
+                EnsureType(objVer, DEREncodingASN1Type.INTEGER);
 
-                if ((objVer.Value is null) || (objVer.Value.Length < 1))
+                if ((objVer.Value is null) || (objVer.Value.Length != 1) || (objVer.Value[0] != 0))
                     throw new IOException("Invalid version number for RSA private key data.");
 
-                if (objVer.Value[0] != 0)
-                    throw new IOException("Unknown version number for RSA private key data.");
-
-                DEREncoding objModulus = Decode(seqStream);
+                DEREncoding objModulus = DecodeInteger(seqStream);
                 byte[] modulus = objModulus.GetIntegerValue();
                 // Reject weak and oversized moduli before the caller imports these parameters.
                 EnsureRsaModulusSize(modulus);
 
-                DEREncoding objExponent = Decode(seqStream);
-                DEREncoding objD = Decode(seqStream);
-                DEREncoding objP = Decode(seqStream);
-                DEREncoding objQ = Decode(seqStream);
-                DEREncoding objDP = Decode(seqStream);
-                DEREncoding objDQ = Decode(seqStream);
-                DEREncoding objInverseQ = Decode(seqStream);
+                DEREncoding objExponent = DecodeInteger(seqStream);
+                DEREncoding objD = DecodeInteger(seqStream);
+                DEREncoding objP = DecodeInteger(seqStream);
+                DEREncoding objQ = DecodeInteger(seqStream);
+                DEREncoding objDP = DecodeInteger(seqStream);
+                DEREncoding objDQ = DecodeInteger(seqStream);
+                DEREncoding objInverseQ = DecodeInteger(seqStream);
 
                 RSAParameters parameters = new RSAParameters();
 
                 parameters.Modulus = modulus;
                 parameters.Exponent = objExponent.GetIntegerValue();
+                AsymmetricCryptoKey.EnsureRsaPublicExponentBound(parameters.Exponent);
                 parameters.D = objD.GetIntegerValue();
                 parameters.P = objP.GetIntegerValue();
                 parameters.Q = objQ.GetIntegerValue();
                 parameters.DP = objDP.GetIntegerValue();
                 parameters.DQ = objDQ.GetIntegerValue();
                 parameters.InverseQ = objInverseQ.GetIntegerValue();
+
+                if (seqStream.Position != seqStream.Length)
+                    throw new IOException("RSA private key SEQUENCE contains trailing data.");
 
                 return parameters;
             }
@@ -343,16 +353,22 @@ namespace TechnitiumLibrary.Security.Cryptography
         public static RSAParameters DecodeRSAPublicKey(Stream s)
         {
             DEREncoding seq = Decode(s);
+            EnsureType(seq, DEREncodingASN1Type.SEQUENCE);
 
             using (Stream seqStream = seq.GetValueStream())
             {
-                DEREncoding objModulus = Decode(seqStream);
-                DEREncoding objExponent = Decode(seqStream);
+                DEREncoding objModulus = DecodeInteger(seqStream);
+                DEREncoding objExponent = DecodeInteger(seqStream);
 
                 RSAParameters parameters = new RSAParameters();
 
                 parameters.Modulus = objModulus.GetIntegerValue();
+                EnsureRsaModulusSize(parameters.Modulus);
                 parameters.Exponent = objExponent.GetIntegerValue();
+                AsymmetricCryptoKey.EnsureRsaPublicExponentBound(parameters.Exponent);
+
+                if (seqStream.Position != seqStream.Length)
+                    throw new IOException("RSA public key SEQUENCE contains trailing data.");
 
                 return parameters;
             }
@@ -398,6 +414,10 @@ namespace TechnitiumLibrary.Security.Cryptography
         {
             if ((_value.Length > 1) && (_value[0] == 0))
             {
+                // X.690 §8.3.2: a leading 0x00 is only allowed to keep the value positive.
+                if ((_value[1] & 0x80) == 0)
+                    throw new IOException("DER INTEGER encoding is not canonical.");
+
                 byte[] valInt = new byte[_value.Length - 1];
                 Buffer.BlockCopy(_value, 1, valInt, 0, valInt.Length);
                 return valInt;
@@ -406,6 +426,23 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 return _value;
             }
+        }
+
+        static DEREncoding DecodeInteger(Stream s)
+        {
+            DEREncoding encoding = Decode(s);
+            EnsureType(encoding, DEREncodingASN1Type.INTEGER);
+            // X.690 §8.3.1: INTEGER content must contain at least one octet.
+            if ((encoding.Value is null) || (encoding.Value.Length < 1))
+                throw new IOException("DER INTEGER encoding is empty.");
+
+            return encoding;
+        }
+
+        static void EnsureType(DEREncoding encoding, DEREncodingASN1Type expected)
+        {
+            if (encoding.Type != expected)
+                throw new IOException("Unexpected DER type.");
         }
 
         #endregion

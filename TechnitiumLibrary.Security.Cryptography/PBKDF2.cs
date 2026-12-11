@@ -63,7 +63,15 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static PBKDF2 CreateHMACSHA1(string password, byte[] salt, int iterationCount)
         {
-            return CreateHMACSHA1(Encoding.UTF8.GetBytes(password), salt, iterationCount);
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                return CreateHMACSHA1(passwordBytes, salt, iterationCount);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(passwordBytes);
+            }
         }
 
         public static PBKDF2 CreateHMACSHA1(byte[] password, byte[] salt, int iterationCount)
@@ -73,7 +81,15 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static PBKDF2 CreateHMACSHA1(string password, int saltLength, int iterationCount)
         {
-            return CreateHMACSHA1(Encoding.UTF8.GetBytes(password), saltLength, iterationCount);
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                return CreateHMACSHA1(passwordBytes, saltLength, iterationCount);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(passwordBytes);
+            }
         }
 
         public static PBKDF2 CreateHMACSHA1(byte[] password, int saltLength, int iterationCount)
@@ -88,7 +104,15 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static PBKDF2 CreateHMACSHA256(string password, byte[] salt, int iterationCount)
         {
-            return CreateHMACSHA256(Encoding.UTF8.GetBytes(password), salt, iterationCount);
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                return CreateHMACSHA256(passwordBytes, salt, iterationCount);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(passwordBytes);
+            }
         }
 
         public static PBKDF2 CreateHMACSHA256(byte[] password, byte[] salt, int iterationCount)
@@ -98,7 +122,15 @@ namespace TechnitiumLibrary.Security.Cryptography
 
         public static PBKDF2 CreateHMACSHA256(string password, int saltLength, int iterationCount)
         {
-            return CreateHMACSHA256(Encoding.UTF8.GetBytes(password), saltLength, iterationCount);
+            byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
+            try
+            {
+                return CreateHMACSHA256(passwordBytes, saltLength, iterationCount);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(passwordBytes);
+            }
         }
 
         public static PBKDF2 CreateHMACSHA256(byte[] password, int saltLength, int iterationCount)
@@ -126,11 +158,23 @@ namespace TechnitiumLibrary.Security.Cryptography
             {
                 if (_PRF != null)
                     _PRF.Dispose();
+
+                ClearBlockBuffer();
             }
 
             _disposed = true;
 
             base.Dispose(disposing);
+        }
+
+        void ClearBlockBuffer()
+        {
+            if (_blockBuffer is null)
+                return;
+
+            CryptographicOperations.ZeroMemory(_blockBuffer);
+            _blockBuffer = null;
+            _blockBufferOffset = 0;
         }
 
         #endregion
@@ -202,10 +246,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                     offset += take;
 
                     if (_blockBufferOffset >= _blockBuffer.Length)
-                    {
-                        _blockBuffer = null;
-                        _blockBufferOffset = 0;
-                    }
+                        ClearBlockBuffer();
                 }
             }
 
@@ -218,6 +259,7 @@ namespace TechnitiumLibrary.Security.Cryptography
                 if (remaining >= hLen)
                 {
                     Buffer.BlockCopy(block, 0, dk, offset, hLen);
+                    CryptographicOperations.ZeroMemory(block);
                     offset += hLen;
                 }
                 else
@@ -235,8 +277,7 @@ namespace TechnitiumLibrary.Security.Cryptography
         public override void Reset()
         {
             _blockIndex = 1;
-            _blockBuffer = null;
-            _blockBufferOffset = 0;
+            ClearBlockBuffer();
         }
 
         #endregion

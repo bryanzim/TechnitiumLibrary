@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using TechnitiumLibrary.Net.BitTorrent;
@@ -61,6 +62,27 @@ namespace TechnitiumLibrary.Net.Tests
             {
                 new Bencoding(BencodingType.Integer, long.MinValue).Encode(encoded);
                 Assert.Equal(long.MinValue, Bencoding.Decode(encoded.ToArray()).ValueInteger);
+            }
+        }
+
+        [Fact]
+        public void NegativeIntegersEncodeWithAsciiMinusUnderNonInvariantCultures()
+        {
+            CultureInfo previous = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("sv-SE");
+
+                using (MemoryStream encoded = new MemoryStream())
+                {
+                    new Bencoding(BencodingType.Integer, -42L).Encode(encoded);
+                    Assert.Equal("i-42e", Encoding.ASCII.GetString(encoded.ToArray()));
+                    Assert.Equal(-42L, Bencoding.Decode(encoded.ToArray()).ValueInteger);
+                }
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previous;
             }
         }
 
