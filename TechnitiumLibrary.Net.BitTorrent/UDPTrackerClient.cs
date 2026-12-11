@@ -146,8 +146,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
                 if (buffer[4 + j] != transactionID[j])
                     throw new TrackerClientException("Invalid transaction id received for announce request.");
 
-            //check response action
-            if (buffer[3] != 1)
+            //check response action (BEP 15: 32-bit network-order field)
+            if (BinaryPrimitives.ReadInt32BigEndian(buffer.AsSpan(0, 4)) != 1)
                 throw new TrackerClientException("Invalid action received for announce request.");
 
             byte[] response = new byte[bytesReceived];
@@ -216,7 +216,7 @@ namespace TechnitiumLibrary.Net.BitTorrent
             throw new TrackerClientException("Tracker URI host is not allowed.");
         }
 
-        static bool IsTrackerDatagram(byte[] response, int received, byte[] transactionID, byte expectedAction)
+        internal static bool IsTrackerDatagram(byte[] response, int received, byte[] transactionID, byte expectedAction)
         {
             if (received < 8)
                 return false;
@@ -227,7 +227,8 @@ namespace TechnitiumLibrary.Net.BitTorrent
                     return false;
             }
 
-            return (response[3] == expectedAction) || (response[3] == 3);
+            int action = BinaryPrimitives.ReadInt32BigEndian(response.AsSpan(0, 4));
+            return (action == expectedAction) || (action == 3);
         }
 
         internal static void ThrowIfTrackerError(byte[] buffer, int length)
