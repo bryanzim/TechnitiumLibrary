@@ -1919,6 +1919,14 @@ namespace TechnitiumLibrary.Net.Dns
             DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
             DnsTSIGRecordData tsig = (tsigRecord.RDATA as DnsTSIGRecordData)!;
 
+            // RFC 8945 §4.2: TSIG CLASS MUST be ANY and TTL MUST be 0.
+            if (!IsValidTsigRecordShell(tsigRecord))
+            {
+                unsignedRequest = null;
+                errorResponse = CreateTsigErrorResponse(DnsResponseCode.FormatError, null);
+                return false;
+            }
+
             //verify
             ushort expectedMacSize = GetTsigMacSize(tsig.AlgorithmName);
 
@@ -2180,6 +2188,12 @@ namespace TechnitiumLibrary.Net.Dns
             return (now >= start) && (now <= end);
         }
 
+        // RFC 8945 §4.2: TSIG records MUST use CLASS ANY and TTL 0.
+        internal static bool IsValidTsigRecordShell(DnsResourceRecord tsigRecord)
+        {
+            return (tsigRecord.Class == DnsClass.ANY) && (tsigRecord.OriginalTtlValue == 0);
+        }
+
         public bool VerifySignedResponse(DnsDatagram signedRequest, TsigKey key, out DnsDatagram unsignedResponse, out bool requestFailed, out DnsResponseCode rCode, out DnsTsigError error, out string errorMessage)
         {
             if (!IsResponse)
@@ -2198,6 +2212,17 @@ namespace TechnitiumLibrary.Net.Dns
 
             DnsResourceRecord tsigRecord = _additional[_additional.Count - 1];
             DnsTSIGRecordData tsig = (tsigRecord.RDATA as DnsTSIGRecordData)!;
+
+            // RFC 8945 §4.2: TSIG CLASS MUST be ANY and TTL MUST be 0.
+            if (!IsValidTsigRecordShell(tsigRecord))
+            {
+                unsignedResponse = null;
+                requestFailed = false;
+                rCode = DnsResponseCode.FormatError;
+                error = DnsTsigError.NoError;
+                errorMessage = "TSIG CLASS must be ANY and TTL must be 0.";
+                return false;
+            }
 
             //verify
             ushort expectedMacSize = GetTsigMacSize(tsig.AlgorithmName);
@@ -2353,9 +2378,18 @@ namespace TechnitiumLibrary.Net.Dns
                     DnsResourceRecord currentTsigRecord = current._additional[current._additional.Count - 1];
                     DnsTSIGRecordData currentTsig = (currentTsigRecord.RDATA as DnsTSIGRecordData)!;
 
-                    //RFC 8945 §5.3.1: every TSIG in the stream must reuse the first message's key name, class, and algorithm.
-                    if ((currentTsigRecord.Class != DnsClass.ANY)
-                        || !EqualsIgnoreCaseAscii(currentTsigRecord.Name, tsigRecord.Name)
+                    // RFC 8945 §4.2 / §5.3.1: later TSIG messages must keep CLASS ANY, TTL 0, and the first key/algorithm.
+                    if (!IsValidTsigRecordShell(currentTsigRecord))
+                    {
+                        unsignedResponse = null;
+                        requestFailed = false;
+                        rCode = DnsResponseCode.FormatError;
+                        error = DnsTsigError.NoError;
+                        errorMessage = "TSIG CLASS must be ANY and TTL must be 0.";
+                        return false;
+                    }
+
+                    if (!EqualsIgnoreCaseAscii(currentTsigRecord.Name, tsigRecord.Name)
                         || !EqualsIgnoreCaseAscii(currentTsig.AlgorithmName, tsig.AlgorithmName))
                     {
                         unsignedResponse = null;

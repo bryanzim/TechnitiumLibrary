@@ -62,6 +62,24 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(DnsTsigError.BADSIG, errorResponse.TsigError);
         }
 
+        [Theory]
+        [InlineData(DnsClass.IN, 0u)]
+        [InlineData(DnsClass.ANY, 1u)]
+        public void TsigShellMustBeClassAnyAndTtlZero(DnsClass @class, uint ttl)
+        {
+            TsigKey key = Key();
+            DnsDatagram signed = Query().SignRequest(key, 300);
+            DnsResourceRecord oldTsig = signed.Additional[signed.Additional.Count - 1];
+            DnsResourceRecord badShell = new DnsResourceRecord(oldTsig.Name, DnsResourceRecordType.TSIG, @class, ttl, oldTsig.RDATA);
+
+            DnsDatagram tampered = new DnsDatagram(signed.Identifier, signed.IsResponse, signed.OPCODE, signed.AuthoritativeAnswer, signed.Truncation, signed.RecursionDesired, signed.RecursionAvailable, signed.AuthenticData, signed.CheckingDisabled, signed.RCODE, signed.Question, signed.Answer, signed.Authority, ReplaceLastAdditional(signed.Additional, badShell));
+
+            Assert.False(DnsDatagram.IsValidTsigRecordShell(badShell));
+            Assert.False(tampered.VerifySignedRequest(Keys(key), out DnsDatagram unsignedRequest, out DnsDatagram errorResponse));
+            Assert.Null(unsignedRequest);
+            Assert.Equal(DnsResponseCode.FormatError, errorResponse.RCODE);
+        }
+
         [Fact]
         public void BadKeyErrorResponseClearsRequestFlagsAndKeepsOptBeforeTsig()
         {
@@ -285,6 +303,16 @@ namespace TechnitiumLibrary.Net.Tests
         {
             return new DnsDatagram(0x2222, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError,
                 [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)]);
+        }
+
+        static IReadOnlyList<DnsResourceRecord> ReplaceLastAdditional(IReadOnlyList<DnsResourceRecord> additional, DnsResourceRecord replacement)
+        {
+            DnsResourceRecord[] records = new DnsResourceRecord[additional.Count];
+            for (int i = 0; i < additional.Count - 1; i++)
+                records[i] = additional[i];
+
+            records[records.Length - 1] = replacement;
+            return records;
         }
 
         static DnsDatagram AxfrQuery()
