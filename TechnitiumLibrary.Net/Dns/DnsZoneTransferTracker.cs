@@ -109,13 +109,6 @@ namespace TechnitiumLibrary.Net.Dns
                 throw new DnsClientZoneTransferAbandonedException("Zone transfer exceeded the maximum allowed duration.");
 
             bool isFirst = _first is null;
-            if (isFirst)
-            {
-                _first = response;
-
-                if ((response.Answer.Count > 0) && (response.Answer[0].RDATA is DnsSOARecordData firstSoa))
-                    _openingSoa = firstSoa;
-            }
 
             //error RCODE (REFUSED/NOTAUTH/FORMERR/…) is a terminal failure — do not wait for SOA framing
             if (response.RCODE != DnsResponseCode.NoError)
@@ -124,12 +117,19 @@ namespace TechnitiumLibrary.Net.Dns
                 if (!isFirst)
                     throw new DnsClientException("Zone transfer failed with RCODE=" + response.RCODE.ToString() + " after the opening message.");
 
+                _first = response;
                 return true;
             }
 
-            //RFC 5936: the first message must begin with the zone SOA; otherwise fail fast
-            if (isFirst && (_openingSoa is null))
-                return true;
+            if (isFirst)
+            {
+                //RFC 5936: the first NoError message must begin with the zone SOA; otherwise fail fast
+                if ((response.Answer.Count == 0) || (response.Answer[0].RDATA is not DnsSOARecordData firstSoa))
+                    throw new DnsClientException("Zone transfer first message did not begin with the zone SOA.");
+
+                _first = response;
+                _openingSoa = firstSoa;
+            }
 
             if (response.Answer.Count == 0)
             {

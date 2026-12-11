@@ -110,6 +110,13 @@ namespace TechnitiumLibrary.Net.Tests
 
                     last = message;
 
+                    //RFC 5936: tracker fails fast when the first message lacks an opening SOA
+                    if (isFirst && ((records.Count == 0) || (records[0].RDATA is not DnsSOARecordData)))
+                    {
+                        Assert.Throws<DnsClientException>(() => tracker.Add(message));
+                        break;
+                    }
+
                     bool expected = DnsDatagram.IsFinalZoneTransferMessage(request, first, last, isFirst);
                     bool actual = tracker.Add(message);
 
@@ -148,6 +155,8 @@ namespace TechnitiumLibrary.Net.Tests
             DnsDatagram request = AxfrRequest();
             DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request, new DnsZoneTransferLimits { MaxEmptyMessages = 5 });
 
+            Assert.False(tracker.Add(Message(request, [Soa(42), Address("a")])));
+
             for (int i = 0; i < 5; i++)
                 Assert.False(tracker.Add(Message(request, [])));
 
@@ -162,7 +171,17 @@ namespace TechnitiumLibrary.Net.Tests
 
             System.Threading.Thread.Sleep(5);
 
-            Assert.Throws<DnsClientException>(() => tracker.Add(Message(request, [Soa(42)])));
+            Assert.Throws<DnsClientZoneTransferAbandonedException>(() => tracker.Add(Message(request, [Soa(42)])));
+        }
+
+        [Fact]
+        public void FirstMessageWithoutSoaFailsFast()
+        {
+            DnsDatagram request = AxfrRequest();
+            DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request);
+
+            Assert.Throws<DnsClientException>(() => tracker.Add(Message(request, [Address("a")])));
+            Assert.Throws<DnsClientException>(() => tracker.Add(Message(request, [])));
         }
 
         [Fact]
@@ -171,6 +190,8 @@ namespace TechnitiumLibrary.Net.Tests
             DnsDatagram request = AxfrRequest();
             DnsZoneTransferTracker tracker = new DnsZoneTransferTracker(request);
             DnsDatagram empty = Message(request, []);
+
+            Assert.False(tracker.Add(Message(request, [Soa(42), Address("a")])));
 
             int accepted = 0;
             Assert.Throws<DnsClientException>(() =>
