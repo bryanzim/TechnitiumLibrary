@@ -422,10 +422,12 @@ namespace TechnitiumLibrary.Security.Cryptography
                 Buffer.BlockCopy(_value, 1, valInt, 0, valInt.Length);
                 return valInt;
             }
-            else
-            {
-                return _value;
-            }
+
+            // PKCS#1 RSA INTEGERs are non-negative; MSB set without a 0x00 pad is ASN.1-negative (X.690 §8.3).
+            if ((_value[0] & 0x80) != 0)
+                throw new IOException("DER INTEGER must be non-negative.");
+
+            return _value;
         }
 
         static DEREncoding DecodeInteger(Stream s)

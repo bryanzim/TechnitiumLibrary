@@ -57,6 +57,42 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Fact]
+        public void Asn1NegativeIntegerContentIsRejected()
+        {
+            // Exponent 0x81 without a leading 0x00 pad is ASN.1-negative but was treated as unsigned 129.
+            using (MemoryStream content = new MemoryStream())
+            {
+                byte[] modulus = new byte[256];
+                modulus[0] = 0x80;
+                WriteInteger(content, modulus);
+                content.WriteByte(0x02);
+                content.WriteByte(0x01);
+                content.WriteByte(0x81);
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPublicKey(WrapSequence(content.ToArray())));
+                Assert.Contains("non-negative", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        [Fact]
+        public void UnpaddedHighBitModulusIsRejected()
+        {
+            using (MemoryStream content = new MemoryStream())
+            {
+                content.WriteByte(0x02);
+                WriteLength(content, 256);
+                content.WriteByte(0x80); // MSB set, no sign pad
+                for (int i = 1; i < 256; i++)
+                    content.WriteByte(0x00);
+
+                WriteInteger(content, new byte[] { 1, 0, 1 });
+
+                IOException error = Assert.Throws<IOException>(() => DEREncoding.DecodeRSAPublicKey(WrapSequence(content.ToArray())));
+                Assert.Contains("non-negative", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         static byte[] WrapSequence(byte[] body)
         {
             using (MemoryStream sequence = new MemoryStream())
