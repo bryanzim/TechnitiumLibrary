@@ -49,6 +49,23 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal("Target.Example.com", ((DnsSRVRecordData)read.Answer[3].RDATA).Target);
             Assert.Equal("issue", ((DnsCAARecordData)read.Answer[4].RDATA).Tag);
             Assert.Equal("letsencrypt.org", ((DnsCAARecordData)read.Answer[4].RDATA).Value);
+            Assert.Equal(0, ((DnsCAARecordData)read.Answer[4].RDATA).Flags);
+        }
+
+        [Fact]
+        public void CaaFlagsOctetRoundTrips()
+        {
+            DnsCAARecordData caa = new DnsCAARecordData(128, "issue", "ca.example.net");
+            Assert.Equal(128, caa.Flags);
+
+            DnsDatagram message = new DnsDatagram(1, true, DnsOpcode.StandardQuery, true, false, false, false, false, false, DnsResponseCode.NoError,
+                [new DnsQuestionRecord("example.com", DnsResourceRecordType.CAA, DnsClass.IN)],
+                [new DnsResourceRecord("example.com", DnsResourceRecordType.CAA, DnsClass.IN, 60, caa)]);
+
+            DnsCAARecordData parsed = (DnsCAARecordData)DnsWire.RoundTrip(message).Answer[0].RDATA;
+            Assert.Equal(128, parsed.Flags);
+            Assert.Equal("issue", parsed.Tag);
+            Assert.Equal("ca.example.net", parsed.Value);
         }
 
         [Fact]

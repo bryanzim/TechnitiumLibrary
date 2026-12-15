@@ -294,8 +294,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
 
                 bool IsResponseValid(int receivedBytes)
                 {
-                    if (receivedBytes > recvBufferSize)
-                        throw new DnsClientResponseSpoofedException(); //possible fragmentation based spoofing attack; use TCP fallback mechanism
+                    ThrowIfUdpReceiveOversize(receivedBytes, recvBufferSize);
 
                     try
                     {
@@ -391,6 +390,13 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                 if (receiveBuffer is not null)
                     ArrayPool<byte>.Shared.Return(receiveBuffer);
             }
+        }
+
+        // UDP datagram larger than the negotiated EDNS payload is treated as a fragmentation spoof; DnsClient falls back to TCP.
+        internal static void ThrowIfUdpReceiveOversize(int receivedBytes, int recvBufferSize)
+        {
+            if (receivedBytes > recvBufferSize)
+                throw new DnsClientResponseSpoofedException();
         }
 
         #endregion

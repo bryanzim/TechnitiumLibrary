@@ -129,7 +129,7 @@ namespace TechnitiumLibrary.Net
                 return false;
 
             // 3fff::/20 documentation (RFC 9637)
-            if ((ip[0] == 0x3f) && ((ip[1] & 0xf0) == 0xf0))
+            if ((ip[0] == 0x3f) && (ip[1] == 0xff) && ((ip[2] & 0xf0) == 0x00))
                 return false;
 
             // 2001:db8::/32 documentation

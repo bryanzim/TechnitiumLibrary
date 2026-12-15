@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
+using IPAddress = System.Net.IPAddress;
 using TechnitiumLibrary.Net.Dns;
 using TechnitiumLibrary.Net.Dns.ResourceRecords;
 using Xunit;
@@ -83,6 +84,47 @@ namespace TechnitiumLibrary.Net.Tests
             List<DnsResourceRecord> records = await ZoneFile.ReadZoneFileFromAsync(new StringReader(zone));
 
             Assert.Equal("example.example.com", records[0].Name);
+        }
+
+        [Fact]
+        public async Task UnknownRdataLengthMustMatchTheHexOctets()
+        {
+            string zone = "$ORIGIN example.com.\n@ A \\# 4 C0000201\n";
+            List<DnsResourceRecord> records = await ZoneFile.ReadZoneFileFromAsync(new StringReader(zone));
+
+            Assert.Equal(IPAddress.Parse("192.0.2.1"), ((DnsARecordData)records[0].RDATA).Address);
+        }
+
+        [Fact]
+        public async Task UnknownRdataRejectsALengthMismatch()
+        {
+            string zone = "$ORIGIN example.com.\n@ A \\# 4 AABBCC\n";
+
+            await Assert.ThrowsAsync<FormatException>(() => ZoneFile.ReadZoneFileFromAsync(new StringReader(zone)));
+        }
+
+        [Fact]
+        public async Task IncludeControlEntryIsNotSupported()
+        {
+            string zone = "$ORIGIN example.com.\n$INCLUDE other.zone\n";
+
+            await Assert.ThrowsAsync<NotSupportedException>(() => ZoneFile.ReadZoneFileFromAsync(new StringReader(zone)));
+        }
+
+        [Fact]
+        public async Task ParenthesesAllowMultiLineRdata()
+        {
+            string zone = "$ORIGIN example.com.\n@ SOA ns host (\n 1 3600 1800 604800 300 )\n";
+            List<DnsResourceRecord> records = await ZoneFile.ReadZoneFileFromAsync(new StringReader(zone));
+
+            DnsSOARecordData soa = Assert.IsType<DnsSOARecordData>(records[0].RDATA);
+            Assert.Equal("ns.example.com", soa.PrimaryNameServer);
+            Assert.Equal("host@example.com", soa.ResponsiblePerson);
+            Assert.Equal(1u, soa.Serial);
+            Assert.Equal(3600u, soa.Refresh);
+            Assert.Equal(1800u, soa.Retry);
+            Assert.Equal(604800u, soa.Expire);
+            Assert.Equal(300u, soa.Minimum);
         }
 
         [Fact]

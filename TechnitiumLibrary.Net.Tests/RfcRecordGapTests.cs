@@ -49,6 +49,31 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void SshfpWireRoundTripsAlgorithmFingerprintAndType()
+        {
+            byte[] fingerprint = new byte[32];
+            fingerprint[0] = 0xAB;
+            fingerprint[31] = 0xCD;
+            DnsSSHFPRecordData sshfp = new DnsSSHFPRecordData(DnsSSHFPAlgorithm.Ed25519, DnsSSHFPFingerprintType.SHA256, fingerprint);
+
+            DnsDatagram read = DnsWire.RoundTrip(Record("host.example.com", DnsResourceRecordType.SSHFP, sshfp));
+            DnsSSHFPRecordData parsed = (DnsSSHFPRecordData)read.Answer[0].RDATA;
+
+            Assert.Equal(DnsSSHFPAlgorithm.Ed25519, parsed.Algorithm);
+            Assert.Equal(DnsSSHFPFingerprintType.SHA256, parsed.FingerprintType);
+            Assert.Equal(fingerprint, parsed.Fingerprint);
+        }
+
+        [Fact]
+        public void SshfpRejectsWrongFingerprintLengthsOnConstructionAndParse()
+        {
+            Assert.Throws<ArgumentException>(() => new DnsSSHFPRecordData(DnsSSHFPAlgorithm.RSA, DnsSSHFPFingerprintType.SHA1, new byte[19]));
+            Assert.Throws<ArgumentException>(() => new DnsSSHFPRecordData(DnsSSHFPAlgorithm.RSA, DnsSSHFPFingerprintType.SHA256, new byte[20]));
+
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.SSHFP, new byte[] { 0x01 })).ParsingException);
+        }
+
+        [Fact]
         public void AplDropsTrailingZeroOctetsAndKeepsNegation()
         {
             DnsAPLRecordData apl = new DnsAPLRecordData(new DnsAPLRecordData.APItem[]
@@ -163,6 +188,23 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Equal(2026111401u, parsed.Serial);
             Assert.Equal(ZoneMdScheme.Simple, parsed.Scheme);
             Assert.Equal(ZoneMdHashAlgorithm.SHA384, parsed.HashAlgorithm);
+            Assert.Equal(digest, parsed.Digest);
+        }
+
+        [Fact]
+        public void ZoneMdSha512DigestIs64Octets()
+        {
+            byte[] digest = new byte[64];
+            digest[0] = 0x22;
+            DnsZONEMDRecordData zoneMd = new DnsZONEMDRecordData(2026111401, ZoneMdScheme.Simple, ZoneMdHashAlgorithm.SHA512, digest);
+
+            Assert.Throws<ArgumentException>(() => new DnsZONEMDRecordData(1, ZoneMdScheme.Simple, ZoneMdHashAlgorithm.SHA512, new byte[63]));
+            Assert.Throws<ArgumentException>(() => new DnsZONEMDRecordData(1, ZoneMdScheme.Simple, ZoneMdHashAlgorithm.SHA512, new byte[65]));
+
+            DnsDatagram read = DnsWire.RoundTrip(Record("example.com", DnsResourceRecordType.ZONEMD, zoneMd));
+            DnsZONEMDRecordData parsed = (DnsZONEMDRecordData)read.Answer[0].RDATA;
+
+            Assert.Equal(ZoneMdHashAlgorithm.SHA512, parsed.HashAlgorithm);
             Assert.Equal(digest, parsed.Digest);
         }
 

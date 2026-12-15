@@ -19,16 +19,18 @@ namespace TechnitiumLibrary.Net.Tests
         {
             readonly string _contentType;
             readonly byte[] _body;
+            readonly HttpStatusCode _statusCode;
 
-            public StubHandler(string contentType, byte[] body)
+            public StubHandler(string contentType, byte[] body, HttpStatusCode statusCode = HttpStatusCode.OK)
             {
                 _contentType = contentType;
                 _body = body;
+                _statusCode = statusCode;
             }
 
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
-                HttpResponseMessage response = new HttpResponseMessage(HttpStatusCode.OK);
+                HttpResponseMessage response = new HttpResponseMessage(_statusCode);
                 response.Content = new ByteArrayContent(_body);
 
                 if (_contentType != null)
@@ -89,5 +91,20 @@ namespace TechnitiumLibrary.Net.Tests
                 await Assert.ThrowsAsync<DnsClientNoResponseException>(() => connection.QueryAsync(Query(), 5000, 1, CancellationToken.None));
             }
         }
+
+        [Theory]
+        [InlineData(HttpStatusCode.BadRequest)]
+        [InlineData(HttpStatusCode.Forbidden)]
+        [InlineData(HttpStatusCode.InternalServerError)]
+        [InlineData(HttpStatusCode.ServiceUnavailable)]
+        public async Task NonSuccessHttpStatusFailsEnsureSuccessStatusCode(HttpStatusCode statusCode)
+        {
+            using (HttpsClientConnection connection = Connection(new StubHandler("application/dns-message", ResponseBody(), statusCode)))
+            {
+                HttpRequestException ex = await Assert.ThrowsAsync<HttpRequestException>(() => connection.QueryAsync(Query(), 5000, 1, CancellationToken.None));
+                Assert.Contains(((int)statusCode).ToString(), ex.Message);
+            }
+        }
     }
 }
+
