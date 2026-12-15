@@ -34,6 +34,20 @@ namespace TechnitiumLibrary.Net.Tests
             await Assert.ThrowsAsync<InvalidDataException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
         }
 
+        [Theory]
+        [InlineData("+200")]
+        [InlineData("0200")]
+        [InlineData("0599")]
+        [InlineData("2")]
+        [InlineData("20")]
+        [InlineData("2000")]
+        public async Task ResponseStatusCodeMustBeExactlyThreeDigits(string statusCode)
+        {
+            // Status-code is the second space-separated token; trailing spaces cannot appear inside that token.
+            byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 " + statusCode + " OK\r\n\r\n");
+            await Assert.ThrowsAsync<InvalidDataException>(() => HttpResponse.ReadResponseAsync(new MemoryStream(response)));
+        }
+
         [Fact]
         public async Task ContentLengthReadsTheDigitCount()
         {

@@ -18,6 +18,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
 using System;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -109,7 +110,8 @@ namespace TechnitiumLibrary.Net.Http
                     throw new InvalidDataException("Invalid HTTP response.");
 
                 httpResponse._protocol = requestParts[0];
-                if (!int.TryParse(requestParts[1], out int statusCode) || (statusCode < 100) || (statusCode > 599))
+                // RFC 9112 §4: status-code = 3DIGIT (no signs, whitespace, or leading zeros beyond three digits).
+                if ((requestParts[1].Length != 3) || !int.TryParse(requestParts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int statusCode) || (statusCode < 100) || (statusCode > 599))
                     throw new InvalidDataException("Invalid HTTP response status code.");
 
                 httpResponse._statusCode = statusCode;
