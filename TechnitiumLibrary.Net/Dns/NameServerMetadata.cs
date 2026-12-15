@@ -40,7 +40,11 @@ namespace TechnitiumLibrary.Net.Dns
         double _sprtt = 0; //Smoothed Penalty Round Trip Time (EWMA)
         const double ALPHA = 0.25; //N=7
 
-        const int MISCONFIGURED_MARK_TTL = 300; //RFC 9520 section 3.2 recommends max 5 minutes
+        /// <summary>
+        /// RFC 9520 section 3.2 recommends capping misconfigured-NS skip TTL at 5 minutes.
+        /// </summary>
+        public const int MisconfiguredMarkTtlSeconds = 300;
+
         DateTime _misconfiguredMarkExpiry;
 
         #endregion
@@ -130,7 +134,7 @@ namespace TechnitiumLibrary.Net.Dns
 
         public void MarkMisconfigured()
         {
-            _misconfiguredMarkExpiry = DateTime.UtcNow.AddSeconds(MISCONFIGURED_MARK_TTL);
+            _misconfiguredMarkExpiry = DateTime.UtcNow.AddSeconds(MisconfiguredMarkTtlSeconds);
         }
 
         public void WriteTo(BinaryWriter bW)

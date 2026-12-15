@@ -43,5 +43,42 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.Throws<ArgumentException>(() => Base32.FromBase32String("AAAAB==="));
             Assert.Throws<ArgumentException>(() => Base32.FromBase32String("AAAAAAB="));
         }
+
+        [Theory]
+        [InlineData("", "")]
+        [InlineData("f", "CO======")]
+        [InlineData("fo", "CPNG====")]
+        [InlineData("foo", "CPNMU===")]
+        [InlineData("foob", "CPNMUOG=")]
+        [InlineData("fooba", "CPNMUOJ1")]
+        [InlineData("foobar", "CPNMUOJ1E8======")]
+        public void EncodeAndDecodeMatchTheBase32HexRfcVectors(string text, string encoded)
+        {
+            byte[] data = Encoding.ASCII.GetBytes(text);
+
+            Assert.Equal(encoded, Base32.ToBase32HexString(data));
+            Assert.Equal(data, Base32.FromBase32HexString(encoded));
+            Assert.Equal(data, Base32.FromBase32HexString(encoded.TrimEnd('=')));
+        }
+
+        [Theory]
+        [InlineData("AA=")]
+        [InlineData("AAAAAAAA======")]
+        [InlineData("CO====")]
+        public void Base32HexPaddingThatDoesNotMatchTheQuantumIsRejected(string encoded)
+        {
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString(encoded));
+        }
+
+        [Fact]
+        public void Base32HexNonZeroUnusedPaddingBitsAreRejected()
+        {
+            Assert.Equal(new byte[] { (byte)'f' }, Base32.FromBase32HexString("CO======"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString("CP======"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString("CP"));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString("0001===="));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString("00001==="));
+            Assert.Throws<ArgumentException>(() => Base32.FromBase32HexString("0000001="));
+        }
     }
 }

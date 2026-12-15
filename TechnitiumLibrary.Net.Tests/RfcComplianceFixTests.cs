@@ -328,9 +328,23 @@ namespace TechnitiumLibrary.Net.Tests
             shortEcdsa[3] = (byte)DnssecAlgorithm.ECDSAP256SHA256;
             Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, shortEcdsa)).ParsingException);
 
+            // RFC 6605: P-384 Q is exactly 96 octets — reject one short of the floor.
+            byte[] shortP384 = new byte[4 + 95];
+            shortP384[2] = 3;
+            shortP384[3] = (byte)DnssecAlgorithm.ECDSAP384SHA384;
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, shortP384)).ParsingException);
+
+            // RFC 8080: Ed448 public key is exactly 57 octets — reject one short of the floor.
+            byte[] shortEd448 = new byte[4 + 56];
+            shortEd448[2] = 3;
+            shortEd448[3] = (byte)DnssecAlgorithm.ED448;
+            Assert.NotNull(DnsWire.Read(MessageWithRData(DnsResourceRecordType.DNSKEY, shortEd448)).ParsingException);
+
             Assert.Throws<DnsClientException>(() => new DnssecRsaPublicKey(Array.Empty<byte>()));
             Assert.Throws<DnsClientException>(() => new DnssecEcdsaPublicKey(new byte[63], DnssecAlgorithm.ECDSAP256SHA256));
+            Assert.Throws<DnsClientException>(() => new DnssecEcdsaPublicKey(new byte[95], DnssecAlgorithm.ECDSAP384SHA384));
             Assert.Throws<DnsClientException>(() => new DnssecEddsaPublicKey(new byte[31], DnssecAlgorithm.ED25519));
+            Assert.Throws<DnsClientException>(() => new DnssecEddsaPublicKey(new byte[56], DnssecAlgorithm.ED448));
         }
 
         [Fact]

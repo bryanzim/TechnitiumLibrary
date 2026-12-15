@@ -56,6 +56,70 @@ namespace TechnitiumLibrary.Net.Tests
         }
 
         [Fact]
+        public void ASecondOptRecordIsAFormatError()
+        {
+            DnsResourceRecord opt = DnsDatagramEdns.GetOPTFor(1232, DnsResponseCode.NoError, 0, EDnsHeaderFlags.None, null);
+
+            FormatException ex = Assert.Throws<FormatException>(() => DnsDatagramEdns.ReadOPTFrom([opt, opt], DnsResponseCode.NoError));
+            Assert.Contains("more than one OPT", ex.Message);
+        }
+
+        [Fact]
+        public void GetOptForAndReadOptFromRoundTripVersionAndExtendedRcode()
+        {
+            DnsResourceRecord opt = DnsDatagramEdns.GetOPTFor(1232, DnsResponseCode.BADVERS, version: 1, EDnsHeaderFlags.DNSSEC_OK, null);
+            DnsDatagramEdns edns = DnsDatagramEdns.ReadOPTFrom(opt, DnsResponseCode.NoError);
+
+            Assert.Equal((ushort)1232, edns.UdpPayloadSize);
+            Assert.Equal(DnsResponseCode.BADVERS, edns.ExtendedRCODE);
+            Assert.Equal((byte)1, edns.Version);
+            Assert.Equal(EDnsHeaderFlags.DNSSEC_OK, edns.Flags);
+        }
+
+        [Fact]
+        public void ReadOptFromIgnoresNonRootOwnerOpt()
+        {
+            DnsResourceRecord rootOpt = DnsDatagramEdns.GetOPTFor(1232, DnsResponseCode.NoError, 0, EDnsHeaderFlags.None, null);
+            DnsResourceRecord nonRootOpt = new DnsResourceRecord("example.com", DnsResourceRecordType.OPT, (DnsClass)1232, 0, DnsOPTRecordData.Empty);
+
+            DnsDatagramEdns edns = DnsDatagramEdns.ReadOPTFrom([nonRootOpt, rootOpt], DnsResponseCode.NoError);
+
+            Assert.NotNull(edns);
+            Assert.Equal((ushort)1232, edns.UdpPayloadSize);
+
+            Assert.Null(DnsDatagramEdns.ReadOPTFrom([nonRootOpt], DnsResponseCode.NoError));
+        }
+
+        [Fact]
+        public void OpaqueTcpKeepaliveAndChainRoundTripAsUnknownOptionData()
+        {
+            // RFC 7828 / RFC 7901: codes exist; values stay opaque (EDnsUnknownOptionData).
+            byte[] keepalive = [0x00, 0x78]; // 120 × 100ms
+            byte[] chainClosest = [0x07, (byte)'e', (byte)'x', (byte)'a', (byte)'m', (byte)'p', (byte)'l', (byte)'e', 0x03, (byte)'c', (byte)'o', (byte)'m', 0x00];
+
+            DnsDatagram message = new DnsDatagram(7, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError,
+                [new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN)],
+                udpPayloadSize: 1232,
+                options:
+                [
+                    new EDnsOption(EDnsOptionCode.EDNS_TCP_KEEPALIVE, new EDnsUnknownOptionData(keepalive)),
+                    new EDnsOption(EDnsOptionCode.CHAIN, new EDnsUnknownOptionData(chainClosest))
+                ]);
+
+            DnsDatagram read = DnsWire.RoundTrip(message);
+
+            Assert.Equal(2, read.EDNS.Options.Count);
+
+            EDnsOption keepaliveOption = read.EDNS.Options.Single(option => option.Code == EDnsOptionCode.EDNS_TCP_KEEPALIVE);
+            Assert.IsType<EDnsUnknownOptionData>(keepaliveOption.Data);
+            Assert.Equal(keepalive, ((EDnsUnknownOptionData)keepaliveOption.Data).Data);
+
+            EDnsOption chainOption = read.EDNS.Options.Single(option => option.Code == EDnsOptionCode.CHAIN);
+            Assert.IsType<EDnsUnknownOptionData>(chainOption.Data);
+            Assert.Equal(chainClosest, ((EDnsUnknownOptionData)chainOption.Data).Data);
+        }
+
+        [Fact]
         public void OptionsCloneRequiresAnExistingOptRecord()
         {
             DnsDatagram message = QueryWithoutEdns();

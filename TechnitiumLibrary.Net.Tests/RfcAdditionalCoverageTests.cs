@@ -152,11 +152,49 @@ namespace TechnitiumLibrary.Net.Tests
             }
         }
 
+        [Theory]
+        [InlineData(0x40)]
+        [InlineData(0x80)]
+        public void ReservedWireLabelTypesAreRejected(byte labelType)
+        {
+            using (MemoryStream stream = new MemoryStream(new byte[] { labelType, 0x00 }))
+            {
+                DnsClientException ex = Assert.Throws<DnsClientException>(() => DnsDatagram.DeserializeDomainName(stream));
+                Assert.Contains("label length", ex.Message);
+            }
+        }
+
         [Fact]
         public void InAddrArpaReverseDomainMapsToTheIpv4Address()
         {
             Assert.Equal(IPAddress.Parse("192.0.2.1"), IPAddressExtensions.ParseReverseDomain("1.2.0.192.in-addr.arpa"));
             Assert.Equal("1.2.0.192.in-addr.arpa", IPAddress.Parse("192.0.2.1").GetReverseDomain());
+        }
+
+        [Fact]
+        public void Ip6ArpaReverseDomainMapsToTheIpv6Address()
+        {
+            const string loopbackPtr = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa";
+            const string docPtr = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa";
+
+            Assert.Equal(loopbackPtr, IPAddress.Parse("::1").GetReverseDomain());
+            Assert.Equal(docPtr, IPAddress.Parse("2001:db8::1").GetReverseDomain());
+            Assert.Equal(IPAddress.Parse("::1"), IPAddressExtensions.ParseReverseDomain(loopbackPtr));
+            Assert.Equal(IPAddress.Parse("2001:db8::1"), IPAddressExtensions.ParseReverseDomain(docPtr));
+        }
+
+        [Fact]
+        public void DnsQuestionRecordFromIpAddressBuildsAPtrQuestion()
+        {
+            DnsQuestionRecord ipv4 = new DnsQuestionRecord(IPAddress.Parse("192.0.2.1"), DnsClass.IN);
+            Assert.Equal("1.2.0.192.in-addr.arpa", ipv4.Name);
+            Assert.Equal(DnsResourceRecordType.PTR, ipv4.Type);
+            Assert.Equal(DnsClass.IN, ipv4.Class);
+
+            DnsQuestionRecord ipv6 = new DnsQuestionRecord(IPAddress.Parse("2001:db8::1"), DnsClass.IN);
+            Assert.Equal("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa", ipv6.Name);
+            Assert.Equal(DnsResourceRecordType.PTR, ipv6.Type);
+            Assert.Equal(DnsClass.IN, ipv6.Class);
         }
 
         [Fact]

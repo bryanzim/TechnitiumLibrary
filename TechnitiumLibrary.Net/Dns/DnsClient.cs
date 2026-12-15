@@ -1134,12 +1134,7 @@ namespace TechnitiumLibrary.Net.Dns
 
                             if (foundNsLoop)
                             {
-                                //mark all remaining name servers that ends with the same zone cut as misconfigured
-                                for (int i = nameServerIndex; i < nameServers.Count; i++)
-                                {
-                                    if (DnsDatagram.EndsWithIgnoreCaseAscii(nameServers[i].Host, "." + zoneCut))
-                                        nameServers[i].Metadata.MarkMisconfigured();
-                                }
+                                MarkRemainingNameServersUnderZoneCutMisconfigured(nameServers, nameServerIndex, zoneCut);
 
                                 //stop resolution for this stack
                                 break;
@@ -1318,22 +1313,16 @@ namespace TechnitiumLibrary.Net.Dns
                                 }
 
                                 //check if referral response was received from the authoritative name server for the same zone cut
-                                if ((response.RCODE == DnsResponseCode.NoError) && (response.Answer.Count == 0) && (response.Authority.Count > 0))
+                                if (IsLameDelegationAtZoneCut(response, currentZoneCut))
                                 {
-                                    foreach (DnsResourceRecord authorityRecord in response.Authority)
-                                    {
-                                        if ((authorityRecord.Type == DnsResourceRecordType.NS) && DnsDatagram.EqualsIgnoreCaseAscii(authorityRecord.Name, currentZoneCut))
-                                        {
-                                            //found referral response with authority name servers that match the zone cut
+                                    //found referral response with authority name servers that match the zone cut
 
-                                            if (authorityRecord.Name.Contains('.')) //avoid marking root and TLD name servers
-                                                response.Metadata?.NameServer?.Metadata.MarkMisconfigured();
+                                    if (currentZoneCut.Contains('.')) //avoid marking root and TLD name servers
+                                        response.Metadata?.NameServer?.Metadata.MarkMisconfigured();
 
-                                            extendedDnsErrors.Add(new EDnsExtendedDnsErrorOptionData(EDnsExtendedDnsErrorCode.NoReachableAuthority, ((response.Metadata is null) || (response.Metadata.NameServer is null) ? "name server" : response.Metadata.NameServer.ToString()) + " returned lame delegation for " + question.ToString() + " at delegation " + zoneCut + "."));
+                                    extendedDnsErrors.Add(new EDnsExtendedDnsErrorOptionData(EDnsExtendedDnsErrorCode.NoReachableAuthority, ((response.Metadata is null) || (response.Metadata.NameServer is null) ? "name server" : response.Metadata.NameServer.ToString()) + " returned lame delegation for " + question.ToString() + " at delegation " + zoneCut + "."));
 
-                                            throw new DnsClientResponseNotPreferredException(response);
-                                        }
-                                    }
+                                    throw new DnsClientResponseNotPreferredException(response);
                                 }
 
                                 return WithValidatedAuthenticData(response);
@@ -3603,6 +3592,33 @@ namespace TechnitiumLibrary.Net.Dns
             response.SetDnssecStatusForAllRecords(DnssecStatus.Indeterminate);
         }
 
+        // RFC 6672: a CNAME synthesized from a validated DNAME inherits Secure; Bogus/Insecure must not upgrade.
+        internal static bool TryInheritSecureStatusFromSynthesizedDname(DnsResourceRecord cnameRecord, IReadOnlyList<DnsResourceRecord> records)
+        {
+            foreach (DnsResourceRecord dnameRecord in records)
+            {
+                if (dnameRecord.Type != DnsResourceRecordType.DNAME)
+                    continue;
+
+                if (dnameRecord.DnssecStatus != DnssecStatus.Secure)
+                    continue;
+
+                if (!DnsDatagram.IsNameUnder(cnameRecord.Name, dnameRecord.Name))
+                    continue;
+
+                string synthesizedCNAME = (dnameRecord.RDATA as DnsDNAMERecordData)!.Substitute(cnameRecord.Name, dnameRecord.Name);
+                string CNAME = (cnameRecord.RDATA as DnsCNAMERecordData)!.Domain;
+
+                if (DnsDatagram.EqualsIgnoreCaseAscii(synthesizedCNAME, CNAME))
+                {
+                    cnameRecord.SetDnssecStatus(DnssecStatus.Secure);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         internal static void DemoteAdditionalWildcardRecords(IReadOnlyList<DnsResourceRecord> additional)
         {
             if (additional is null)
@@ -3637,6 +3653,104 @@ namespace TechnitiumLibrary.Net.Dns
         internal static bool IsChildSignedDsRrsig(DnsResourceRecordType rrsetType, string ownerName, string signersName)
         {
             return (rrsetType == DnsResourceRecordType.DS) && DnsDatagram.EqualsIgnoreCaseAscii(ownerName, signersName);
+        }
+
+        // Empty answer + authority NS owner == zone cut is a lame referral from that cut's nameserver.
+        internal static bool IsLameDelegationAtZoneCut(DnsDatagram response, string currentZoneCut)
+        {
+            if ((response.RCODE != DnsResponseCode.NoError) || (response.Answer.Count != 0) || (response.Authority.Count == 0))
+                return false;
+
+            foreach (DnsResourceRecord authorityRecord in response.Authority)
+            {
+                if ((authorityRecord.Type == DnsResourceRecordType.NS) && DnsDatagram.EqualsIgnoreCaseAscii(authorityRecord.Name, currentZoneCut))
+                    return true;
+            }
+
+            return false;
+        }
+
+        // Same-zone NS referral loop: remaining NS hosts under the cut are skipped as misconfigured.
+        internal static void MarkRemainingNameServersUnderZoneCutMisconfigured(IList<NameServerAddress> nameServers, int fromIndex, string zoneCut)
+        {
+            for (int i = fromIndex; i < nameServers.Count; i++)
+            {
+                if (DnsDatagram.EndsWithIgnoreCaseAscii(nameServers[i].Host, "." + zoneCut))
+                    nameServers[i].Metadata.MarkMisconfigured();
+            }
+        }
+
+        // Validating resolve / DNSKEY·DS fetches set CD+DO so validators see RRSIGs and can dig past local AD cache.
+        internal static DnsDatagram CreateCheckingDisabledDnssecRequest(DnsQuestionRecord question, ushort udpPayloadSize, IReadOnlyList<EDnsOption>? options = null)
+        {
+            return new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [question], null, null, null, udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK, options);
+        }
+
+        // ResolveAsync / TsigResolveAsync / InternalDnssecResolveAsync share ECS + empty NSID option assembly (RFC 5001).
+        internal static void AppendResolveEdnsOptions(List<EDnsOption> options, bool advancedForwardingClientSubnet, NetworkAddress? eDnsClientSubnet, bool nameServerIdentifier)
+        {
+            if (!advancedForwardingClientSubnet && (eDnsClientSubnet is not null))
+                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(eDnsClientSubnet));
+
+            if (nameServerIdentifier)
+                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+        }
+
+        // KeyTrap: per-RRset crypto-validation budget inside DnssecValidateSignatureAsync. False → TooManyCryptoValidations.
+        internal static async Task<bool> TryConsumeRrsetCryptoValidationBudgetAsync(ResolverContext context)
+        {
+            if (context.MaxCryptoValidations < 1)
+            {
+                if (context.MaxCryptoSuspensions <= 1)
+                    return false;
+
+                context.DecrementMaxCryptoSuspensions();
+                await Task.Yield();
+                context.ResetMaxCryptoValidations();
+            }
+
+            context.DecrementMaxCryptoValidations();
+            return true;
+        }
+
+        // RFC 9250 / DoH: unsigned queries on Https/Quic use ID 0 on the wire; caller restores the original after receive.
+        internal static void AssignUnsignedQueryIdentifier(DnsDatagram request, DnsTransportProtocol protocol)
+        {
+            if (request.IsSigned)
+                return;
+
+            switch (protocol)
+            {
+                case DnsTransportProtocol.Https:
+                case DnsTransportProtocol.Quic:
+                    request.SetIdentifier(0);
+                    break;
+
+                default:
+                    request.SetRandomIdentifier();
+                    break;
+            }
+        }
+
+        // DnssecValidateSignatureAsync skips RRSIGs that cannot authenticate the RRset (signer / type-covered / Labels).
+        internal static bool IsRrsigEligibleForRrset(DnsRRSIGRecordData rrsig, string ownerName, DnsResourceRecordType rrsetType)
+        {
+            //The RRSIG RR's Signer's Name field MUST be the name of the zone that contains the RRset.
+            if ((rrsig.SignersName.Length > 0) && !DnsDatagram.EqualsIgnoreCaseAscii(ownerName, rrsig.SignersName) && !DnsDatagram.EndsWithIgnoreCaseAscii(ownerName, "." + rrsig.SignersName))
+                return false;
+
+            //A DS RRset is signed by the parent zone (RFC 4035 section 5.2); a signature made by the child zone's own key cannot authenticate its delegation.
+            if (IsChildSignedDsRrsig(rrsetType, ownerName, rrsig.SignersName))
+                return false;
+
+            if (rrsig.Labels < DnsRRSIGRecordData.GetLabelCount(rrsig.SignersName))
+                return false; //RRSIG RR's Signer's Name field is not the name of the zone that contains the RRset due to Label being less than the ones in Signer's name
+
+            //The RRSIG RR's Type Covered field MUST equal the RRset's type.
+            if (rrsig.TypeCovered != rrsetType)
+                return false;
+
+            return true;
         }
 
         private static async Task DnssecValidateSignatureAsync(DnsDatagram response, IReadOnlyList<DnsResourceRecord> records, IReadOnlyList<DnsResourceRecord> dnsKeyRecords, IReadOnlyList<string>? unsignedZones, bool isAuthoritySection, bool isAdditionalSection, ResolverContext? context = null)
@@ -3698,41 +3812,14 @@ namespace TechnitiumLibrary.Net.Dns
                         {
                             DnsRRSIGRecordData rrsig = (rrsigRecord.RDATA as DnsRRSIGRecordData)!;
 
-                            //The RRSIG RR's Signer's Name field MUST be the name of the zone that contains the RRset.
-                            if ((rrsig.SignersName.Length > 0) && !DnsDatagram.EqualsIgnoreCaseAscii(ownerName, rrsig.SignersName) && !DnsDatagram.EndsWithIgnoreCaseAscii(ownerName, "." + rrsig.SignersName))
-                                continue;
-
-                            //A DS RRset is signed by the parent zone (RFC 4035 section 5.2); a signature made by the child zone's own key cannot authenticate its delegation.
-                            if (IsChildSignedDsRrsig(rrsetType, ownerName, rrsig.SignersName))
-                                continue;
-
-                            if (rrsig.Labels < DnsRRSIGRecordData.GetLabelCount(rrsig.SignersName))
-                                continue; //RRSIG RR's Signer's Name field is not the name of the zone that contains the RRset due to Label being less than the ones in Signer's name
-
-                            //The RRSIG RR's Type Covered field MUST equal the RRset's type.
-                            if (rrsig.TypeCovered != rrsetType)
+                            if (!IsRrsigEligibleForRrset(rrsig, ownerName, rrsetType))
                                 continue;
 
                             //KeyTrap mitigation
-                            if (context is not null)
+                            if ((context is not null) && !await TryConsumeRrsetCryptoValidationBudgetAsync(context))
                             {
-                                if (context.MaxCryptoValidations < 1)
-                                {
-                                    if (context.MaxCryptoSuspensions <= 1)
-                                    {
-                                        lastExtendedDnsErrorCode = EDnsExtendedDnsErrorCode.TooManyCryptoValidations;
-                                        break; //resolver limit reached
-                                    }
-
-                                    context.DecrementMaxCryptoSuspensions();
-
-                                    //suspend current task by yielding
-                                    await Task.Yield();
-
-                                    context.ResetMaxCryptoValidations();
-                                }
-
-                                context.DecrementMaxCryptoValidations();
+                                lastExtendedDnsErrorCode = EDnsExtendedDnsErrorCode.TooManyCryptoValidations;
+                                break; //resolver limit reached
                             }
 
                             //validate records
@@ -3818,40 +3905,8 @@ namespace TechnitiumLibrary.Net.Dns
                             case EDnsExtendedDnsErrorCode.RRSIGsMissing:
                                 //missing RRSIG for the RRSet
 
-                                if (rrsetType == DnsResourceRecordType.CNAME)
-                                {
-                                    //check if CNAME was synthesized from DNAME
-                                    bool foundDNAME = false;
-                                    DnsResourceRecord cnameRecord = rrset.Value[0];
-
-                                    foreach (DnsResourceRecord dnameRecord in records)
-                                    {
-                                        if (dnameRecord.Type != DnsResourceRecordType.DNAME)
-                                            continue;
-
-                                        // Only inherit Secure from a validated DNAME (RFC 6672).
-                                        if (dnameRecord.DnssecStatus != DnssecStatus.Secure)
-                                            continue;
-
-                                        if (DnsDatagram.IsNameUnder(cnameRecord.Name, dnameRecord.Name))
-                                        {
-                                            string synthesizedCNAME = (dnameRecord.RDATA as DnsDNAMERecordData)!.Substitute(cnameRecord.Name, dnameRecord.Name);
-                                            string CNAME = (cnameRecord.RDATA as DnsCNAMERecordData)!.Domain;
-
-                                            if (DnsDatagram.EqualsIgnoreCaseAscii(synthesizedCNAME, CNAME))
-                                            {
-                                                //found CNAME synthesized from DNAME
-                                                cnameRecord.SetDnssecStatus(DnssecStatus.Secure);
-
-                                                foundDNAME = true;
-                                                break;
-                                            }
-                                        }
-                                    }
-
-                                    if (foundDNAME)
-                                        continue; //continue to next rrset
-                                }
+                                if ((rrsetType == DnsResourceRecordType.CNAME) && TryInheritSecureStatusFromSynthesizedDname(rrset.Value[0], records))
+                                    continue; //continue to next rrset
 
                                 if (isAdditionalSection)
                                 {
@@ -4019,7 +4074,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             //query name server
-            DnsDatagram dnsKeyRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [dnsKeyQuestion], null, null, null, udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK);
+            DnsDatagram dnsKeyRequest = CreateCheckingDisabledDnssecRequest(dnsKeyQuestion, udpPayloadSize);
             DnsDatagram dnsKeyResponse = await dnsClient.InternalResolveAsync(dnsKeyRequest, async delegate (DnsDatagram dnsKeyResponse, CancellationToken cancellationToken1)
             {
                 if (dnsKeyResponse.Answer.Count == 0)
@@ -4142,7 +4197,7 @@ namespace TechnitiumLibrary.Net.Dns
             }
 
             //query dns server
-            DnsDatagram dsRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [dsQuestion], null, null, null, udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK);
+            DnsDatagram dsRequest = CreateCheckingDisabledDnssecRequest(dsQuestion, udpPayloadSize);
             IReadOnlyList<DnsResourceRecord>? dsRecords = []; //default NO DATA response so that DNSKEY remains same
 
             try
@@ -4631,7 +4686,7 @@ namespace TechnitiumLibrary.Net.Dns
             return response.CloneInternal(answer: newAnswers);
         }
 
-        private static DnsDatagram SanitizeResponseAnswerForZoneCut(DnsDatagram response, string zoneCut)
+        internal static DnsDatagram SanitizeResponseAnswerForZoneCut(DnsDatagram response, string zoneCut)
         {
             if (zoneCut.Length == 0)
                 return response; //zone cut is root, do nothing
@@ -4666,7 +4721,7 @@ namespace TechnitiumLibrary.Net.Dns
             return response.CloneInternal(answer: newAnswers);
         }
 
-        private static DnsDatagram SanitizeResponseAuthorityForZoneCut(DnsDatagram response, string zoneCut)
+        internal static DnsDatagram SanitizeResponseAuthorityForZoneCut(DnsDatagram response, string zoneCut)
         {
             if (zoneCut.Length == 0)
                 return response; //zone cut is root, do nothing
@@ -4717,7 +4772,7 @@ namespace TechnitiumLibrary.Net.Dns
             return response.CloneInternal(authority: newAuthority);
         }
 
-        private static DnsDatagram SanitizeResponseAdditionalForZoneCut(DnsDatagram response, string zoneCut)
+        internal static DnsDatagram SanitizeResponseAdditionalForZoneCut(DnsDatagram response, string zoneCut)
         {
             if (zoneCut.Length == 0)
                 return response; //zone cut is root, do nothing
@@ -4761,7 +4816,7 @@ namespace TechnitiumLibrary.Net.Dns
             return response.CloneInternal(additional: newAdditional);
         }
 
-        private static DnsDatagram SanitizeResponseAfterDnssecValidation(DnsDatagram response)
+        internal static DnsDatagram SanitizeResponseAfterDnssecValidation(DnsDatagram response)
         {
             List<DnsResourceRecord>? newAnswer = null;
             List<DnsResourceRecord>? newAuthority = null;
@@ -4960,7 +5015,7 @@ namespace TechnitiumLibrary.Net.Dns
             return response;
         }
 
-        private static async Task<DnsDatagram> ResolveQueryAsync(DnsQuestionRecord question, Func<DnsQuestionRecord, Task<DnsDatagram?>> resolveAsync)
+        internal static async Task<DnsDatagram> ResolveQueryAsync(DnsQuestionRecord question, Func<DnsQuestionRecord, Task<DnsDatagram?>> resolveAsync)
         {
             DnsDatagram? response = await resolveAsync(question);
             if (response is null)
@@ -5108,6 +5163,12 @@ namespace TechnitiumLibrary.Net.Dns
             return response;
         }
 
+        // UDP TC bit: fall back to TCP for the same query (RFC 1035 §4.2.1 / RFC 7766).
+        internal static bool ShouldFallbackToTcpForTruncation(DnsDatagram response, DnsTransportProtocol protocol)
+        {
+            return response.Truncation && (protocol == DnsTransportProtocol.Udp);
+        }
+
         // A TSIG signature covers the OPT record and its options, so a signed request must be sent exactly as signed; stripping EDNS/ECS/padding afterwards would invalidate it.
         internal static bool CanStripEdnsForRetry(DnsDatagram request)
         {
@@ -5224,20 +5285,7 @@ namespace TechnitiumLibrary.Net.Dns
                     }
 
                     // RFC 8945 §4.3: the TSIG MAC covers the message ID, so an already signed query cannot be remapped.
-                    if (!asyncRequest.IsSigned)
-                    {
-                        switch (server.Protocol)
-                        {
-                            case DnsTransportProtocol.Https:
-                            case DnsTransportProtocol.Quic:
-                                asyncRequest.SetIdentifier(0);
-                                break;
-
-                            default:
-                                asyncRequest.SetRandomIdentifier();
-                                break;
-                        }
-                    }
+                    AssignUnsignedQueryIdentifier(asyncRequest, server.Protocol);
 
                     switch (server.Protocol)
                     {
@@ -5295,7 +5343,7 @@ namespace TechnitiumLibrary.Net.Dns
                                         context.DecrementMaxOutboundRequests();
 
                                     DnsDatagram response = await connection.QueryAsync(asyncRequest, _timeout, _retries, cancellationToken);
-                                    if (response.Truncation && (server.Protocol == DnsTransportProtocol.Udp)) //check TC only for UDP transports
+                                    if (ShouldFallbackToTcpForTruncation(response, server.Protocol)) //check TC only for UDP transports
                                     {
                                         server = server.Clone(DnsTransportProtocol.Tcp);
 
@@ -5736,14 +5784,9 @@ namespace TechnitiumLibrary.Net.Dns
                 cache = _cache;
 
             List<EDnsOption> options = [];
+            AppendResolveEdnsOptions(options, _advancedForwardingClientSubnet, _eDnsClientSubnet, _nameServerIdentifier);
 
-            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
-                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
-
-            if (_nameServerIdentifier)
-                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
-
-            DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, true, DnsResponseCode.NoError, [question], null, null, null, _udpPayloadSize, EDnsHeaderFlags.DNSSEC_OK, options);
+            DnsDatagram request = CreateCheckingDisabledDnssecRequest(question, _udpPayloadSize, options);
             if (_advancedForwardingClientSubnet)
             {
                 if (_eDnsClientSubnet is null)
@@ -5875,13 +5918,7 @@ namespace TechnitiumLibrary.Net.Dns
                 List<EDnsOption> options = [];
 
                 if (!_dnssecValidation)
-                {
-                    if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
-                        options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
-
-                    if (_nameServerIdentifier)
-                        options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
-                }
+                    AppendResolveEdnsOptions(options, _advancedForwardingClientSubnet, _eDnsClientSubnet, _nameServerIdentifier);
 
                 DnsDatagram newRequest = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, _dnssecValidation, DnsResponseCode.NoError, new DnsQuestionRecord[] { q }, null, null, null, _udpPayloadSize, _dnssecValidation ? EDnsHeaderFlags.DNSSEC_OK : EDnsHeaderFlags.None, options);
                 if (_advancedForwardingClientSubnet)
@@ -6098,12 +6135,7 @@ namespace TechnitiumLibrary.Net.Dns
         public Task<DnsDatagram> TsigResolveAsync(DnsQuestionRecord question, TsigKey key, ushort fudge = 300, CancellationToken cancellationToken = default)
         {
             List<EDnsOption> options = [];
-
-            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
-                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
-
-            if (_nameServerIdentifier)
-                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+            AppendResolveEdnsOptions(options, _advancedForwardingClientSubnet, _eDnsClientSubnet, _nameServerIdentifier);
 
             DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, options);
             if (_advancedForwardingClientSubnet)
@@ -6134,12 +6166,7 @@ namespace TechnitiumLibrary.Net.Dns
                 return InternalDnssecResolveAsync(question, cancellationToken);
 
             List<EDnsOption> options = [];
-
-            if (!_advancedForwardingClientSubnet && (_eDnsClientSubnet is not null))
-                options.Add(EDnsClientSubnetOptionData.GetEDnsClientSubnetOption(_eDnsClientSubnet));
-
-            if (_nameServerIdentifier)
-                options.Add(new EDnsOption(EDnsOptionCode.NSID, new EDnsNsidOptionData()));
+            AppendResolveEdnsOptions(options, _advancedForwardingClientSubnet, _eDnsClientSubnet, _nameServerIdentifier);
 
             DnsDatagram request = new DnsDatagram(0, false, DnsOpcode.StandardQuery, false, false, true, false, false, false, DnsResponseCode.NoError, new DnsQuestionRecord[] { question }, null, null, null, _udpPayloadSize, EDnsHeaderFlags.None, options);
             if (_advancedForwardingClientSubnet)

@@ -64,5 +64,39 @@ namespace TechnitiumLibrary.Net.Tests
             Assert.False(question.IsNameCaseRandomized);
             Assert.Equal("example.com", question.Name);
         }
+
+        // RFC 9156: intermediate QNAME minimization — MinimizedName/MinimizedType differ from Name/Type.
+        [Fact]
+        public void IntermediateMinimizedResponseIsAccepted()
+        {
+            DnsQuestionRecord requestQuestion = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.MX, DnsClass.IN);
+            requestQuestion.ZoneCut = "com";
+            Assert.Equal("example.com", requestQuestion.MinimizedName);
+            Assert.Equal(DnsResourceRecordType.A, requestQuestion.MinimizedType);
+
+            DnsQuestionRecord responseQuestion = new DnsQuestionRecord("example.com", DnsResourceRecordType.A, DnsClass.IN);
+            Validate(requestQuestion, responseQuestion);
+        }
+
+        [Fact]
+        public void IntermediateMinimizedResponseRejectsOriginalQnameAndType()
+        {
+            DnsQuestionRecord requestQuestion = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.MX, DnsClass.IN);
+            requestQuestion.ZoneCut = "com";
+            Assert.Equal("example.com", requestQuestion.MinimizedName);
+            Assert.Equal(DnsResourceRecordType.A, requestQuestion.MinimizedType);
+
+            DnsQuestionRecord originalEcho = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.MX, DnsClass.IN);
+            DnsClientResponseValidationException qnameEx = Assert.Throws<DnsClientResponseValidationException>(() => Validate(requestQuestion, originalEcho));
+            Assert.Contains("QNAME", qnameEx.Message);
+
+            DnsQuestionRecord wrongType = new DnsQuestionRecord("example.com", DnsResourceRecordType.MX, DnsClass.IN);
+            DnsClientResponseValidationException qtypeEx = Assert.Throws<DnsClientResponseValidationException>(() => Validate(requestQuestion, wrongType));
+            Assert.Contains("QTYPE", qtypeEx.Message);
+
+            DnsQuestionRecord wrongName = new DnsQuestionRecord("www.example.com", DnsResourceRecordType.A, DnsClass.IN);
+            DnsClientResponseValidationException wrongNameEx = Assert.Throws<DnsClientResponseValidationException>(() => Validate(requestQuestion, wrongName));
+            Assert.Contains("QNAME", wrongNameEx.Message);
+        }
     }
 }

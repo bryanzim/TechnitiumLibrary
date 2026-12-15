@@ -76,6 +76,11 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
     {
         #region variables
 
+        /// <summary>
+        /// RFC 9250 Application-Layer Protocol Negotiation (ALPN) identifier for DNS over QUIC.
+        /// </summary>
+        public const string DoqAlpn = "doq";
+
         volatile QuicConnection? _quicConnection;
         UdpTunnelProxy? _udpTunnelProxy;
 
@@ -180,7 +185,7 @@ namespace TechnitiumLibrary.Net.Dns.ClientConnection
                     MaxInboundBidirectionalStreams = 0,
                     ClientAuthenticationOptions = new SslClientAuthenticationOptions
                     {
-                        ApplicationProtocols = new List<SslApplicationProtocol>() { new SslApplicationProtocol("doq") },
+                        ApplicationProtocols = new List<SslApplicationProtocol>() { new SslApplicationProtocol(DoqAlpn) },
                         TargetHost = _server.Host
                     }
                 };

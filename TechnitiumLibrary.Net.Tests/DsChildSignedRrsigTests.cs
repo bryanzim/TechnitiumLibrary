@@ -30,5 +30,39 @@ namespace TechnitiumLibrary.Net.Tests
         {
             Assert.False(DnsClient.IsChildSignedDsRrsig(type, "child.example", "child.example"));
         }
+
+        [Fact]
+        public void RrsigTypeCoveredMismatchIsNotEligibleForTheRrset()
+        {
+            DnsRRSIGRecordData rrsig = new DnsRRSIGRecordData(DnsResourceRecordType.AAAA, DnssecAlgorithm.RSASHA256, 2, 300, 2000000000u, 1700000000u, 1, "example.com", new byte[] { 1 });
+
+            Assert.False(DnsClient.IsRrsigEligibleForRrset(rrsig, "example.com", DnsResourceRecordType.A));
+            Assert.True(DnsClient.IsRrsigEligibleForRrset(rrsig, "example.com", DnsResourceRecordType.AAAA));
+        }
+
+        [Fact]
+        public void RrsigSignerOutsideTheOwnerZoneIsNotEligible()
+        {
+            DnsRRSIGRecordData rrsig = new DnsRRSIGRecordData(DnsResourceRecordType.A, DnssecAlgorithm.RSASHA256, 2, 300, 2000000000u, 1700000000u, 1, "other.example", new byte[] { 1 });
+
+            Assert.False(DnsClient.IsRrsigEligibleForRrset(rrsig, "www.example.com", DnsResourceRecordType.A));
+            Assert.True(DnsClient.IsRrsigEligibleForRrset(
+                new DnsRRSIGRecordData(DnsResourceRecordType.A, DnssecAlgorithm.RSASHA256, 2, 300, 2000000000u, 1700000000u, 1, "example.com", new byte[] { 1 }),
+                "www.example.com",
+                DnsResourceRecordType.A));
+        }
+
+        [Fact]
+        public void RrsigLabelsLessThanSignersNameIsNotEligible()
+        {
+            // RFC 4035 §5.3.1: Labels must not be less than the label count of Signer's Name.
+            Assert.Equal(2, DnsRRSIGRecordData.GetLabelCount("example.com"));
+
+            DnsRRSIGRecordData tooFewLabels = new DnsRRSIGRecordData(DnsResourceRecordType.A, DnssecAlgorithm.RSASHA256, 1, 300, 2000000000u, 1700000000u, 1, "example.com", new byte[] { 1 });
+            Assert.False(DnsClient.IsRrsigEligibleForRrset(tooFewLabels, "www.example.com", DnsResourceRecordType.A));
+
+            DnsRRSIGRecordData matchingLabels = new DnsRRSIGRecordData(DnsResourceRecordType.A, DnssecAlgorithm.RSASHA256, 2, 300, 2000000000u, 1700000000u, 1, "example.com", new byte[] { 1 });
+            Assert.True(DnsClient.IsRrsigEligibleForRrset(matchingLabels, "www.example.com", DnsResourceRecordType.A));
+        }
     }
 }
